@@ -1,6 +1,6 @@
 import type { RepeatQuestion, RepeatTarget } from "../decisions/repeat.ts";
 import { sameSecretRequest } from "../ui/openIntelligentUi.tsx";
-import { TriggerStore } from "./triggers.ts";
+import { retiredSelector, TriggerStore } from "./triggers.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -142,7 +142,7 @@ export class CardStore {
       `);
       if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 4) {
         const retiredRoutines = (this.db.query("SELECT id, spec FROM triggers WHERE state = 'active' AND json_extract(spec, '$.when') LIKE 'event:%'").all() as { id: string; spec: string }[])
-          .filter(t => (JSON.parse(t.spec) as { when: string }).when.split(" ").slice(1).some(f => f.startsWith("mate=") ? f !== "mate=firstmate" : f.startsWith("holder=") && !["holder=firstmate", "holder=captain", "holder=worker"].includes(f)));
+          .filter(t => retiredSelector((JSON.parse(t.spec) as { when: string }).when));
         for (const t of retiredRoutines) this.db.query("UPDATE triggers SET state = 'paused', version = version + 1 WHERE id = ?").run(t.id);
         this.db.run("PRAGMA user_version = 4");
       }
@@ -349,7 +349,7 @@ export class CardStore {
       if (!card) throw new Error(`Card ${cardId} not found.`);
       if (card.state === "done" || card.state === "canceled") throw new Error(`Cannot add dependencies to closed card ${cardId}.`);
       const merged = this.assertValidNeeds(cardId, [...card.needs, ...extraNeeds]);
-      const nextState: CardState = (card.state === "queued" || card.state === "held") && this.unmetNeeds(merged).length > 0 ? "waiting" : card.state;
+      const nextState: CardState = (card.state === "queued" || (card.state === "held" && card.holder !== "captain")) && this.unmetNeeds(merged).length > 0 ? "waiting" : card.state;
       const updated = this.patchCard(cardId, { needs_json: JSON.stringify(merged), state: nextState, ...(nextState === "waiting" ? { claim_by: null, lease_until: null } : {}) })!;
       this.emit("card.updated", cardId, { card: updated });
       return updated;
@@ -446,6 +446,7 @@ export class CardStore {
     return this.db.transaction(() => {
       const card = this.get(id);
       if (!card) throw new Error(`Card ${id} not found.`);
+      if (card.state === "held" && card.holder === "captain") throw new Error("Wait for the captain’s decision before dispatching this card.");
       if (card.state === "done" || card.state === "canceled") throw new Error(`Card ${id} is already ${card.state}.`);
       if (card.state === "running" || card.state === "watching") throw new Error(`Card ${id} is already ${card.state}.`);
       const nextProject = opts.project !== undefined ? opts.project : card.project;

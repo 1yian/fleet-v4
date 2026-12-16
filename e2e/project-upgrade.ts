@@ -12,6 +12,7 @@ const boot = () => createFleetInstance({ fleetHome: home, startScheduler: false,
 const fleet = "# Delivery\n\nReview visuals with the captain. Watch production after merge.\n";
 const cleo = "# Cleo\n\nUse the vendor test environment only. Keep credentials project-scoped.\nApproval policy: ask_always - merges need explicit captain approval.\n";
 const docsA = "Docs lane A says squash merges.", docsB = "Docs lane B says rebase merges.";
+const opsProd = "Ops production guidance.", ops = "Ops general guidance.";
 const crossProject = "Cross-project release train rules.", unrestricted = "Unrestricted lane guidance.", siteLane = "Site lane rule that must not overwrite edits.";
 const charter = (id: string) => join(home, "charters", `${id}.md`);
 try {
@@ -31,12 +32,13 @@ try {
   const watch = cards.create({ mate: "firstmate", project: "cleo", title: "Watch inbound calls", body: "Monitor deployment", state: "watching", holder: "worker" });
   const closed = cards.create({ mate: "firstmate", project: "cleo", title: "Historical release", body: "Archived", state: "done" });
   const routine = cards.triggers.add({ when: "every:10m", repeat: true, note: "Check deployment health" });
-  const retiredMateRoutine = cards.triggers.add({ when: "event:card.closed mate=cleo-lane", repeat: true, note: "Closed lane work" });
-  const retiredHolderRoutine = cards.triggers.add({ when: "event:card.held holder=fleet-lane", repeat: true, note: "Lane hold" });
+  const retiredMateRoutine = cards.triggers.add({ when: "event:card.closed project=cleo", repeat: true, note: "Closed lane work" });
+  const retiredHolderRoutine = cards.triggers.add({ when: "event:card.held project=cleo", repeat: true, note: "Lane hold" });
+  const retiredWorkerHeldRoutine = cards.triggers.add({ when: "event:card.held project=cleo", repeat: true, note: "Lane named worker holds" });
   const workerRoutine = cards.triggers.add({ when: "event:card.canceled holder=worker", repeat: true, note: "Worker card canceled" });
   const projectRoutine = cards.triggers.add({ when: "event:card.closed project=cleo", repeat: true, note: "Closed cleo work" });
   cards.enqueueSystemWake("firstmate", "deployment.check", "Deployment health changed", {}, { terminal: true });
-  const config = { ...configStore.get(), repos: ["fleet-v4", "cleo", "site", "docs"].map(id => ({ id, name: id, path: join(home, id) })), lanes: [{ id: "fleet-lane", allowedRepos: ["fleet-v4"] }, { id: "cleo-lane", allowedRepos: ["cleo"] }, { id: "site-lane", allowedRepos: ["site"] }, { id: "ops-lane", allowedRepos: ["fleet-v4", "cleo"] }, { id: "worker", allowedRepos: [] }, { id: "docs-a", allowedRepos: ["docs"] }, { id: "docs-b", allowedRepos: ["docs"] }] };
+  const config = { ...configStore.get(), repos: ["fleet-v4", "cleo", "site", "docs"].map(id => ({ id, name: id, path: join(home, id) })), lanes: [{ id: "fleet-lane", allowedRepos: ["fleet-v4"] }, { id: "cleo-lane", allowedRepos: ["cleo"] }, { id: "site-lane", allowedRepos: ["site"] }, { id: "ops-lane", allowedRepos: ["fleet-v4", "cleo"] }, { id: "worker", allowedRepos: [] }, { id: "docs-a", allowedRepos: ["docs"] }, { id: "docs-b", allowedRepos: ["docs"] }, { id: "ops-prod", allowedRepos: [] }, { id: "ops", allowedRepos: [] }] };
   const dbPath = cards.dbPath;
   await seed.stop(); cards.close();
   const db = new Database(dbPath);
@@ -48,8 +50,11 @@ try {
     UPDATE mate_inbox SET mate = CASE WHEN note LIKE '%vendor%' THEN 'cleo-lane' ELSE 'fleet-lane' END, batch = seq;`);
   db.query("UPDATE cards SET mate = 'worker', holder = 'worker' WHERE id = ?").run(workerNamed.id);
   db.query("UPDATE mate_inbox SET retry = 1, card_updated_at = 1, card_entries = 0 WHERE seq IN (SELECT seq FROM events WHERE card_id = ? AND type = 'wake.untouched')").run(staleRetry.id);
+  for (const [id, when] of [[retiredMateRoutine.id, "event:card.closed mate=cleo-lane"], [retiredHolderRoutine.id, "event:card.held holder=fleet-lane"], [retiredWorkerHeldRoutine.id, "event:card.held holder=worker"]] as const) db.query("UPDATE triggers SET spec = json_set(spec, '$.when', ?) WHERE id = ?").run(when, id);
   db.run("PRAGMA user_version = 3");
   db.close();
+  writeFileSync(charter("ops-prod"), opsProd);
+  writeFileSync(charter("ops"), ops);
   writeFileSync(charter("docs-a"), docsA);
   writeFileSync(charter("docs-b"), docsB);
   writeFileSync(charter("fleet-lane"), fleet);
@@ -82,7 +87,11 @@ try {
     assert.equal(upgraded.cards.triggers.get(projectRoutine.id)?.state, "active");
     assert.equal(upgraded.cards.triggers.get(workerRoutine.id)?.state, "active");
     assert.equal(upgraded.configStore.getProjectCharter("docs"), "");
-    for (const retired of [retiredMateRoutine, retiredHolderRoutine]) assert.equal(upgraded.cards.triggers.get(retired.id)?.state, "paused");
+    for (const retired of [retiredMateRoutine, retiredHolderRoutine, retiredWorkerHeldRoutine]) {
+      assert.equal(upgraded.cards.triggers.get(retired.id)?.state, "paused");
+      assert.throws(() => upgraded.cards.triggers.manage(retired.id, "resume"), /retired mate/u);
+    }
+    for (const when of ["event:card.closed mate=cleo-lane", "event:card.held holder=fleet-lane", "event:card.held holder=worker"]) assert.throws(() => upgraded.cards.triggers.add({ when, note: "Retired selector" }), /retired/u);
     upgraded.configStore.saveProjectCharter("fleet-v4", "Edited after import");
     upgraded.cards.cancelCard(active.id, "Finish fixture");
   } finally { await upgraded.stop(); upgraded.cards.close(); }
@@ -111,13 +120,17 @@ try {
     runtime.cards.ackWakes("firstmate", batch.batchId);
     assert.equal(runtime.cards.dequeueWakes("firstmate"), null);
     await runtime.sendChatMessage("firstmate", "Which rules apply?");
-    for (const text of ["Coordinate releases", "Edited after import", "Keep my custom policy", "ask_always", cleo.trim(), crossProject, unrestricted, siteLane, docsA, docsB]) assert(system.includes(text), `Missing charter guidance: ${text}`);
+    for (const text of ["Coordinate releases", "Edited after import", "Keep my custom policy", "ask_always", cleo.trim(), crossProject, unrestricted, siteLane, docsA, docsB, opsProd, ops]) assert(system.includes(text), `Missing charter guidance: ${text}`);
     const command = (...args: string[]) => runtime.executeAxi(runtime.getOperatorToken(), ["card", ...args]);
     const approve = () => command("return", review.id, "--approve", "--summary", "Ship the reviewed adapter");
     assert.notEqual((await command("escalate", review.id)).exitCode, 0);
     assert.notEqual((await command("dispatch", review.id, "--mate", "cleo-lane")).exitCode, 0);
     assert.equal((await command("ask", review.id, "--summary", "Approve the adapter PR?", "--force-ask")).exitCode, 0);
     assert.notEqual((await command("dispatch", review.id, "--project", "cleo")).exitCode, 0);
+    const prereq = runtime.cards.create({ mate: "firstmate", title: "Prerequisite", body: "Finish first", state: "held" });
+    assert.equal((await command("needs", review.id, "--add", prereq.id)).exitCode, 0);
+    runtime.cards.closeCard(prereq.id, "Finished");
+    assert.deepEqual([runtime.cards.get(review.id)?.state, runtime.cards.get(review.id)?.holder], ["held", "captain"]);
     const promptId = runtime.cards.get(review.id)?.cardUi?.promptId;
     const decision = await fetch(new URL(`/api/cards/${review.id}/resolve`, server.url), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ promptId, reply: "Approve and merge the adapter PR" }) });
     assert.equal(decision.status, 200);
@@ -133,6 +146,14 @@ try {
     assert(runtime.cards.dequeueWakes("firstmate")?.notes.some(note => note.includes("Navigation verified")));
     assert.equal((await command("return", worker.id, "--approve", "--summary", "Merge the approved changes")).exitCode, 0);
     assert.equal(runtime.cards.get(worker.id)?.state, "queued");
+    assert.equal((await fetch(new URL("/api/repos/site", server.url), { method: "DELETE" })).status, 200);
+    runtime.configStore.upsertRepo({ id: "site", name: "site", path: join(home, "site-other"), source: "https://example.test/other.git", hostId: "", baseBranch: "main", cowPaths: [], startupScript: "" });
+    assert.equal(((await (await fetch(new URL("/api/repos/site/charter", server.url))).json()) as { charter: string }).charter, "");
+    const fleetRepo = runtime.configStore.getRepo("fleet-v4")!;
+    runtime.configStore.upsertRepo({ ...fleetRepo, name: "Renamed" });
+    assert.equal(runtime.configStore.getProjectCharter("fleet-v4"), "Edited after import");
+    runtime.configStore.upsertRepo({ ...fleetRepo, source: "https://example.test/unrelated.git" });
+    assert.equal(runtime.configStore.getProjectCharter("fleet-v4"), "");
     runtime.cards.triggers.pollEvents();
     const firesBefore = runtime.cards.triggers.get(workerRoutine.id).fires;
     const doomed = runtime.cards.create({ mate: "firstmate", project: "site", title: "Cancel me", body: "Queued work" });

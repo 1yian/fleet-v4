@@ -76,14 +76,15 @@ export class ConfigStore {
     }
     for (const { id, text } of review) {
       const marker = `## Legacy lane charter: ${id}`, current = this.getCharter("firstmate");
-      if (!current.includes(marker)) this.saveCharter("firstmate", `${current.trimEnd()}\n\n${marker}\nReview this retired lane guidance and move project-specific rules into project charters.\n\n${text.trim()}\n`.trimStart());
+      if (!current.split("\n").includes(marker)) this.saveCharter("firstmate", `${current.trimEnd()}\n\n${marker}\nReview this retired lane guidance and move project-specific rules into project charters.\n\n${text.trim()}\n`.trimStart());
     }
   }
 
   private parseDisk(startup = false): FleetConfig {
     const raw = parseYaml(readFileSync(this.configPath, "utf8")) ?? {};
     const parsed = this.schema.parse(raw), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
-    if (raw.lanes) this.migrateCharters(raw.lanes, cfg.repos);
+    const hasLanes = startup && raw.lanes;
+    if (hasLanes) this.migrateCharters(raw.lanes, cfg.repos);
     const upgradeRepos = cfg.repos.some(r => r.cloneHostId === undefined);
     if (upgradeRepos) cfg.repos = cfg.repos.map(r => r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId });
     const folded = startup ? foldLegacyBackgroundTiers(cfg.tiers) : null;
@@ -92,7 +93,7 @@ export class ConfigStore {
       this.migratedTiers = { from: folded.legacy };
       console.info(`Fleet moved model tier overrides ${folded.legacy.join(", ")} into the Background tier`);
     }
-    if (raw.lanes || upgradeRepos || folded) this.writeConfig(cfg);
+    if (hasLanes || upgradeRepos || folded) this.writeConfig(cfg);
     return cfg;
   }
 
@@ -128,10 +129,12 @@ export class ConfigStore {
     const repos = this.get().repos;
     const deploy = Object.hasOwn(repo, "deploy") ? repo.deploy : repos.find((prev) => prev.id === repo.id)?.deploy;
     const normalized: RepoConfig = { ...repo, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path, deploy };
+    const previous = repos.find((prev) => prev.id === repo.id);
     this.update({ repos: upsertById(repos, normalized) });
+    if (previous && (previous.source || previous.path) !== normalized.source) this.archiveProjectCharter(repo.id);
     return normalized;
   }
-  deleteRepo(repoId: string): boolean { const next = this.current.repos.filter((r) => r.id !== repoId); if (next.length === this.current.repos.length) return false; this.update({ repos: next }); return true; }
+  deleteRepo(repoId: string): boolean { const next = this.current.repos.filter((r) => r.id !== repoId); if (next.length === this.current.repos.length) return false; this.update({ repos: next }); this.archiveProjectCharter(repoId); return true; }
   getRepo = (repoId: string) => this.get().repos.find((r) => r.id === repoId);
 
   upsertSource(input: Omit<SourceConfig, "id"> & { id?: string }): SourceConfig {
@@ -155,6 +158,13 @@ export class ConfigStore {
   }
 
   private projectCharterPath = (id: string) => join(this.chartersDir, "projects", `${encodeURIComponent(id)}.md`);
+  private archiveProjectCharter(id: string) {
+    const path = this.projectCharterPath(id);
+    if (!existsSync(path)) return;
+    const dir = join(this.chartersDir, "archive");
+    mkdirSync(dir, { recursive: true });
+    renameSync(path, join(dir, `${encodeURIComponent(id)}-${Date.now()}.md`));
+  }
   getProjectCharter(id: string): string {
     const path = this.projectCharterPath(id);
     return existsSync(path) ? readFileSync(path, "utf8") : "";

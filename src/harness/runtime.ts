@@ -104,6 +104,7 @@ const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_
 const fixedReplyId = (requestId: string) => `${requestId}-a`;
 type CardAnswerInput = { readonly promptId?: string; readonly clientId?: string; readonly context?: unknown; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly VisualAnnotation[]; readonly mode?: "iterate" | "resolve" };
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
+const handoffAuthor = (by: string) => by !== "captain" && !by.startsWith("worker:") && !by.startsWith("system:");
 const routedLegacyDecision = (entry: Entry) => entry.kind === "decision" && (typeof entry.meta?.answerSourceEntryId === "string" || entry.meta?.resumeDecision === "answered" || entry.meta?.resumeDecision === "declined");
 
 interface ExecutionTarget { readonly host: HostConfig; readonly home: HostConfig; readonly repoId: string; readonly key: string; }
@@ -1466,7 +1467,6 @@ export class FleetRuntime {
   private async handleToolDispatchExisting(args: DispatchCardAxiArgs): Promise<ActionReply> {
     const existing = this.cards.get(args.cardId);
     if (!existing) return fail(`Card ${args.cardId} not found.`);
-    if (isCaptainHeld(existing)) return fail("Wait for the captain’s decision before dispatching this card.");
     if (existing.state === "done" || existing.state === "canceled" || existing.state === "running" || existing.state === "watching") {
       return fail(`Card ${existing.id} cannot be dispatched from state '${existing.state}'.`);
     }
@@ -2248,10 +2248,10 @@ export class FleetRuntime {
           || ((entry.kind !== "decision" || routedLegacyDecision(entry)) && (!(missingConversation || restored) || typeof entry.meta?.answerAnchor !== "number")));
         const direct = resumeMessage ?? (chat.length ? chat.map((entry) => entry.text).join("\n\n") : undefined);
         if (log) {
-          const last = notes.findLast((e) => e.by === "system:shutdown" || e.kind === "reply" || e.kind === "answer" || routedLegacyDecision(e));
+          const last = notes.findLast((e) => e.by === "system:shutdown" || (e.kind === "reply" && handoffAuthor(e.by)) || e.kind === "answer" || routedLegacyDecision(e));
           return `Resume card #${card.id}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${direct ?? ""}`;
         }
-        const latestNote = notes.findLast((e) => (e.by !== "captain" && (e.kind === "reply" || e.kind === "decision") && !e.by.startsWith("system:")) || (hadConversation && e.by.startsWith("system:"))
+        const latestNote = notes.findLast((e) => (handoffAuthor(e.by) && (e.kind === "reply" || e.kind === "decision")) || (hadConversation && e.by.startsWith("system:"))
           || (e.by === "captain" && (hadConversation || card.watch || routedLegacyDecision(e))));
         const directPrompt = direct ? (chat.length && !hadConversation ? `Card #${card.id}: ${card.title}\n\n${card.body}\n\nCaptain: ${direct}` : direct) : null;
         return directPrompt ?? (card.watch && (!latestNote || latestNote.by.startsWith("system:"))

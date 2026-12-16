@@ -44,6 +44,14 @@ function duration(s: string) {
   return n;
 }
 
+export function retiredSelector(when: string) {
+  if (!when.startsWith("event:")) return false;
+  const [type, ...filters] = when.slice(6).split(" "), holders = type === "card.held" ? ["firstmate", "captain"] : ["firstmate", "captain", "worker"];
+  return filters.some((f) => {
+    const [k, v] = f.split("=");
+    return k === "mate" ? v !== "firstmate" : k === "holder" && !holders.includes(v!);
+  });
+}
 declare const Temporal: { ZonedDateTime: { from(s: string): { epochMilliseconds: number } } };
 function due(s: TriggerSpec, now: number, first: boolean): number {
   const value = s.when.slice(s.when.indexOf(":") + 1);
@@ -102,6 +110,7 @@ export class TriggerStore {
     const spec = specSchema.parse(input);
     new Intl.DateTimeFormat("en", { timeZone: spec.timezone });
     const next = due(spec, now, true);
+    if (retiredSelector(spec.when)) throw Error("Mate selectors are retired. Filter by project, or holder=firstmate|captain|worker.");
     if (spec.do === "dispatch" && (!spec.project || !spec.body?.trim()))
       throw Error("dispatch requires project and body");
     if (spec.do === "dispatch") this.validateProject(spec.project!);
@@ -128,6 +137,7 @@ export class TriggerStore {
   }
   manage(id: string, op: string) {
     const t = this.get(id);
+    if (op === "resume" && retiredSelector(t.spec.when)) throw Error("This routine filters a retired mate. Remove it and add a project routine.");
     if (op === "show") return { trigger: t, log: this.log(id) };
     if (op === "rm") this.db.query("DELETE FROM triggers WHERE id=?").run(id);
     else if ((op === "pause" && t.state === "active") || (op === "resume" && t.state === "paused"))

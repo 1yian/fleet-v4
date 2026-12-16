@@ -83,14 +83,14 @@ async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
   } catch { process.stdout.write(`error: Fleet daemon unreachable at ${apiUrl}\nhelp: Start Fleet with \`fleet daemon start\` or \`fleet up\`\n`); return 1; }
 }
 
-const AXI_COMMANDS = new Set(["trigger", "models", "accounts", "card", "skill", "setup", "status"]);
+const AXI_COMMANDS = new Set(["trigger", "models", "card", "setup", "status"]);
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === "-v" || args[0] === "-V" || args[0] === "--version")) { console.log(FLEET_AXI_VERSION); return; }
   const cmd = args[0] ?? "up";
   if (AXI_COMMANDS.has(cmd)) { process.exitCode = await forwardAxiToDaemon(args); return; }
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet card <create|update|dispatch|ask|return|close|cancel|list|get|needs|initiative> | trigger | models | accounts | status | skill | setup"); return; }
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet card <create|update|dispatch|ask|return|close|cancel|list|get|needs|initiative> | trigger | models | status | setup"); return; }
   if (cmd === "daemon") {
     const sub = args[1] ?? "status", fleetHome = resolveFleetHome();
     if (sub === "logs") { const raw = flagVal(args, "--lines") ?? flagVal(args, "-n"); return showDaemonLogs(fleetHome, { lines: raw ? Number(raw) || 100 : 100, follow: args.includes("--follow") || args.includes("-f") }); }
