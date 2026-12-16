@@ -27,12 +27,12 @@ const createDecision = (title: string, openui: string) => {
 };
 const card = createDecision(title, '$note = ""\nroot = Col([Markdown("Roll out once the checks pass."), Input($note, "Release note")])');
 const rows = Array.from({ length: 32 }, (_, i) => [`Release checkpoint ${i + 1}`, "Ready"]);
-const floating = createDecision(floatingTitle, `root = Col([Table(["Check", "Status"], ${JSON.stringify(rows)})])`);
+const floating = createDecision(floatingTitle, 'root = Markdown("Confirm all checkpoints are ready.")');
 const ts = Date.now() + 100;
 runtime.getChatHistory(mate).push(
   ...Array.from({ length: 16 }, (_, i) => ({ id: `archive-${i}`, mateId: mate, role: "assistant" as const, text: `Archived release note ${i + 1}`, ts: ts - 2000 + i })),
   ...Array.from({ length: 22 }, (_, i) => ({ id: `note-${i}`, mateId: mate, role: "assistant" as const, text: `Release note ${i + 1}${i === 3 ? "\n\n![Reading diagram](/reading-diagram.svg)" : ""}`, ts: ts - 1000 + i })),
-  { id: "decision", mateId: mate, role: "assistant", thinking: "Preparing release decisions.", text: `root = Col([Markdown("Please review this decision."), CardEmbed("${card.id}"), CardEmbed("${floating.id}"), Markdown("I will wait for your approval.")])`, ts },
+  { id: "decision", mateId: mate, role: "assistant", thinking: "Preparing release decisions.", text: `root = Col([Markdown("Please review this decision."), CardEmbed("${card.id}"), Table(["Check", "Status"], ${JSON.stringify(rows)}), CardEmbed("${floating.id}"), Markdown("I will wait for your approval.")])`, ts },
   ...Array.from({ length: 9 }, (_, i) => ({ id: `wake-${i}`, mateId: mate, role: "system" as const, text: `Fleet update ${i + 1}`, ts: ts + i + 1, fleetWake: { status: i === 8 ? "delivered" as const : "pending" as const } })),
 );
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve("web/dist") });
@@ -64,7 +64,8 @@ try {
         const inlineDecision = page.getByRole("article", { name: title });
         await inlineDecision.getByText("Roll out once the checks pass.").waitFor();
         const floatingDecision = page.getByRole("article", { name: floatingTitle });
-        const table = floatingDecision.getByRole("table");
+        await floatingDecision.getByRole("button", { name: "Open" }).waitFor();
+        const table = page.getByRole("table");
         await table.getByRole("cell", { name: "Release checkpoint 32", exact: true }).waitFor();
         const wakes = page.locator("[data-activity-drawer] > button");
         await wakes.getByText("Thinking", { exact: true }).waitFor();
@@ -108,22 +109,24 @@ try {
           assert(summary.y >= frame.y && summary.y + summary.height <= frame.y + frame.height, `${label}: latest wake summary should fit in view`);
         };
         await atBottom();
-        const note = inlineDecision.getByRole("textbox", { name: "Release note" });
+        const open = inlineDecision.getByRole("button", { name: "Open" });
+        await open.click();
+        const note = page.getByRole("dialog", { name: title }).getByRole("textbox", { name: "Release note" });
         await note.fill("Hold for QA");
         const saveDeadline = Date.now() + 5000;
         while (runtime.cards.get(card.id)?.cardUi?.uiState["$note"] !== "Hold for QA") {
           if (Date.now() > saveDeadline) assert.fail(`${label}: the embedded card should save the typed note`);
           await Bun.sleep(30);
         }
+        await page.keyboard.press("Escape");
         await page.mouse.move(bounds.x + 12, bounds.y + bounds.height / 2);
         await page.mouse.wheel(0, 100000);
         await atBottom();
-        const probed = [note, floatingDecision, table];
+        const probed = [open, floatingDecision, table];
         await Promise.all(probed.map((locator) => locator.evaluate((el) => el.setAttribute("data-session-probe", "kept"))));
         const assertStableTranscript = async () => {
           const survived = await Promise.all(probed.map((locator) => locator.evaluate((el) => el.isConnected && el.getAttribute("data-session-probe") === "kept")));
-          assert.deepEqual(survived, [true, true, true], `${label}: scrolling must not remount the embedded card, its table, or the field the captain is editing`);
-          assert.equal(await note.inputValue(), "Hold for QA", `${label}: the typed note must survive scrolling`);
+          assert.deepEqual(survived, [true, true, true], `${label}: scrolling must not remount card previews or the table`);
         };
         await page.mouse.move(bounds.x + 12, bounds.y + bounds.height / 2);
         await page.mouse.wheel(0, -430);
@@ -136,6 +139,12 @@ try {
         await page.mouse.wheel(0, 1000);
         await atBottom();
         await assertStableTranscript();
+        await open.click();
+        assert.equal(await note.inputValue(), "Hold for QA", `${label}: the typed note must survive scrolling and reopening`);
+        await page.keyboard.press("Escape");
+        await pointAtTranscript();
+        await page.mouse.wheel(0, 100000);
+        await atBottom();
         await page.mouse.wheel(0, -430);
         await detached();
         await jump.focus();
@@ -377,7 +386,7 @@ try {
         await atBoundary();
         await clearSpacers();
         await atBoundary("removing the earlier growth");
-        const noteHandle = (await note.elementHandle())!;
+        const noteHandle = (await open.elementHandle())!;
         const focusGrowth = await scroller.evaluate((el, target) => {
           const before = el.scrollHeight;
           Reflect.get(window, "addSpacer")(340);

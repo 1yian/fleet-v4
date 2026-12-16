@@ -893,7 +893,7 @@ async function run() {
     await page.waitForText("Snoozed (1)");
     for (const label of ["Snoozed (1)", "Bring back now", "Needs you (1)"]) await page.clickText("button", label);
     await page.clickText("main article h3", "Connect remote build machine?");
-    await page.clickText("main button", "Connect build-box"); await page.waitForText("Nothing waiting on you");
+    await page.clickText('[role="dialog"] button', "Connect build-box"); await page.waitForText("Nothing waiting on you");
     await page.clickText("button", "Settings"); await page.waitForText("Health & Readiness"); await page.screenshot(join(SHOTS_DIR, "04-settings-general.png"));
     await page.clickText("nav button", "Projects"); await page.clickText("main button", "Demo App"); await page.waitForText("DEMO_API_TOKEN");
     await page.clickText("button", "Save changes"); await page.waitForText("Project updated.");
