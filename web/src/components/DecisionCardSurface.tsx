@@ -45,12 +45,9 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
   const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId(), snoozeId = useId();
   const composer = useComposerDraft(draftKey), { draft } = composer;
   const deferring = useContext(DeferringCards).has(card.id);
-  const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const dismiss = useRef(onDismiss);
-  useLayoutEffect(() => {
-    dismiss.current = onDismiss;
-    return () => { dismiss.current = undefined; };
-  }, [onDismiss]);
+  const [busy, setBusy] = useState(false), [showSnooze, setShowSnooze] = useState(false), [error, setError] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  const snoozePresence = usePresence(showSnooze);
   const held = isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
   useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
@@ -120,17 +117,14 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
             <ReplyField composer={composer} label="Decision reply" placeholder={pins.length ? "Optional note with your annotations..." : "Reply to First Mate..."} />
             <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && pins.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-40">Send <CornerDownLeft className="size-3" /></button>
           </form>
-        </>}
-        {card.attachments.length > 0 && <div className="flex flex-wrap gap-2" aria-label="Evidence">{card.attachments.map((att) => <a key={att.id} href={att.url} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1.5 text-xs"><Paperclip className="size-3 shrink-0" /><span className="truncate">{att.name}</span></a>)}</div>}
-        {held && <div className="flex justify-end">
-          <button type="button" disabled={busy || deferring} popoverTarget={snoozed ? undefined : snoozeId} onClick={snoozed ? () => void defer() : undefined}
-            className="fleet-press inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs hover:bg-[var(--bg-hover)]">
-            <Clock className="size-4" />{snoozed ? "Bring back now" : "Not now"}
-          </button>
-          <div id={snoozeId} popover="auto" className="m-auto max-h-[90dvh] w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-primary)] shadow-lg supports-[bottom:anchor(top)]:inset-auto supports-[bottom:anchor(top)]:right-[anchor(right)] supports-[bottom:anchor(top)]:bottom-[anchor(top)] supports-[bottom:anchor(top)]:mb-2">
-            <p className="px-2 py-1 text-xs text-[var(--text-muted)]">Keeps the card held; wakes no agent.</p>
-            {SNOOZE_PRESETS.map((preset) => <button key={preset.label} type="button" disabled={deferring} popoverTarget={snoozeId} popoverTargetAction="hide" onClick={() => void defer(preset)} className="w-full cursor-pointer rounded-md px-2 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{preset.label}</button>)}
-          </div>
+        </> : undefined} />
+      </FleetOpenUiHost.Provider>
+      {card.attachments.length > 0 && <div className="flex flex-wrap gap-2" aria-label="Evidence">{card.attachments.map((att) => <a key={att.id} href={att.url} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1.5 text-xs"><Paperclip className="size-3 shrink-0" /><span className="truncate">{att.name}</span></a>)}</div>}
+      {held && <div className="relative flex justify-end">
+        <button type="button" disabled={busy || deferBusy || deferring} aria-expanded={snoozed ? undefined : showSnooze} onClick={() => snoozed && onUnsnooze ? void onUnsnooze(card.id) : setShowSnooze(!showSnooze)} className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs hover:bg-[var(--bg-hover)]"><Clock className="size-4" />{snoozed && onUnsnooze ? "Bring back now" : "Not now"}</button>
+        {snoozePresence.mounted && <div data-state={snoozePresence.state} inert={!showSnooze} className="fleet-popover origin-bottom-right absolute bottom-10 right-0 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-lg">
+          <p className="px-2 py-1 text-xs text-[var(--text-muted)]">Keeps the card held; wakes no agent.</p>
+          {SNOOZE_PRESETS.map((preset) => <button key={preset.label} type="button" disabled={deferring} onClick={() => { setShowSnooze(false); void onSnooze(card.id, preset.durationMs(), preset.reason); }} className="w-full rounded-md px-2 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{preset.label}</button>)}
         </div>}
       </>} />
   </FleetOpenUiHost.Provider>;
