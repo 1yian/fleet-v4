@@ -45,12 +45,11 @@ if (shots) mkdirSync(shots, { recursive: true });
 try {
   console.log(`Chat scroll engines (${process.platform}): ${engines.map((engine) => engine.name()).join(", ")}`);
   for (const engine of engines) {
-    const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1", ignoreDefaultArgs: ["--hide-scrollbars"] } : {});
+    const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1", ignoreDefaultArgs: ["--hide-scrollbars"] } : { executablePath: process.env.FLEET_E2E_WEBKIT });
     try {
       for (const viewport of [{ width: 1440, height: 768 }, { width: 390, height: 844 }]) {
         const label = `${engine.name()}-${viewport.width}`;
         const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: "dark", hasTouch: engine === chromium });
-        page.setDefaultTimeout(5000);
         const errors: string[] = [];
         page.on("pageerror", (err) => errors.push(err.message));
         const releaseReadingMedia = Promise.withResolvers<void>();
@@ -63,6 +62,7 @@ try {
         assert.equal((await (await initial).json()).hasEarlier, true);
         const inlineDecision = page.getByRole("article", { name: title });
         await inlineDecision.getByText("Roll out once the checks pass.").waitFor();
+        page.setDefaultTimeout(5000);
         const floatingDecision = page.getByRole("article", { name: floatingTitle });
         await floatingDecision.getByRole("button", { name: "Open" }).waitFor();
         const table = page.getByRole("table");
@@ -219,7 +219,9 @@ try {
         const stopGrowth = () => page.evaluate(() => Reflect.get(window, "stopGrowth")());
         const scrollSettled = () => scroller.evaluate(async (el) => {
           let still = 0, last = el.scrollTop;
+          const deadline = performance.now() + 5000;
           while (still < 5) {
+            if (performance.now() > deadline) throw new Error("Transcript kept scrolling during the gesture");
             await new Promise(requestAnimationFrame);
             still = el.scrollTop === last ? still + 1 : 0;
             last = el.scrollTop;

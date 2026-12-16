@@ -11,7 +11,7 @@ index d30cdd9..768fcf4 100644
  }
  export type ScrollToBottomOptions = ScrollBehavior | {
 diff --git a/dist/useStickToBottom.js b/dist/useStickToBottom.js
-index 7d659ed..5b394f4 100644
+index 7d659eda..f9de73b4 100644
 --- a/dist/useStickToBottom.js
 +++ b/dist/useStickToBottom.js
 @@ -38,6 +38,11 @@ globalThis.document?.addEventListener("mouseup", () => {
@@ -44,6 +44,15 @@ index 7d659ed..5b394f4 100644
              },
          };
      }, []);
+@@ -161,7 +168,7 @@ export const useStickToBottom = (options = {}) => {
+                 if (state.animation.behavior === behavior) {
+                     state.lastTick = tick;
+                 }
+-                if (isSelecting()) {
++                if (isSelecting() || state.heldInputs.has("pointer")) {
+                     return next();
+                 }
+                 if (waitElapsed > Date.now()) {
 @@ -242,6 +249,16 @@ export const useStickToBottom = (options = {}) => {
               */
              lastScrollTop = ignoreScrollToTop;
@@ -66,7 +75,7 @@ index 7d659ed..5b394f4 100644
               * When theres a resize difference ignore the resize event.
               */
 -            if (state.resizeDifference || scrollTop === ignoreScrollToTop) {
-+            if ((state.resizeDifference && !userScroll) || scrollTop === ignoreScrollToTop) {
++            if (state.scrollTop !== scrollTop || (state.resizeDifference && !userScroll && scrollTop <= lastScrollTop) || scrollTop === ignoreScrollToTop) {
                  return;
              }
              if (isSelecting()) {
@@ -84,7 +93,7 @@ index 7d659ed..5b394f4 100644
                  setEscapedFromLock(true);
                  setIsAtBottom(false);
              }
-@@ -276,13 +292,60 @@ export const useStickToBottom = (options = {}) => {
+@@ -276,13 +292,61 @@ export const useStickToBottom = (options = {}) => {
                  setEscapedFromLock(false);
              }
              if (!state.escapedFromLock && state.isNearBottom) {
@@ -117,7 +126,8 @@ index 7d659ed..5b394f4 100644
 +        else if (event.type === "focusin") {
 +            const frame = scrollRef.current.getBoundingClientRect();
 +            const box = event.target.getBoundingClientRect();
-+            if (box.top >= frame.top && box.bottom <= frame.bottom) {
++            up = box.top < frame.top || state.scrollTop < (state.ignoreScrollToTop ?? state.lastScrollTop);
++            if (!up && box.bottom <= frame.bottom) {
 +                return;
 +            }
 +        }
@@ -148,7 +158,7 @@ index 7d659ed..5b394f4 100644
              if (!element.parentElement) {
                  return;
              }
-@@ -304,8 +367,23 @@ export const useStickToBottom = (options = {}) => {
+@@ -304,8 +368,23 @@ export const useStickToBottom = (options = {}) => {
      const scrollRef = useRefCallback((scroll) => {
          scrollRef.current?.removeEventListener("scroll", handleScroll);
          scrollRef.current?.removeEventListener("wheel", handleWheel);
@@ -172,7 +182,7 @@ index 7d659ed..5b394f4 100644
      }, []);
      const contentRef = useRefCallback((content) => {
          state.resizeObserver?.disconnect();
-@@ -347,7 +425,7 @@ export const useStickToBottom = (options = {}) => {
+@@ -347,7 +426,7 @@ export const useStickToBottom = (options = {}) => {
                   * if we are want to un-escape from the lock, because the resize
                   * could have caused the container to be at the bottom.
                   */

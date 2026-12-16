@@ -473,9 +473,9 @@ export function ChatView(p: ChatProps) {
   const showScrollBottom = !stick.isAtBottom && !viewportNearBottom;
   const jumpToLatest = useCallback(() => {
     const vp = scrollRef.current;
-    vp?.scrollTo({ top: vp.scrollHeight, behavior: "instant" });
+    if (vp) stick.scrollTop = vp.scrollHeight;
     void scrollToBottom("instant");
-  }, [scrollRef, scrollToBottom]);
+  }, [scrollRef, scrollToBottom, stick]);
   const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
   const stopChat = p.onStop ?? defaultStop;
   useEffect(() => {
