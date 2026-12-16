@@ -235,6 +235,9 @@ try {
   await next.click();
   await reader.getByRole("heading", { name: titles[1], exact: true }).waitFor();
   await reader.getByText("2 / 3").waitFor();
+  const middleCard = [staleA, staleB, retry].find((card) => card.title === titles[1])!;
+  runtime.cards.updateUiState(middleCard.id, { reviewed: true });
+  await page.waitForFunction((title) => document.querySelector("article")?.textContent?.includes(title), titles[1]!);
   const middleReply = reader.getByRole("textbox", { name: "Decision reply" });
   await middleReply.fill("Check this first.");
   await page.keyboard.press("ArrowRight");

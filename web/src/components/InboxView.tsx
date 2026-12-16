@@ -247,16 +247,18 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
   refreshFailed: boolean;
 }) {
   const [tab, setTab] = useState<"active" | "snoozed">("active");
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [reader, setReader] = useState<{ id: string; order: string[] } | null>(null);
   const [openPopover, setOpenPopover] = useState<{ cardId: string; promptKey: string; kind: Popover } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [now, setNow] = useState<number>(Date.now);
   const [refreshing, setRefreshing] = useState(false);
 
   const list = tab === "active" ? inbox : snoozed;
-  const index = list.findIndex((card) => card.id === openId), openCard = list[index];
+  const openId = reader?.id ?? null;
+  const ordered = reader ? reader.order.flatMap((id) => list.find((card) => card.id === id) ?? []) : [];
+  const index = ordered.findIndex((card) => card.id === openId), openCard = ordered[index];
   useEffect(() => {
-    if (openId && !openCard) setOpenId(null);
+    if (openId && !openCard) setReader(null);
     if (openPopover && (collapsed || !list.some((c) => c.id === openPopover.cardId && promptKey(c) === openPopover.promptKey))) {
       setOpenPopover(null);
     }
@@ -269,7 +271,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
 
   const switchTab = (next: "active" | "snoozed") => {
     setTab(next);
-    setOpenId(null);
+    setReader(null);
     setOpenPopover(null);
     setCollapsed(false);
   };
@@ -367,7 +369,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
                     first={index === 0}
                     last={index === list.length - 1}
                     openPopover={rowPopover}
-                    onOpen={() => setOpenId(card.id)}
+                    onOpen={() => setReader({ id: card.id, order: list.map((c) => c.id) })}
                     onTogglePopover={(kind) => setOpenPopover(kind ? { cardId: card.id, promptKey: key, kind } : null)}
                     actions={actions}
                   />
@@ -398,11 +400,11 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
           </section>
         </div>
       </div>
-      {openCard && <DecisionCardSurface card={openCard} {...actions} onDismiss={() => setOpenId(null)}
-        navigation={list.length > 1 ? {
-          index, count: list.length,
-          previous: index > 0 ? () => setOpenId(list[index - 1]!.id) : undefined,
-          next: index < list.length - 1 ? () => setOpenId(list[index + 1]!.id) : undefined,
+      {openCard && <DecisionCardSurface card={openCard} {...actions} onDismiss={() => setReader(null)}
+        navigation={ordered.length > 1 ? {
+          index, count: ordered.length,
+          previous: index > 0 ? () => setReader({ ...reader!, id: ordered[index - 1]!.id }) : undefined,
+          next: index < ordered.length - 1 ? () => setReader({ ...reader!, id: ordered[index + 1]!.id }) : undefined,
         } : undefined}
       />}
     </PageFrame>
