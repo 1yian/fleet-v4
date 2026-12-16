@@ -121,7 +121,7 @@ export function Sidebar({ view, onSelect, pulse, lanes, cards, repos, hosts, nav
         <div className="flex items-center gap-1">
           <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"><Search className="h-3.5 w-3.5" /><span className="font-mono text-[11px]">⌘K</span></button>
           {mobile && onCollapse && (
-            <button type="button" onClick={onCollapse} aria-label="Close navigation" className="fleet-press inline-flex size-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">
+            <button type="button" onClick={onCollapse} aria-label="Close navigation" className="fleet-press inline-flex size-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2! cursor-pointer">
               <X aria-hidden className="h-5 w-5" />
             </button>
           )}

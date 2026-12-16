@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
+import { useMobileDrawer } from "./useMobileDrawer.ts";
 import { DeferringCards } from "./deferralLock.ts";
 import type { BootstrapPayload, Card, ChatMessage, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
@@ -40,19 +41,10 @@ export function App() {
   const [data, setData] = useState<BootstrapPayload | null>(null), [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<NavView>(() => location.hash === "#browser" ? { kind: "browser" } : { kind: "chat", mateId: "firstmate" });
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("fleet-theme") === "light" ? "light" : "dark"));
-  const [paletteOpen, setPaletteOpen] = useState(false), [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const sidebarToggle = useSidebarToggle(theme);
   const { toggle: toggleSidebar } = sidebarToggle;
-  const mobileDrawer = useRef<HTMLDialogElement>(null), mobileNavTrigger = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (!mobileNavOpen || !mobileDrawer.current) return;
-    const drawer = mobileDrawer.current, desktop = matchMedia("(min-width: 48rem)");
-    const closeOnDesktop = () => { if (desktop.matches) setMobileNavOpen(false); };
-    drawer.showModal();
-    drawer.querySelector<HTMLButtonElement>('[aria-label="Close navigation"]')?.focus();
-    desktop.addEventListener("change", closeOnDesktop);
-    return () => { desktop.removeEventListener("change", closeOnDesktop); drawer.close(); if (!desktop.matches) mobileNavTrigger.current?.focus(); };
-  }, [mobileNavOpen]);
+  const mobile = useMobileDrawer(), { close: closeMobileNav } = mobile;
 
   const navigationPrefs = useNavigationPrefs(), [chatHistory, setChatHistory] = useState<Record<string, ChatTranscript>>({});
   const oldest = useRef<Record<string, string>>({}), [hasEarlier, setHasEarlier] = useState<Record<string, boolean>>({});
@@ -193,8 +185,8 @@ export function App() {
   };
   const selectView = useCallback((next: NavView) => {
     if (next.kind === "browser" || location.hash === "#browser") history.replaceState(null, "", next.kind === "browser" ? "#browser" : location.pathname + location.search);
-    setView(next); setMobileNavOpen(false);
-  }, []);
+    setView(next); closeMobileNav();
+  }, [closeMobileNav]);
   useEffect(() => {
     const onHash = () => {
       if (location.hash === "#browser") selectView({ kind: "browser" });
@@ -248,7 +240,7 @@ export function App() {
         <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
+              <button ref={mobile.trigger} type="button" onClick={mobile.open} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobile.mounted} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
               <FleetMark theme={theme} />
               <span className="text-[15px] font-semibold tracking-tight [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
             </div>
@@ -258,9 +250,9 @@ export function App() {
             </div>
           </div>
           <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={sidebarToggle.toggle} />
-          {mobileNavOpen && (
-            <dialog ref={mobileDrawer} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none overflow-hidden bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
-              <Sidebar {...sharedSidebarProps} onCollapse={() => setMobileNavOpen(false)} mobile onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
+          {mobile.mounted && (
+            <dialog ref={mobile.dialog} data-state={mobile.state} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); closeMobileNav(); }} onClick={(e) => { if (e.target === e.currentTarget) closeMobileNav(); }} className="fleet-mobile-drawer fixed inset-0 m-0 h-dvh w-full max-h-none max-w-none overflow-hidden bg-transparent text-[var(--text-primary)] backdrop:bg-transparent">
+              <Sidebar {...sharedSidebarProps} onCollapse={closeMobileNav} mobile onOpenPalette={() => { mobile.closeImmediately(); setPaletteOpen(true); }} />
             </dialog>
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
