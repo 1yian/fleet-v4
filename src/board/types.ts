@@ -15,6 +15,12 @@ export class EventBus {
   recent = (limit = 50): readonly LiveBusEvent[] => this.ring.slice(-limit);
 }
 
+export interface StructuredAction {
+  readonly kind: string; readonly text: string; readonly cardId?: string;
+  readonly settings?: "general" | "projects" | "machines" | "models";
+  readonly targetId?: string; readonly tone?: "neutral" | "error" | "quiet";
+}
+
 export const CARD_STATES = ["waiting", "queued", "running", "held", "watching", "done", "canceled"] as const;
 export type CardState = (typeof CARD_STATES)[number];
 export const ENTRY_KINDS = ["reply", "status", "decision", "escalation", "answer", "report", "system"] as const;

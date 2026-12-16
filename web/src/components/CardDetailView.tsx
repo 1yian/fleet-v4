@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
-import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState } from "../types.ts";
+import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
 import { retryClientId, submissionKey, submitOnce } from "../promptSubmissions.ts";
@@ -19,6 +19,7 @@ interface Props {
   onUnsnooze: (cardId: string) => Promise<void>;
   onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard: (cardId: string) => void;
+  onOpenFleetSetup: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -28,18 +29,21 @@ type WorkerUpdate = {
 };
 
 function joinToolResults(rows: readonly ChatMessage[], activeTools: readonly ChatToolTrace[]): ChatMessage[] {
-  const results = new Map<string, ChatToolTrace>(), paired = new Set<string>();
+  const results = new Map<string, ChatToolTrace>(), paired = new Set<string>(), nested = new Map<string, ChatToolTrace>(), byParent = new Map<string, ChatToolTrace[]>();
   for (const row of rows) for (const t of row.tools ?? []) if (t.status !== "running") results.set(t.id, t);
+  for (const t of [...activeTools, ...results.values()]) if (t.parentCallId) nested.set(t.id, t);
+  for (const t of nested.values()) { const ch = byParent.get(t.parentCallId!) ?? []; ch.push(t); byParent.set(t.parentCallId!, ch); }
   return rows.flatMap((row) => {
     const tools = row.tools?.flatMap((call) => {
       if (call.status !== "running") return paired.has(call.id) ? [] : [call];
-      const res = results.get(call.id);
+      const res = results.get(call.id), children = byParent.get(call.id) ?? [];
+      for (const child of children) paired.add(child.id);
       if (!res) {
         const live = activeTools.find((t) => t.id === call.id);
-        return [{ ...call, output: live?.output || call.output }];
+        return [{ ...call, output: live?.output || call.output, actions: live?.actions ?? call.actions }, ...children];
       }
       paired.add(call.id);
-      return [{ ...call, status: res.status, output: res.output, patch: res.patch, exitCode: res.exitCode, durationMs: res.durationMs ?? Math.max(0, res.startedAt - call.startedAt) }];
+      return [{ ...call, status: res.status, output: res.output, patch: res.patch, exitCode: res.exitCode, actions: res.actions ?? call.actions, durationMs: res.durationMs ?? Math.max(0, res.startedAt - call.startedAt) }, ...children];
     });
     return row.tools?.length && !tools?.length && !row.text && !row.thinking ? [] : [{ ...row, tools }];
   });
@@ -165,7 +169,7 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
   );
 }
 
-export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onRefresh }: Props) {
+export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
   const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
   const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
@@ -305,6 +309,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       retryClientId={retryId}
       onStop={handleStop}
       onOpenCard={onOpenCard}
+      onOpenFleetSetup={onOpenFleetSetup}
       emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">{isCaptainHeld ? "Send your decision to First Mate." : `Send a message to ${card.id}.`}</p></div>}
       header={(scrolled) => (
         <>

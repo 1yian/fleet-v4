@@ -249,11 +249,8 @@ try {
   await page.waitForSelector(`main a[href="${auditPr}"]`);
   await page.waitForSelector(`textarea[placeholder="Message ${finishedCard.id}..."]`);
   await page.clickText("main [data-activity-drawer] > button", "2 steps");
-  await page.waitForText("$ fleet-worker report");
-  assert.match(await page.eval<string>("document.querySelector('[data-activity-drawer]').innerText"), /Inspecting README\.md\.[\s\S]+Read \.\/[\s\S]+Reporting done\.[\s\S]+\$ fleet-worker report --status done/u);
-  assert(!await page.eval("document.querySelector('[data-activity-drawer]').innerText.includes('Reported done')"));
-  await page.clickText("main [data-activity-drawer] button", "$ fleet-worker report");
-  await page.waitForText(`fleet-worker report --status done --summary 'README verified' --pr ${auditPr}`);
+  await page.waitForText("Reported done");
+  assert.match(await page.eval<string>("document.querySelector('[data-activity-drawer]').innerText"), /Inspecting README\.md\.[\s\S]+Read \.\/[\s\S]+Reporting done\.[\s\S]+Reported done/u);
   const finishedText = await page.eval<string>('document.querySelector("main").innerText');
   for (const banned of ["Worker trace", "Summary", "Read only", "Loaded activity", "Load earlier activity"]) {
     assert(!finishedText.includes(banned), `Finished crewmate page must not contain "${banned}"`);

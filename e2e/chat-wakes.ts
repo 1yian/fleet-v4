@@ -88,9 +88,6 @@ try {
   await wake(skipped, "skipped");
   await wake(quiet, "quiet");
   await wake(review, "quiet");
-  const inspection = fixture.runtime.getChatHistory("firstmate").flatMap((m) => m.tools ?? []).find((t) => t.input === `fleet card ${cardId}`);
-  assert(inspection && !("actions" in inspection));
-  Object.assign(inspection, { actions: [{ kind: "card", text: `Inspected ${cardId}`, cardId }] });
   await wake(models, "quiet");
   await wake(followup, "delivered");
   await wake(late, "quiet");
@@ -110,7 +107,7 @@ try {
       assert(next > last, `Expected ${line} in chronological order`);
       last = next;
     }
-    for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, followup, late, "Confirming the follow-up.", "$ fleet card", "$ fleet models", "$ printf", skipReason]) assert(!lines.includes(hidden), hidden);
+    for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, followup, late, "Confirming the follow-up.", "Inspected", "Checked models", "$ printf", skipReason]) assert(!lines.includes(hidden), hidden);
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded}, main [aria-label="Fleet command details"]').length`), 0);
   };
   const expandWakes = async () => {
@@ -119,11 +116,10 @@ try {
     assert.deepEqual(notes, [["Skipped", skipped], ["Delivered to First Mate", quiet], ["Delivered to First Mate", review], ["Delivered to First Mate", models]]);
     const lines = await page!.eval<string>(`document.querySelector('${expanded}').innerText`);
     let last = -1;
-    for (const item of [skipped, quiet, quietThinking, `$ ${quietCommand}`, review, "Reviewing the release card.", `$ fleet card ${cardId}`, models, "$ fleet models"]) {
+    for (const item of [skipped, quiet, quietThinking, `$ ${quietCommand}`, review, "Reviewing the release card.", `Inspected ${cardId}`, models, "Checked models"]) {
       assert(lines.indexOf(item) > last, `Expected ${item} in chronological order: ${lines}`);
       last = lines.indexOf(item);
     }
-    assert.doesNotMatch(lines, /Inspected|Checked models/u);
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded} [data-activity-drawer]').length`), 0);
   };
   await verifyCollapsed();
@@ -141,11 +137,15 @@ try {
   await page.clickText(labels, "Thinking · 3 steps");
   await page.clickText(labels, "Thinking · 3 steps");
   await page.waitForText(skipReason);
-  await page.clickText(`${expanded} button`, `$ fleet card ${cardId}`);
+  await page.clickSelector(`${expanded} [aria-label="Fleet command details"]`);
   await page.waitFor(`Array.from(document.querySelectorAll('main pre')).some(el => !el.closest('[inert]') && el.innerText === 'fleet card ${cardId}')`, "raw Fleet command");
-  await page.waitForText("Verify the release checks");
-  await page.clickText(`${expanded} button`, "$ fleet models");
-  await page.waitForText("classifier:");
+  await page.clickText(`${expanded} button`, `Inspected ${cardId}`);
+  await page.waitFor(`document.querySelector('main header h1')?.innerText === ${JSON.stringify(delivered)}`, "Inspect opens the release card");
+  await page.clickSelector('button[aria-label="Back to Home"]');
+  await verifyCollapsed();
+  await expandWakes();
+  await page.clickText(`${expanded} button`, "Checked models");
+  await page.waitForText("Connected model accounts");
   await fixture.close();
   fixture = undefined;
   fixture = await start();

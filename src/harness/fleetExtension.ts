@@ -2,6 +2,8 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { copyJson } from "@earendil-works/chord/json";
+import type { WorkerToolDetails } from "./turnState.ts";
 import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type Submission } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { skillPrompt, type Skill } from "../axi/skills.ts";
@@ -77,7 +79,7 @@ export interface FleetHarnessCallbacks {
   readonly getEcosystemSnapshot: () => string;
   readonly getSources: () => readonly SourceConfig[];
   readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly parentCallId?: string }) => void;
-  readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => void;
+  readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => WorkerToolDetails | undefined;
   readonly consumeTerminateTurn?: (id: string) => boolean;
   readonly isDraining?: () => boolean;
 }
@@ -159,10 +161,11 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
           const nextOutput = (result.output ?? []).map((b) => { if (b.type !== "text") return b; const r = scrubber.scrub(b.text); parts.push(r.text); if (r.redacted > 0) { changed = true; return { ...b, text: r.text }; } return b; });
           const nextDiags = result.diagnostics?.map((d) => { const r = scrubber.scrub(d.message); if (r.redacted > 0) { changed = true; return { ...d, message: r.text }; } return d; });
           const diag = nextDiags?.map((d) => `[${d.severity}] ${d.message}`).join("\n"), output = parts.join("\n").slice(0, 8000) || (diag ? `<harness>\n${diag}\n</harness>` : "");
-          callbacks.onToolEnd?.(k, { id: call.id, name: call.name, output, isError: Boolean(result.isError) });
+          const trace = callbacks.onToolEnd?.(k, { id: call.id, name: call.name, output, isError: Boolean(result.isError) });
           const terminate = callbacks.consumeTerminateTurn?.(k) ?? false;
-          if (!changed && !terminate) return undefined;
-          return { ...result, ...(changed ? { output: nextOutput, ...(nextDiags ? { diagnostics: nextDiags } : {}) } : {}), ...(terminate ? { control: { ...result.control, terminate: true } } : {}) };
+          if (!changed && !terminate && !trace) return undefined;
+          const details = trace ? copyJson({ ...(typeof result.details === "object" ? result.details : {}), ...trace }, { omitUndefinedProperties: true }) : result.details;
+          return { ...result, details, ...(changed ? { output: nextOutput, ...(nextDiags ? { diagnostics: nextDiags } : {}) } : {}), ...(terminate ? { control: { ...result.control, terminate: true } } : {}) };
         },
       }),
       hook(GenerationTask, {

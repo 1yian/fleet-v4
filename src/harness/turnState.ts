@@ -89,8 +89,8 @@ export class ChatTurnActivity {
     }
   }
   get retained() { return this.ordered.length; }
-  blocks(answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
-    if (!this.ordered.length) return undefined;
+  blocks(tools: ChatToolTrace[], answer?: { id?: EntryId; text: string }): ChatTurnBlock[] | undefined {
+    if (!this.ordered.length && !tools.some((t) => t.actions?.length)) return undefined;
     const out = [...this.ordered];
     if (answer?.text && (answer.id === undefined || !this.rounds.has(answer.id))) out.push(this.textPart(answer.text, this.ordered.length));
     return out;
@@ -200,18 +200,23 @@ export function summarizeToolCall(name: string, args: Record<string, unknown>, s
 
 const traceJson = (args: Record<string, unknown>, clean: (s: string) => string) => clean(JSON.stringify(args, (_, v: unknown) => typeof v === "string" ? clean(v) : v, 2));
 
+export const fleetActionChildren = (tools: Iterable<ChatToolTrace>, parentId: string): ChatToolTrace[] => [...tools].filter((t) => t.parentCallId === parentId && t.actions?.length).map((t) => ({ ...t, summary: t.name, input: "", output: "" }));
+
+export type WorkerToolDetails = { fleetActions?: ChatToolTrace["actions"]; fleetTools?: ChatToolTrace[] };
+
 function traceRow(entry: EntryRecord, owner: Owner, scrubber: SecretScrubber): ChatMessage[] {
   const msg = entry.model?.[0]; if (!msg || msg.role === "system") return [];
   const clean = (t: string) => scrubber.scrubText(t), base = { id: String(entry.id), mateId: owner.mateId, ts: msg.timestamp };
   const text = typeof msg.content === "string" ? msg.content : msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
   if (msg.role === "toolResult") {
-    const details = msg.details;
+    const details = msg.details, { fleetActions, fleetTools = [] } = (details ?? {}) as WorkerToolDetails;
+    const cleanActions = (actions: ChatToolTrace["actions"]) => actions?.map((a) => ({ ...a, text: clean(a.text) }));
     const patch = details && typeof details === "object" && "patch" in details && typeof details.patch === "string" ? clean(details.patch) : undefined;
     const diags = entry.data && typeof entry.data === "object" && "diagnostics" in entry.data && Array.isArray(entry.data.diagnostics) ? entry.data.diagnostics : [];
     const exit = diags.find((d) => d && typeof d === "object" && "code" in d && d.code === "exit_code");
     const failedCode = exit && typeof exit === "object" && "message" in exit && typeof exit.message === "string" ? exit.message.match(/^Command exited with code (-?\d+)$/)?.[1] : undefined;
     const exitCode = msg.toolName !== "bash" ? undefined : !msg.isError ? 0 : failedCode ? Number(failedCode) : undefined;
-    return [{ ...base, role: "assistant", text: "", tools: [{ patch, exitCode, durationMs: msg.durationMs, id: msg.toolCallId, name: clean(msg.toolName), summary: clean(msg.toolName), input: "", output: clean(text), status: msg.isError ? "error" : "done", startedAt: msg.timestamp }] }];
+    return [{ ...base, role: "assistant", text: "", tools: [{ patch, exitCode, durationMs: msg.durationMs, id: msg.toolCallId, name: clean(msg.toolName), summary: clean(msg.toolName), input: "", output: clean(text), status: msg.isError ? "error" : "done", startedAt: msg.timestamp, actions: cleanActions(fleetActions) }, ...fleetTools.map((t) => ({ ...t, summary: clean(t.summary), input: clean(t.input), output: clean(t.output), actions: cleanActions(t.actions) }))] }];
   }
   if (msg.role === "user") {
     const data = entry.data;
@@ -239,7 +244,7 @@ export async function olderWorkerTrace(conv: Conversation, owner: Owner, through
   return { ...owner, earlier: page.items[20]?.id ?? null, messages: page.items.slice(0, 20).reverse().flatMap((e) => traceRow(e, owner, scrubber)) };
 }
 
-export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubber: SecretScrubber, publish: (event: WorkerUpdate) => void) {
+export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubber: SecretScrubber, publish: (event: WorkerUpdate) => void, currentTools: () => ReadonlyMap<string, ChatToolTrace> | undefined, subscribeActions: (refresh: () => void) => () => void) {
   const watch = await conv.watch(BACKGROUND_CONTEXT, { min: 20 });
   const clean = (s: string) => scrubber.scrubText(s);
   let newest = 0;
@@ -261,9 +266,11 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
         });
       }
     }
-    const activeTools = (live?.tools ?? []).filter((s) => s.status !== "done").map<ChatToolTrace>((s) => {
-      const meta = callMeta.get(s.callId);
-      return { id: s.callId, name: clean(s.name), summary: meta?.summary ?? clean(s.name), status: "running", startedAt: meta?.startedAt ?? 0, input: meta?.input ?? "", output: clean(s.output ?? "") };
+    const tools = currentTools();
+    const activeTools = (live?.tools ?? []).filter((s) => s.status !== "done").flatMap<ChatToolTrace>((s) => {
+      const meta = callMeta.get(s.callId), trace = tools?.get(s.callId);
+      const children = tools && s.name === "codemode" ? fleetActionChildren(tools.values(), s.callId) : [];
+      return [{ id: s.callId, name: clean(s.name), summary: meta?.summary ?? clean(s.name), status: "running", startedAt: meta?.startedAt ?? 0, input: meta?.input ?? "", output: clean(s.output ?? ""), actions: trace?.actions }, ...children];
     });
     const busy = Boolean(live?.run || live?.generation);
     const runFirst = live?.run?.first;
@@ -279,5 +286,6 @@ export async function watchWorkerTrace(conv: Conversation, owner: Owner, scrubbe
   };
   update(watch.value, true);
   watch.start(async (call) => { if (call.kind === "value") update(call.value); });
+  void watch.closed.then(subscribeActions(() => update(watch.value)));
   return watch;
 }

@@ -19,7 +19,7 @@ import { skillsFor, type Skill } from "../axi/skills.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   VisualAnnotationSchema, latestWorkerReport, readReport, referencedCards, REPORT_EFFECTS, reportAdvice,
-  type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type Entry, type EventBus, type WorkerReport,
+  type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type Entry, type EventBus, type StructuredAction, type WorkerReport,
 } from "../board/types.ts";
 import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
@@ -45,7 +45,7 @@ import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type B
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
 import { chatCopyText } from "./chatTranscript.ts";
-import { turnTranscript, ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
+import { turnTranscript, ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, fleetActionChildren, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
 const slugify = (raw: string) => raw.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-").replace(/^-|-$/gu, "");
@@ -55,6 +55,7 @@ export interface ChatToolTrace {
   readonly parentCallId?: string; readonly patch?: string; readonly exitCode?: number;
   readonly id: string; readonly name: string; readonly summary: string; readonly status: "running" | "done" | "error";
   readonly input: string; readonly output: string; readonly startedAt: number; readonly durationMs?: number;
+  readonly actions?: readonly StructuredAction[];
 }
 type FleetWake = { readonly status: "screening" | "pending" | "delivered" | "quiet" | "incomplete" }
   | { readonly status: "skipped"; readonly source: string; readonly reason: string };
@@ -218,7 +219,9 @@ export class FleetRuntime {
   private appendChatMessage(mateId: string, msg: ChatMessage): ChatMessage { const list = [...this.getChatHistory(mateId)], i = list.findIndex((m) => m.id === msg.id); if (i < 0) list.push(msg); else list[i] = msg; this.saveChat(mateId, list); this.bus.publish("chat.message", { mateId, message: msg }); return msg; }
   updateChatMessageUiState(mateId: string, messageId: string, patch: Record<string, unknown>): ChatMessage | null { const list = [...this.getChatHistory(mateId)], idx = list.findIndex((m) => m.id === messageId); if (idx < 0) return null; const cur = list[idx]!, updated: ChatMessage = { ...cur, ui: { ...cur.ui, uiState: { ...cur.ui?.uiState, ...patch } } }; list[idx] = updated; this.saveChat(mateId, list); this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState }); return updated; }
   private async workerConversation(cardId: string) { const card = this.cards.get(cardId); if (!card?.conversationId) throw new Error("No worker conversation for this card."); const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT); if (!conv) throw new Error("Worker transcript unavailable."); return { conv, owner: { cardId, conversationId: card.conversationId, mateId: card.mate } }; }
-  watchWorkerTrace = async (cardId: string, publish: (event: unknown) => void) => { const { conv, owner } = await this.workerConversation(cardId); return watchWorkerTrace(conv, owner, this.scrubber, publish); };
+  watchWorkerTrace = async (cardId: string, publish: (event: unknown) => void) => { const { conv, owner } = await this.workerConversation(cardId); return watchWorkerTrace(conv, owner, this.scrubber, publish, () => this.activeTurnTools.get(owner.conversationId), (refresh) => this.subscribeWorkerActions(owner.conversationId, refresh)); };
+  private readonly workerActionRefreshers = new Map<string, Set<() => void>>();
+  private subscribeWorkerActions(convId: string, refresh: () => void) { const set = this.workerActionRefreshers.get(convId) ?? new Set<() => void>(); set.add(refresh); this.workerActionRefreshers.set(convId, set); return () => { set.delete(refresh); if (!set.size) this.workerActionRefreshers.delete(convId); }; }
   olderWorkerTrace = async (cardId: string, through: number) => { const { conv, owner } = await this.workerConversation(cardId); return olderWorkerTrace(conv, owner, through, this.scrubber); };
   getWorkerLogs = (cardId: string): ChatMessage[] => this.workerLogByCard.get(cardId) ?? [];
   private appendWorkerLog(cardId: string, msg: ChatMessage) { const list = this.workerLogByCard.get(cardId) ?? []; list.push(msg); this.workerLogByCard.set(cardId, list.slice(-200)); this.bus.publish("worker.log", { cardId, message: msg }); }
@@ -370,7 +373,12 @@ export class FleetRuntime {
           const m = this.conversationMeta.get(convId);
           if (m?.role === "worker" && m.cardId) { const set = this.inFlightWorkerTools.get(m.cardId); set?.delete(info.id); if (set && set.size === 0) this.inFlightWorkerTools.delete(m.cardId); }
           renewIfWorker(convId, WORKER_ACTIVE_LEASE_MS);
-          updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1 }); });
+          updateTools(convId, (map) => { const prev = map.get(info.id), now = Date.now(); map.set(info.id, { id: info.id, name: info.name, parentCallId: prev?.parentCallId, summary: prev?.summary ?? info.name, status: info.isError ? "error" : "done", input: prev?.input ?? "", output: this.scrub(info.output).slice(0, 6000), startedAt: prev?.startedAt ?? now, durationMs: prev ? Math.max(1, now - prev.startedAt) : 1, actions: prev?.actions }); });
+          if (m?.role !== "worker") return;
+          const tools = this.activeTurnTools.get(convId), tool = tools?.get(info.id);
+          if (!tools || !tool || tool.parentCallId) return;
+          const fleetTools = tool.name === "codemode" ? fleetActionChildren(tools.values(), info.id) : [];
+          if (tool.actions?.length || fleetTools.length) return { fleetActions: tool.actions, fleetTools };
         },
         consumeTerminateTurn: (convId) => this.terminateConvs.delete(convId),
         isDraining: () => this.draining,
@@ -459,6 +467,19 @@ export class FleetRuntime {
   }
   revokeConvAxiToken(convId: string) { const prev = this.convAxiToken.get(convId); if (prev) this.axiTokens.delete(prev); this.convAxiToken.delete(convId); }
 
+  private attachStructuredAction(convId: string | undefined, action: StructuredAction | undefined) {
+    if (!convId || !action) return;
+    const tools = this.activeTurnTools.get(convId);
+    if (!tools) return;
+    const running = [...tools.values()].findLast((t) => t.status === "running" && (t.name === "bash" || t.name === "codemode")) ?? [...tools.values()].at(-1);
+    if (!running) return;
+    const cleanAction: StructuredAction = { ...action, text: this.scrub(action.text) };
+    tools.set(running.id, { ...running, actions: [...(running.actions ?? []), cleanAction] });
+    const m = this.conversationMeta.get(convId);
+    if (m?.role === "mate" && this.getLiveStream(m.mateId).busy) this.setLiveStream({ ...this.getLiveStream(m.mateId), activeTools: [...tools.values()] });
+    if (m?.role === "worker") for (const refresh of this.workerActionRefreshers.get(convId) ?? []) refresh();
+  }
+
   async executeAxi(token: string | null, args: readonly string[]): Promise<AxiResult> {
     const principal = token ? this.axiTokens.get(token.trim()) : undefined;
     if (!principal) return { exitCode: 1, stdout: `${encodeToon({ error: "Unauthorized: invalid or missing Fleet AXI token." })}\n` };
@@ -467,7 +488,8 @@ export class FleetRuntime {
       if (!live || live.epoch !== principal.epoch) return { exitCode: 1, stdout: `${encodeToon({ error: "Worker token expired for this card epoch." })}\n` };
     }
     const res = await runAxi(principal, this.createAxiBackend(principal), args);
-    return { exitCode: res.exitCode, stdout: this.scrub(res.stdout) };
+    this.attachStructuredAction(principal.convId, res.action);
+    return { exitCode: res.exitCode, stdout: this.scrub(res.stdout), action: res.action };
   }
 
   private createAxiBackend(_principal: AxiPrincipal): AxiBackend {
@@ -928,7 +950,7 @@ export class FleetRuntime {
       const firstEntry = segmentFirstEntry ?? (view.docs["pi.live"] as LiveState | undefined)?.run?.first;
       const startedAt = entryStartedAt(view.entries, firstEntry), activeTools = [...liveTools.values()];
       const { partialText, activity: trace, thinkingActive } = stream.update(view);
-      if (!inbox.hiddenWake) this.setLiveStream({ mateId, busy: true, partialText: this.scrub(partialText), turnContent: activity.blocks(), activity: trace, thinkingActive, activeTools, model: selectionLabel, startedAt });
+      if (!inbox.hiddenWake) this.setLiveStream({ mateId, busy: true, partialText: this.scrub(partialText), turnContent: activity.blocks(activeTools), activity: trace, thinkingActive, activeTools, model: selectionLabel, startedAt });
     };
     watch.start(async (call) => { if (call.kind === "value") updateLive(call.value); });
     try {
@@ -964,7 +986,7 @@ export class FleetRuntime {
               stream.update({ ...c.value, entries: preEntries });
               const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
               const trace = stream.finish();
-              const turnContent = activity.blocks();
+              const turnContent = activity.blocks(toolsList);
               if (toolsList.length || trace.length || turnContent?.length) {
                 const preTs = this.nextChatTs(mateId);
                 const preStartedAt = entryStartedAt(c.value.entries, segmentFirstEntry ?? prevRunFirst);
@@ -1105,7 +1127,7 @@ export class FleetRuntime {
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
         const failure = `Mate reply not delivered (${settled.status === "unanswered" ? settled.reason : "no final text"}).`, retained = activity.retained > 0;
         const yielded = toolsList.some((tool) => tool.name === "yield" && tool.status === "done");
-        const turnContent = activity.blocks({ id: answerId, text: cleanText.trim() ? cleanText : retained && !yielded ? markdownOpenUi(failure) : "" });
+        const turnContent = activity.blocks(toolsList, { id: answerId, text: cleanText.trim() ? cleanText : retained && !yielded ? markdownOpenUi(failure) : "" });
         const silentWake = Boolean(wakeRequest && yielded && !retained && !cleanText.trim());
         const transcript = cleanText.trim() ? cleanText : yielded && retained ? turnTranscript(turnContent) : failure;
         const role = cleanText.trim() || retained ? "assistant" : "system";
@@ -1165,7 +1187,7 @@ export class FleetRuntime {
     } catch (error) {
       if (this.stopped) throw error;
       const tools = [...liveTools.values()].map((t) => (t.status === "running" ? { ...t, status: "error" as const } : t));
-      const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, retained = activity.retained > 0, turnContent = activity.blocks({ text: retained ? markdownOpenUi(diagnostic) : diagnostic });
+      const diagnostic = `Mate reply not delivered: ${this.scrub(String(error))}`, retained = activity.retained > 0, turnContent = activity.blocks(tools, { text: retained ? markdownOpenUi(diagnostic) : diagnostic });
       this.appendChatMessage(mateId, { id: `m-${crypto.randomUUID()}`, mateId, role: retained ? "assistant" : "system", text: diagnostic, ts: this.nextChatTs(mateId), turnContent, tools, replyTo: this.liveInputs.get(mateId) });
       inbox.reported = true;
       throw error;

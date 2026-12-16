@@ -2,7 +2,6 @@ import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { decode as decodeToon } from "@toon-format/toon";
 import { skillsFor } from "../src/axi/skills.ts";
 import { readReport, type Entry } from "../src/board/types.ts";
 import { createFleetInstance } from "../src/cli.ts";
@@ -505,8 +504,8 @@ async function verifyJarvisCore() {
     runtime.cards.ackWakes("firstmate", drainBatch!.batchId);
     runtime.cards.cancelCard(quietCard.id, "Cleanup", "captain");
 
-    const dispatch = await runtime.executeAxi(opTok, ["card", "create", "--dispatch", "--title", "Dispatch proof", "--body", "Verify dispatch output"]);
-    assert(dispatch.exitCode === 0 && dispatch.stdout.includes("status: dispatched") && dispatch.stdout.includes("Dispatch proof"), "Expected CLI dispatch confirmation");
+    const chipRes = await runtime.executeAxi(opTok, ["card", "create", "--dispatch", "--title", "Chip proof", "--body", "Verify structured action"]);
+    assert(chipRes.exitCode === 0 && chipRes.action?.kind === "dispatch" && Boolean(chipRes.action.cardId), `Expected structured action chip: ${JSON.stringify(chipRes.action)}`);
 
     const blockCard = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Blocked worker resume test", body: "Verify return resumes worker" });
     await runtime.runWorkerCard(runtime.cards.claimCard(blockCard.id)!);
@@ -644,10 +643,8 @@ async function verifyJarvisCore() {
     for (const route of ["dispatch", "return"]) {
       const start = route === "dispatch" ? ["--ask", "--openui", exportPlan] : ["--dispatch", "--body", "Investigate export formats first."];
       const created = await runtime.executeAxi(opTok, ["card", "create", "--project", repo.id, "--title", "Export orders", ...start]);
-      assert(created.exitCode === 0, created.stdout);
-      const result = decodeToon(created.stdout);
-      assert(result && typeof result === "object" && "card" in result && typeof result.card === "string" && result.card, created.stdout);
-      const id = result.card;
+      const id = created.action?.cardId;
+      assert(id, created.stdout);
       if (route === "return") {
         await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
         const report = await runtime.executeAxi(opTok, ["card", "get", id, "--full"]);
@@ -707,7 +704,7 @@ async function verifyJarvisCore() {
     await runtime.dreamMate("firstmate");
     assert(synthesisSawCharter, "Memory synthesis must receive Dreamer custom instructions");
 
-    console.log("PASS: Real OptChat folding/zoom, captain_zoom + auto-stamped anchors, Dreamer zoom/captain_zoom/charter, ready-to-merge mate approval + in-review/merged, Jev wake/stale screening & CLI dispatch.");
+    console.log("PASS: Real OptChat folding/zoom, captain_zoom + auto-stamped anchors, Dreamer zoom/captain_zoom/charter, ready-to-merge mate approval + in-review/merged, Jev wake/stale screening & structured action chips.");
   } finally { server.stop(true); await runtime.stop(); runtime.cards.close(); }
 }
 
@@ -916,7 +913,7 @@ async function run() {
     assert(!bodyAfterChat.includes("bun run dev"), "First Mate MUST NOT tell user to run bun run dev");
     if (!LIVE) assert(bodyAfterChat.includes("Fleet Overview") && bodyAfterChat.includes("1 online"), "Generative UI metrics must render");
     await page.screenshot(join(SHOTS_DIR, "02-chat-activity-and-ui.png"));
-    console.log("   PASS: First Mate chat & Generative UI verified.");
+    console.log("   PASS: First Mate chat, structured actions & Generative UI verified.");
 
     const mateWakePromise = (async () => {
       const wakeCard = runtime.cards.create({ mate: "firstmate", title: "Verify wake delivery", body: "Confirm First Mate wakes up automatically when a card lands in its court.", state: "running", holder: "worker", createdBy: "firstmate" });
