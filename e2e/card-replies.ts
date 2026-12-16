@@ -32,6 +32,7 @@ const rolloutTitle = "Choose a rollout plan", direction = "Start with the pilot 
 const confirmTitle = "Confirm worker restart policy", confirmLabel = "Confirm";
 const defaultApproveTitle = "Approve default action card", defaultApproveAck = "I received your answer and will review the card before taking action.";
 const exportAck = "CSV selected. I’ll bring the sample export back for review.";
+const exportAckPrefix = "CSV selected.", releaseExportAck = Promise.withResolvers<void>();
 const retentionFollowUp = "When will the sample export be ready?", retentionFollowUpReply = "The sample export will be ready this afternoon.";
 const modelRequests: { text: string; firstMate: boolean }[] = [];
 const rolloutAck = "I’ll start with the pilot group and bring their feedback back here.";
@@ -87,6 +88,10 @@ const start = async (firstMateAvailable = true) => {
         inst.router.resolve = (tier, options) => options?.stickyKey === "mate:firstmate" ? Promise.resolve(null) : resolve(tier, options);
       }
       installFauxE2eProviders(inst.router.models, {
+        async *textChunks(text) {
+          if (text === exportAck) { yield exportAckPrefix; await releaseExportAck.promise; yield text.slice(exportAckPrefix.length); }
+          else yield text;
+        },
         scenario: (text, round, { messages, systemText }) => {
           modelRequests.push({ text, firstMate: systemText.includes(firstMateCharter) });
           if (systemText.includes("Memory Extraction (Phase 1)")) {
@@ -228,6 +233,9 @@ try {
   await page.clickText("main article button[type=submit]", "Send");
   await page.waitForText("Nothing waiting on you");
   await page.clickText(nav, "Home");
+  await page.waitFor(`document.querySelector('[data-activity-drawer="live"]')?.parentElement?.textContent?.includes(${JSON.stringify(exportAckPrefix)})`, "the card acknowledgement appears before it settles");
+  assert(!fixture.runtime.getChatHistory("firstmate").some((message) => message.role === "assistant" && chatCopyText(message) === exportAck));
+  releaseExportAck.resolve();
 
   const verify = async () => {
     const exportRef = `${exportCard.id} · ${exportTitle}`, rolloutRef = `${rolloutCard.id} · ${rolloutTitle}`;
@@ -1399,6 +1407,7 @@ try {
   assert.equal(strandedReplies(restartCard.id).length, 1);
   console.log("PASS: Card captions, explicit First Mate routing, visual feedback, archive recovery, and restart acknowledgements.");
 } finally {
+  releaseExportAck.resolve();
   gate.stop(true);
   await page?.close();
   await fixture?.close();

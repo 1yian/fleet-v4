@@ -79,7 +79,6 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 @keyframes fleet-msg-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes fleet-view-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes fleet-pop-in { from { opacity: 0; transform: scale(0.84); } to { opacity: 1; transform: scale(1); } }
-@keyframes fleet-stream-dot { 0%, 100% { opacity: 0.9; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.76); } }
 @keyframes fleet-mark-glide {
   0% { transform: translate3d(var(--dx), var(--dy), 0) scale(1); }
   38% { transform: translate3d(calc(var(--dx) * 0.32), calc(var(--dy) * 0.32 - 3px), 0) scale(1.16); }
@@ -119,7 +118,6 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
   background: currentColor linear-gradient(110deg, currentColor 25%, var(--shimmer-highlight) 50%, currentColor 75%) -120% top / 55% 200% no-repeat;
   background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; animation: fleet-shimmer 2.4s linear 2;
 }
-.fleet-streaming-dot { display: inline-block; width: 9px; height: 9px; border-radius: 9999px; background: var(--text-primary); vertical-align: middle; margin-left: 6px; animation: fleet-stream-dot 1.15s ease-in-out 4; }
 .fleet-press { transition: transform var(--dur-fast) var(--ease-enter), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, opacity var(--dur-fast) ease; }
 .fleet-press:active:not(:disabled) { transform: scale(0.97); }
 .fleet-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 260ms var(--ease-enter), opacity 200ms var(--ease-enter); }

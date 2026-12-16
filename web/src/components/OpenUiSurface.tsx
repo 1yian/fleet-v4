@@ -33,7 +33,8 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
   const children = root?.props.children;
   const plain = root?.typeName === "Markdown" || (Array.isArray(children) && children.length === 1 && children[0]?.typeName === "Markdown");
   const frozen = isStreaming || inert;
-  const showTools = !frozen && (toolbar === true || (toolbar === "visual" && !!(root ?? rootExpression) && !plain));
+  const hasTools = toolbar === true || (toolbar === "visual" && !!(root ?? rootExpression) && !plain);
+  const showTools = !frozen && hasTools;
   const [edits, setEdits] = useState<UiState>(noState);
   const state = { ...uiState, ...edits };
   const latest = useRef<UiState>(state);
@@ -118,7 +119,7 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     </div>, document.body,
   );
   return <div className="min-w-0 space-y-3">
-    {showTools && <div className="flex flex-wrap justify-end gap-1">{toggle}<button type="button" className={iconButton} onClick={() => setExpanded(true)}><Expand className="size-4" /> Expand</button></div>}
+    {hasTools && <div inert={frozen || undefined} className={`flex flex-wrap justify-end gap-1 ${frozen ? "invisible" : ""}`}>{toggle}<button type="button" className={iconButton} onClick={() => setExpanded(true)}><Expand className="size-4" /> Expand</button></div>}
     {content}
   </div>;
 }

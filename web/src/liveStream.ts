@@ -7,8 +7,9 @@ const listeners = new Map<string, Set<() => void>>();
 let frame = 0;
 let serverOffset = 0;
 export const serverNow = () => performance.now() + serverOffset;
+export function syncServerClock(serverTime: number) { serverOffset = serverTime - performance.now(); }
 export function publishStream(stream: LiveStreamState, serverTime: number) {
-  serverOffset = serverTime - performance.now();
+  syncServerClock(serverTime);
   pending.set(stream.mateId, stream);
   if (!frame) frame = requestAnimationFrame(() => {
     frame = 0;

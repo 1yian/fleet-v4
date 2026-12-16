@@ -3,7 +3,7 @@ import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
 import type { CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState, StructuredAction } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
 import { api, UnconfirmedChatSend } from "../api.ts";
-import { publishStream } from "../liveStream.ts";
+import { syncServerClock } from "../liveStream.ts";
 import { unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
@@ -172,7 +172,7 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
 export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onResolve, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onOpenFleetSetup, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
   const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
-  const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamTime, setStreamTime] = useState<number>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
+  const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
   const [earlier, setEarlier] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const revision = useRef(0), conversationId = card?.conversationId ?? null;
 
@@ -191,8 +191,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       if (update.cardId !== cardId || update.conversationId !== conversationId) return;
       if (update.reset) { revision.current += 1; setEarlier(update.earlier); setRows(update.messages); }
       else if (update.messages.length) setRows((prev) => [...prev, ...update.messages]);
+      syncServerClock(update.serverTime ?? Date.now());
       setRawStream(update.stream);
-      setStreamTime(update.serverTime ?? Date.now());
       setStreamStatus("connected");
     });
     events.addEventListener("worker.error", () => { setStreamStatus("unavailable"); setRawStream(undefined); });
@@ -202,13 +202,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
 
   const workerChat = useMemo(() => (conversationId ? buildWorkerChat(rows, rawStream, streamKey) : null), [conversationId, rows, rawStream, streamKey]);
 
-  useEffect(() => {
-    if (workerChat) { publishStream(workerChat.liveStream, streamTime ?? Date.now()); return; }
-    if (!card) return;
-    publishStream({ mateId: streamKey, busy: card.state === "running", partialText: "", activeTools: [], startedAt: card.runningSince ?? card.updatedAt }, Date.now());
-  }, [workerChat, streamTime, card, streamKey]);
-
-  useEffect(() => () => { publishStream({ mateId: streamKey, busy: false, partialText: "", activeTools: [] }, Date.now()); }, [streamKey]);
+  const liveStream = workerChat?.liveStream ?? (card ? { mateId: streamKey, busy: card.state === "running", partialText: "", activeTools: [], startedAt: card.runningSince ?? card.updatedAt } : undefined);
 
   const loadEarlier = useCallback(async () => {
     if (earlier === null || !conversationId) return;
@@ -306,6 +300,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onRes
       mateId={card.id}
       mateName={card.id}
       streamKey={streamKey}
+      liveStream={liveStream}
       composerKey={isCaptainHeld ? decisionDraftKey(card.id, promptId) : `card:${card.id}`}
       worker
       composerLabel={isCaptainHeld ? "Send decision to First Mate" : undefined}

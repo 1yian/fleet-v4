@@ -47,15 +47,9 @@ try {
   for (const engine of engines) {
     const browser = await engine.launch(engine === chromium ? { executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1", ignoreDefaultArgs: ["--hide-scrollbars"] } : {});
     try {
-      for (const { viewport, fallback } of [{ viewport: { width: 1440, height: 768 }, fallback: false }, { viewport: { width: 1440, height: 768 }, fallback: true }, { viewport: { width: 390, height: 844 }, fallback: false }]) {
-        const label = `${engine.name()}-${viewport.width}${fallback ? "-script-sizing" : ""}`;
-        const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: "dark" });
-        if (fallback) {
-          await page.addInitScript(() => {
-            const supports = CSS.supports.bind(CSS);
-            CSS.supports = ((...args: [string, string?]) => args[0] === "field-sizing" ? false : supports(...(args as [string, string]))) as typeof CSS.supports;
-          });
-        }
+      for (const viewport of [{ width: 1440, height: 768 }, { width: 390, height: 844 }]) {
+        const label = `${engine.name()}-${viewport.width}`;
+        const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: "dark", hasTouch: engine === chromium });
         page.setDefaultTimeout(5000);
         const errors: string[] = [];
         page.on("pageerror", (err) => errors.push(err.message));
@@ -66,7 +60,6 @@ try {
         });
         const initial = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/chats/${mate}` && r.ok());
         await page.goto(url);
-        if (fallback) await page.addStyleTag({ content: "textarea { field-sizing: fixed !important; }" });
         assert.equal((await (await initial).json()).hasEarlier, true);
         const inlineDecision = page.getByRole("article", { name: title });
         await inlineDecision.getByText("Roll out once the checks pass.").waitFor();
@@ -78,7 +71,27 @@ try {
         assert.equal(await wakes.count(), 1);
         const jump = page.getByRole("button", { name: "Jump to latest" });
         const scroller = page.locator(selector);
+        await page.evaluate((frame) => {
+          const spacers: HTMLElement[] = [];
+          Object.assign(window, {
+            addSpacer: (height: number) => {
+              const spacer = document.createElement("div");
+              spacer.style.height = `${height}px`;
+              spacer.style.marginTop = "0";
+              document.querySelector(frame)!.firstElementChild!.append(spacer);
+              spacers.push(spacer);
+              return spacer;
+            },
+            clearSpacers: () => spacers.splice(0).forEach((spacer) => spacer.remove()),
+          });
+        }, selector);
+        const addSpacer = (height: number) => page.evaluate((px) => { Reflect.get(window, "addSpacer")(px); }, height);
+        const clearSpacers = () => page.evaluate(() => Reflect.get(window, "clearSpacers")());
         const position = () => scroller.evaluate((el) => ({ top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
+        const detached = async () => {
+          const callSite = new Error().stack;
+          await jump.waitFor().catch(async () => assert.fail(`${label}: expected Jump to latest while detached; ${JSON.stringify(await position())}\n${callSite}`));
+        };
         const bounds = (await scroller.boundingBox())!;
         const pointAtTranscript = async () => {
           const { x, y, height } = (await scroller.boundingBox())!;
@@ -114,7 +127,7 @@ try {
         };
         await page.mouse.move(bounds.x + 12, bounds.y + bounds.height / 2);
         await page.mouse.wheel(0, -430);
-        await jump.waitFor();
+        await detached();
         await assertStableTranscript();
         await page.waitForFunction((selector) => {
           const el = document.querySelector(selector)!;
@@ -124,7 +137,7 @@ try {
         await atBottom();
         await assertStableTranscript();
         await page.mouse.wheel(0, -430);
-        await jump.waitFor();
+        await detached();
         await jump.focus();
         await page.waitForFunction(() => getComputedStyle(document.querySelector('[aria-label="Jump to latest"]')!).opacity === "1");
         const up = await position();
@@ -151,7 +164,7 @@ try {
         };
         await pointAtTranscript();
         await page.mouse.wheel(0, -200);
-        await jump.waitFor();
+        await detached();
         await page.mouse.wheel(0, Math.round((await position()).gap) - 55);
         await page.waitForFunction((selector) => {
           const el = document.querySelector(selector)!;
@@ -170,7 +183,7 @@ try {
           return start - el.scrollTop;
         });
         assert(incremental >= 54, `${label}: 1px upward steps must accumulate without snapping back; moved ${incremental}px`);
-        await jump.waitFor();
+        await detached();
         await jump.press("Enter");
         await atBoundary("jumping after incremental upward scrolling");
         await scroller.focus();
@@ -179,16 +192,69 @@ try {
           const el = document.querySelector(selector)!;
           return el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight * 0.8;
         }, selector).catch(async () => assert.fail(`${label}: PageUp did not scroll back one page; ${JSON.stringify(await position())}`));
-        await jump.waitFor();
+        await detached();
         await jump.press("Enter");
         await atBoundary("jumping after PageUp");
+
+        const startGrowth = () => page.evaluate(() => {
+          const spacer = Reflect.get(window, "addSpacer")(0) as HTMLElement;
+          let height = 0, running = true;
+          const tick = () => {
+            if (!running) return;
+            spacer.style.height = `${height += 8}px`;
+            requestAnimationFrame(tick);
+          };
+          Object.assign(window, { stopGrowth: () => { running = false; Reflect.get(window, "clearSpacers")(); } });
+          requestAnimationFrame(tick);
+        });
+        const stopGrowth = () => page.evaluate(() => Reflect.get(window, "stopGrowth")());
+        const scrollSettled = () => scroller.evaluate(async (el) => {
+          let still = 0, last = el.scrollTop;
+          while (still < 5) {
+            await new Promise(requestAnimationFrame);
+            still = el.scrollTop === last ? still + 1 : 0;
+            last = el.scrollTop;
+          }
+        });
+        const staysDetached = async (gesture: string) => {
+          await detached();
+          await scrollSettled();
+          assert((await position()).gap > 100, `${label}: ${gesture} during transcript growth must stay detached; ${JSON.stringify(await position())}`);
+          await detached();
+        };
+        const returnToBottom = async (stage: string) => {
+          await jump.press("Enter");
+          await page.waitForTimeout(300);
+          await stopGrowth();
+          await atBoundary(stage);
+        };
+        for (const key of ["PageUp", "Shift+Space"]) {
+          await scroller.focus();
+          await startGrowth();
+          await page.keyboard.press(key);
+          await staysDetached(key);
+          await returnToBottom(`jumping after ${key} during growth`);
+        }
+        await pointAtTranscript();
+        await page.mouse.wheel(0, -300);
+        await detached();
+        await scrollSettled();
+        const nearGap = (await position()).gap;
+        assert(nearGap > 100, `${label}: expected a reading gap before returning toward the bottom; ${nearGap}px`);
+        await scroller.evaluate((el) => el.addEventListener("wheel", () => requestAnimationFrame(() => { Reflect.get(window, "addSpacer")(4); }), { once: true }));
+        await page.mouse.wheel(0, nearGap - 8);
+        await atBoundary("returning within 48px during transcript growth");
+        await addSpacer(200);
+        await atBoundary("following growth after returning within 48px");
+        await clearSpacers();
+        await atBoundary("removing growth after returning within 48px");
 
         const gutter = await scroller.evaluate((el) => (el as HTMLElement).offsetWidth - el.clientWidth);
         if (gutter > 0 || engine === chromium) {
           if (gutter === 0) {
             await pointAtTranscript();
             await page.mouse.wheel(0, -100);
-            await jump.waitFor();
+            await detached();
             await page.mouse.wheel(0, 300);
             await atBoundary("revealing overlay scrollbar");
           }
@@ -215,6 +281,29 @@ try {
           await jump.waitFor().catch(async () => assert.fail(`${label}: native thumb drag did not leave follow mode with a ${gutter}px gutter; ${JSON.stringify(await position())}`));
           await jump.press("Enter");
           await atBoundary("jumping after native thumb drag");
+          await page.mouse.move(thumbX, y + height - 26);
+          await page.mouse.down();
+          await page.waitForTimeout(400);
+          await startGrowth();
+          await page.mouse.move(thumbX, y + height - 160, { steps: 8 });
+          await staysDetached("dragging a held scrollbar thumb");
+          await page.mouse.up();
+          await staysDetached("releasing the scrollbar thumb");
+          await returnToBottom("jumping after held thumb drag during growth");
+        }
+        if (engine === chromium) {
+          const cdp = await page.context().newCDPSession(page);
+          const { x, y, height } = (await scroller.boundingBox())!, touchX = x + Math.min(400, x + 40), touchY = y + height / 2;
+          await startGrowth();
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: touchX, y: touchY }] });
+          for (let step = 1; step <= 10; step++) {
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: touchX, y: touchY + step * 25 }] });
+            await page.waitForTimeout(20);
+          }
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await staysDetached("touch drag and momentum");
+          await returnToBottom("jumping after touch drag during growth");
+          await cdp.detach();
         }
 
         const closedTop = (await position()).top;
@@ -233,7 +322,7 @@ try {
         await atBoundary();
         await pointAtTranscript();
         await page.mouse.wheel(0, -60);
-        await jump.waitFor();
+        await detached();
         const beforeResize = await position();
         assert(Math.abs(beforeResize.gap - 60) <= 2, `${label}: expected a 60px reading gap before resizing`);
         await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
@@ -245,7 +334,7 @@ try {
         }, selector).catch(async () => assert.fail(`${label}: passive resize into the re-pin zone must leave a reading gap; ${JSON.stringify({ beforeResize, afterResize: await position() })}`));
         stream(`${largeReply}\nUpdate after the detached viewport resize`);
         await page.getByText("Update after the detached viewport resize").waitFor();
-        await jump.waitFor();
+        await detached();
         assert(Math.abs((await position()).top - beforeResize.top) <= 2, `${label}: growth after passive resize must not pull the reader to the bottom`);
         await jump.press("Enter");
         await page.setViewportSize(viewport);
@@ -266,22 +355,48 @@ try {
         await composer.fill(Array.from({ length: 7 }, (_, i) => `Edited draft line ${i + 1}`).join("\n"));
         await atBoundary();
         const beforeGrowth = await position();
-        const geometry = await scroller.evaluate((el, { textarea, compactHeight, top }) => {
+        await scroller.evaluate((el, { textarea, compactHeight }) => {
           const height = el.clientHeight;
-          (el.firstElementChild as HTMLElement).style.paddingBottom = "340px";
-          textarea.style.setProperty("height", `${compactHeight}px`, "important");
-          textarea.style.setProperty("min-height", "0", "important");
-          el.scrollTop = top - 40;
-          return { viewportGrowth: el.clientHeight - height, bottom: el.scrollHeight - el.clientHeight };
-        }, { textarea: (await composer.elementHandle())!, compactHeight: singleLineHeight, top: beforeGrowth.top });
+          Object.assign(window, { grown: new Promise<{ viewportGrowth: number; bottom: number }>((done) => el.addEventListener("keydown", () => requestAnimationFrame(() => {
+            Reflect.get(window, "addSpacer")(340);
+            textarea.style.setProperty("height", `${compactHeight}px`, "important");
+            textarea.style.setProperty("min-height", "0", "important");
+            done({ viewportGrowth: el.clientHeight - height, bottom: el.scrollHeight - el.clientHeight });
+          }), { once: true })) });
+        }, { textarea: (await composer.elementHandle())!, compactHeight: singleLineHeight });
+        await scroller.focus();
+        await page.keyboard.press("PageUp");
+        const geometry = await page.evaluate(() => Reflect.get(window, "grown") as Promise<{ viewportGrowth: number; bottom: number }>);
         assert(geometry.viewportGrowth > 100 && geometry.bottom > beforeGrowth.top + 48, `${label}: viewport and transcript must grow together without clamping the old top; ${JSON.stringify(geometry)}`);
-        await jump.waitFor().catch(async () => assert.fail(`${label}: concurrent viewport and transcript growth erased an upward position change; ${JSON.stringify(await position())}`));
-        assert(Math.abs((await position()).top - (beforeGrowth.top - 40)) <= 2, `${label}: concurrent growth must preserve the new reading position`);
+        await page.waitForFunction((selector) => {
+          const el = document.querySelector(selector)!;
+          return el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight * 0.8;
+        }, selector).catch(async () => assert.fail(`${label}: PageUp during concurrent viewport and transcript growth was pulled back to the bottom; ${JSON.stringify(await position())}`));
+        await detached();
+        await jump.press("Enter");
+        await atBoundary();
+        await clearSpacers();
+        await atBoundary("removing the earlier growth");
+        const noteHandle = (await note.elementHandle())!;
+        const focusGrowth = await scroller.evaluate((el, target) => {
+          const before = el.scrollHeight;
+          Reflect.get(window, "addSpacer")(340);
+          target.focus();
+          return el.scrollHeight - before;
+        }, noteHandle);
+        assert(focusGrowth >= 300, `${label}: the focus regression must grow the transcript while focusing; grew ${focusGrowth}px`);
+        const noteVisible = () => scroller.evaluate((el, target) => {
+          const frame = el.getBoundingClientRect(), box = target.getBoundingClientRect();
+          return box.top >= frame.top && box.bottom <= frame.bottom;
+        }, noteHandle);
+        await jump.waitFor().catch(async () => assert.fail(`${label}: focusing an older control during transcript growth must leave follow mode; ${JSON.stringify(await position())}`));
+        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))));
+        assert(await noteVisible(), `${label}: the older focused control must be visible after resize follow has run; ${JSON.stringify(await position())}`);
         await jump.press("Enter");
         await atBoundary();
         await composer.fill("");
+        await clearSpacers();
         await scroller.evaluate((el, textarea) => {
-          (el.firstElementChild as HTMLElement).style.removeProperty("padding-bottom");
           textarea.style.removeProperty("min-height");
           if (textarea.style.getPropertyPriority("height") === "important") textarea.style.removeProperty("height");
         }, (await composer.elementHandle())!);
@@ -298,7 +413,7 @@ try {
         await atBoundary();
         await pointAtTranscript();
         await page.mouse.wheel(0, -300);
-        await jump.waitFor();
+        await detached();
         stream("Shortened below the reading position");
         await page.getByText("Shortened below the reading position", { exact: true }).waitFor();
         await atBoundary();
@@ -331,7 +446,7 @@ try {
         await atBoundary();
         await pointAtTranscript();
         await page.mouse.wheel(0, -420);
-        await jump.waitFor();
+        await detached();
         const reading = (await position()).top;
         stream(`${growingReply}\nNew detail below the reading position`);
         await page.getByText("New detail below the reading position").waitFor();
@@ -348,7 +463,7 @@ try {
         });
         assert(older.asElement(), `${label}: the transcript should have an older focusable control`);
         await older.evaluate((button) => (button as HTMLElement).focus());
-        await jump.waitFor();
+        await detached();
         const focusedAt = (await position()).top;
         stream(`${growingReply}\nDetail after keyboard focus moved up`);
         await page.getByText("Detail after keyboard focus moved up").waitFor();
@@ -393,30 +508,20 @@ try {
 
         const releaseNextPage = Promise.withResolvers<void>();
         await page.route(isEarlier, async (route) => { await releaseNextPage.promise; await route.continue(); }, { times: 1 });
-        await page.evaluate(({ selector, path }) => {
-          const json = Response.prototype.json;
-          Response.prototype.json = async function () {
-            const data = await json.call(this);
-            const url = this.url ? new URL(this.url) : undefined;
-            if (url?.pathname === path && url.searchParams.has("before")) {
-              Response.prototype.json = json;
-              const vp = document.querySelector(selector)!;
-              vp.addEventListener("scroll", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
-              vp.scrollTop -= 160;
-            }
-            return data;
-          };
-        }, { selector, path: `/api/chats/${mate}` });
         const nextRequested = page.waitForRequest((r) => isEarlier(new URL(r.url())));
         await pointAtTranscript();
         await page.mouse.wheel(0, 140 - (await position()).top);
         await nextRequested;
         await jump.press("Enter");
         await atBoundary("jumping while the earlier page is in flight");
+        await pointAtTranscript();
+        await page.mouse.wheel(0, -160);
+        await detached();
+        const gapBeforePage = (await position()).gap;
         releaseNextPage.resolve();
         await page.getByText("Archived release note 1", { exact: true }).waitFor();
-        await jump.waitFor().catch(async () => assert.fail(`${label}: the earlier page commit must not erase the pending upward scroll; ${JSON.stringify(await position())}`));
-        assert((await position()).gap >= 150, `${label}: the history prepend must preserve the new reading position`);
+        await detached();
+        assert(Math.abs((await position()).gap - gapBeforePage) <= 2, `${label}: the history prepend must preserve the new reading position`);
         await jump.press("Enter");
         await atBoundary("jumping after the pending page commits");
 
@@ -450,7 +555,7 @@ try {
           const offset = (await marker.boundingBox())!.y - viewportTop - 4;
           await pointAtTranscript();
           await page.mouse.wheel(0, Math.round(offset));
-          await jump.waitFor();
+          await detached();
           await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
           const readingY = (await marker.boundingBox())!.y, unloaded = (await diagram.boundingBox())!;
           assert(readingY >= viewportTop && readingY <= viewportTop + 8 && unloaded.y + unloaded.height <= viewportTop, `${label}: the reading note must be visible below the offscreen diagram`);
@@ -477,7 +582,7 @@ try {
         const sendWhileReading = async (text: string) => {
           await pointAtTranscript();
           await page.mouse.wheel(0, -360);
-          await jump.waitFor();
+          await detached();
           await composer.fill(text);
           assert(await jump.isVisible(), `${label}: drafting must not return the reader to the bottom`);
           const request = page.waitForRequest(messagesPath);

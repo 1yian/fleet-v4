@@ -917,7 +917,7 @@ export class FleetRuntime {
     const { conv, selectionLabel, tier } = await this.ensureMateConversation(mateId), prevCtx = this.mateContext.get(mateId);
     if (prevCtx && prevCtx.tokens >= this.coldCompactMinTokens && Date.now() - prevCtx.lastTurnAt >= this.cacheColdMs) await this.performMateCompaction(mateId, "cache_cold", conv);
     const convKey = String(conv.id), liveTools = new Map<string, ChatToolTrace>();
-    let detachActivity: (() => void) | undefined, hideStream = wake, hideCardText = Boolean(cardReply);
+    let detachActivity: (() => void) | undefined, hideStream = wake;
     let activeRunFirst: EntryId | undefined, segmentFirstEntry: EntryId | undefined, pendingRunFirst: EntryId | undefined;
     const deferredDeliveries: string[] = [];
     const failedRuns = new Map<SubmissionId, SubmissionId>();
@@ -927,14 +927,15 @@ export class FleetRuntime {
     let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.asOpenUi);
     const entryStartedAt = (entries: readonly (typeof watch.value.entries)[number][], first?: EntryId) =>
       first === undefined ? undefined : entries.find((e) => e.id >= first && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
-    watch.start(async (call) => {
-      if (call.kind !== "value" || deferredDeliveries.length > 0) return;
-      activity.observe(call.value.entries);
-      const firstEntry = segmentFirstEntry ?? (call.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
-      const startedAt = entryStartedAt(call.value.entries, firstEntry);
-      const { partialText, activity: trace, thinkingActive } = stream.update(call.value);
-      if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: hideCardText ? "" : this.scrub(partialText), turnContent: hideCardText ? undefined : activity.blocks([...liveTools.values()]), activity: trace, thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
-    });
+    const updateLive = (view: typeof watch.value) => {
+      if (deferredDeliveries.length > 0) return;
+      activity.observe(view.entries);
+      const firstEntry = segmentFirstEntry ?? (view.docs["pi.live"] as LiveState | undefined)?.run?.first;
+      const startedAt = entryStartedAt(view.entries, firstEntry), activeTools = [...liveTools.values()];
+      const { partialText, activity: trace, thinkingActive } = stream.update(view);
+      if (!hideStream) this.setLiveStream({ mateId, busy: true, partialText: this.scrub(partialText), turnContent: activity.blocks(activeTools), activity: trace, thinkingActive, activeTools, model: selectionLabel, startedAt });
+    };
+    watch.start(async (call) => { if (call.kind === "value") updateLive(call.value); });
     try {
       const obs = await this.harness.observeConversation(conv.id, {
         advance: (c) => {
@@ -947,6 +948,7 @@ export class FleetRuntime {
           }
           const runFirst = live?.run?.first;
           const prevRunFirst = activeRunFirst;
+          let switchedSegment = false;
           for (const e of c.value.entries) {
             if (e.kind !== "fleet.captain" || typeof e.data !== "string" || !inbox.placed(e.data)) continue;
             if (prevRunFirst !== undefined && runFirst === prevRunFirst) {
@@ -969,28 +971,27 @@ export class FleetRuntime {
                 }
               }
               hideStream = false;
-              hideCardText = false;
               this.deliverChatMessage(mateId, e.data);
               this.ownLiveInput(mateId, e.data);
               liveTools.clear();
               stream = new ChatTurnStream({ ...c.value, entries: upToSteer }, this.scrubParts);
               activity = new ChatTurnActivity(e.id, this.asOpenUi);
               segmentFirstEntry = e.id;
-              this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt: e.model?.[0]?.timestamp ?? Date.now() });
+              switchedSegment = true;
             } else if (prevRunFirst !== undefined) {
               deferredDeliveries.push(e.data);
               pendingRunFirst = runFirst;
             } else {
               hideStream = false;
-              hideCardText = false;
               this.deliverChatMessage(mateId, e.data);
               this.ownLiveInput(mateId, e.data);
               activeRunFirst = runFirst;
               segmentFirstEntry = runFirst;
-              this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt: e.model?.[0]?.timestamp ?? Date.now() });
+              switchedSegment = true;
             }
           }
-          if (pendingRunFirst === undefined) activity.observe(c.value.entries);
+          if (switchedSegment) updateLive(c.value);
+          else if (pendingRunFirst === undefined) activity.observe(c.value.entries);
           if (activeRunFirst === undefined && pendingRunFirst === undefined && runFirst !== undefined) activeRunFirst = runFirst;
         },
         end: () => {},
@@ -1082,11 +1083,8 @@ export class FleetRuntime {
         activeRunFirst = pendingRunFirst;
         segmentFirstEntry = pendingRunFirst;
         pendingRunFirst = undefined;
-        if (queued.length) { hideStream = false; hideCardText = false; this.ownLiveInput(mateId, queued[0]!); }
-        if (activeRunFirst !== undefined && !hideStream) {
-          const startedAt = entryStartedAt(watch.value.entries, activeRunFirst);
-          this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel, startedAt });
-        }
+        if (queued.length) { hideStream = false; this.ownLiveInput(mateId, queued[0]!); }
+        if (activeRunFirst !== undefined) updateLive(watch.value);
       };
       const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");

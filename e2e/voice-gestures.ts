@@ -86,6 +86,13 @@ try {
         };
         await draft.fill(draftText);
         if (!phone) {
+          await start.click(); await ready();
+          await draft.focus();
+          for (const chord of ["Control+Shift+Enter", "Meta+Shift+Enter"]) await draft.press(chord);
+          await noDelivery();
+          assert(await meter.isVisible());
+          await stop.click(); await start.waitFor();
+          await draft.fill(draftText);
           for (const capped of [false, true]) {
             const before = uploads;
             await start.click(); await ready();

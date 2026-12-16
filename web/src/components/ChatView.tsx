@@ -1,24 +1,24 @@
-import { Component, Fragment, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
+import { Fragment, memo, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAui, useExternalStoreRuntime, type AppendMessage, type QueueItemState, type ThreadMessageLike } from "@assistant-ui/react";
+import { Streamdown, type StreamdownProps } from "streamdown/core";
+import { useStickToBottom } from "use-stick-to-bottom";
+import { ArrowDown, Check, ChevronRight, Copy, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
 import { api, newChatClientId, UnconfirmedChatSend } from "../api.ts";
 import { attachedText, displayText, type Attachment } from "../../../src/attachments.ts";
-import { useChatScroll } from "../useChatScroll.ts";
-import { AttachmentChips, AttachmentPicker, attachmentEvents } from "./Attachments.tsx";
-import { VoiceMic, type VoiceMicHandle, type VoicePhase } from "./VoiceMic.tsx";
+import { AttachmentChips, attachmentEvents } from "./Attachments.tsx";
+import { ChatComposer } from "./ChatComposer.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { VisualAnnotation, CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, StructuredAction } from "../types.ts";
+import type { VisualAnnotation, CaptainAnswer, Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState, StructuredAction } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
-import { FleetOpenUiHost, isOpenUiProgram } from "../../../src/ui/openIntelligentUi.tsx";
+import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
 import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
 
 interface ChatProps {
   mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
-  streamKey?: string; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; worker?: boolean; onStop?: () => void;
+  streamKey?: string; liveStream?: LiveStreamState; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; worker?: boolean; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
   onSend: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
@@ -44,18 +44,26 @@ function CopyButton({ text, label = "Copy", compact = false }: { text: string; l
   return <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1600); } catch {} }} title={copied ? "Copied" : label} aria-label={copied ? "Copied" : label} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer ${compact ? "p-1.5" : "px-2 py-1"}`}>{copied ? <Check className="h-3.5 w-3.5 text-[var(--ok)] fleet-pop-in" /> : <Copy className="h-3.5 w-3.5" />}{!compact && <span>{copied ? "Copied" : label}</span>}</button>;
 }
 
-const MarkdownProse = memo(function MarkdownProse({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  if (streaming) return <div className="fleet-prose whitespace-pre-wrap break-words">{text}<span className="fleet-streaming-dot" aria-hidden="true" /></div>;
-  return <div className="fleet-prose"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-    code({ className, children, ...props }) {
-      const match = /language-([\w-]+)/u.exec(className || ""), raw = String(children).replace(/\n$/u, "");
-      if (match || String(children).endsWith("\n")) return <div className="my-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] overflow-hidden"><div className="flex items-center justify-between px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/45"><span className="font-mono text-[12px] text-[var(--text-muted)]">{match?.[1] || "text"}</span><CopyButton text={raw} label="Copy code" /></div><pre className="p-4 overflow-x-auto font-mono text-[13.5px] leading-[1.65] text-[var(--text-primary)] m-0"><code>{raw}</code></pre></div>;
-      return <code className="fleet-inline-code" {...props}>{children}</code>;
-    },
-    pre: ({ children }) => <>{children}</>,
-    a: ({ href, children, ...props }) => <a href={href} target="_blank" rel="noreferrer" {...props}>{children}</a>,
-    table: ({ children, ...props }) => <div className="fleet-table-wrap"><table {...props}>{children}</table></div>,
-  }}>{text}</ReactMarkdown></div>;
+const markdownComponents: StreamdownProps["components"] = {
+  pre({ node, children }) {
+    const code = node?.children[0];
+    const match = code?.type === "element" ? /language-([\w-]+)/u.exec(String(code.properties.className ?? "")) : null;
+    const raw = code?.type === "element" ? code.children.flatMap((part) => part.type === "text" ? [part.value] : []).join("").replace(/\n$/u, "") : "";
+    return <div className="my-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] overflow-hidden"><div className="flex items-center justify-between px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/45"><span className="font-mono text-[12px] text-[var(--text-muted)]">{match?.[1] || "text"}</span><CopyButton text={raw} label="Copy code" /></div><pre className="p-4 overflow-x-auto font-mono text-[13.5px] leading-[1.65] text-[var(--text-primary)] m-0">{children}</pre></div>;
+  },
+  strong: ({ node: _node, ...props }) => <strong {...props} />,
+  code: ({ node: _node, className, ...props }) => <code className={className || "fleet-inline-code"} {...props} />,
+  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+  table: ({ node: _node, children, ...props }) => <div className="fleet-table-wrap"><table {...props}>{children}</table></div>,
+};
+
+const provisionalComponents: StreamdownProps["components"] = {
+  ...markdownComponents,
+  img: ({ node: _node, alt }) => alt ? <span className="text-[var(--text-muted)]">{alt}</span> : null,
+};
+
+const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, provisional = false }: { text: string; streaming?: boolean; provisional?: boolean }) {
+  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} parseIncompleteMarkdown={streaming}>{text}</Streamdown>;
 });
 
 function ToolDetails({ tool }: { tool: ChatToolTrace }) {
@@ -197,15 +205,17 @@ const sendOpenUiReply = (send?: SubmitChat) => send && (async ({ message, contex
   await send([formatChatAnnotations(annotations, message, uiState), context === undefined ? undefined : `Context: ${JSON.stringify(context)}`].filter(Boolean).join("\n"));
 });
 
+const deferImages = (raw: string) => raw.replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1");
+
 function TurnContent({ blocks = [], text, live, state, patch, onSend, worker }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; text?: string; live?: boolean; onSend?: SubmitChat; worker?: boolean }) {
   const render = (raw: string, key: string | number, streaming = false, visual = false) => {
-    if (worker || (!streaming && !visual && !isOpenUiProgram(raw))) return <MarkdownProse key={key} text={raw} streaming={streaming} />;
+    if (worker || (!visual && !(streaming ? looksLikeOpenUi(raw) : isOpenUiProgram(raw)))) return <MarkdownProse key={key} text={raw} streaming={streaming} provisional={live} />;
     const prefix = key === "tail" ? "" : `${key}/`;
     const scoped = prefix ? Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v])) : state;
-    return <OpenUiSurface key={key} toolbar="visual" response={raw} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
+    return <OpenUiSurface key={key} toolbar="visual" response={live ? deferImages(raw) : raw} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
   };
   return <div className="space-y-3">
-    {blocks.map((b, i) => b.type === "visual" ? b.payload.openui ? render(b.payload.openui, b.partId, false, true) : <MarkdownProse key={b.partId} text={b.fallbackText} />
+    {blocks.map((b, i) => b.type === "visual" ? b.payload.openui ? render(b.payload.openui, b.partId, false, true) : <MarkdownProse key={b.partId} text={b.fallbackText} provisional={live} />
       : b.type === "text" ? render(b.text, b.partId ?? i) : null)}
     {text ? render(text, "tail", live) : null}
   </div>;
@@ -235,6 +245,10 @@ const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
 const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
 const messageKey = (m: ChatMessage) => m.clientId ?? m.id;
 type OptimisticSend = { message: ChatMessage & { clientId: string }; thinkingSince: number };
+function WithdrawButton({ id }: { id: string }) {
+  const aui = useAui();
+  return <button type="button" className="ml-2 underline" onClick={() => aui.thread().composer().queueItem({ id }).remove()}>Remove</button>;
+}
 const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, sentFiles, worker }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; worker?: boolean } & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
   const enter = animate ? "fleet-msg-enter" : "";
   const drawer = <ActivityDrawer background={background} trace={msg} mateName={mateName} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} />;
@@ -257,7 +271,7 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
           <span className="font-mono">{reply.id}</span> · {reply.title}
         </div>}
       </div>
-      {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{isPendingDelivery(msg) && <button type="button" className="ml-2 underline" onClick={() => void api.withdrawChat(msg.mateId, msg.id)}>Remove</button>}</small>}
+      {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{isPendingDelivery(msg) && <WithdrawButton id={msg.id} />}</small>}
       <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
     </div>;
   }
@@ -271,43 +285,60 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
 });
 
 type DecisionRow = { ts: number; element: ReactElement };
-const ChatMessages = memo(function ChatMessages({ messages, decisions, animateAfterId, streamKey, pending, thinkingSince, sendId, sentFiles, ...rest }: { messages: ChatMessage[]; decisions: DecisionRow[]; worker?: boolean; animateAfterId?: string; streamKey: string; pending: ChatMessage[]; thinkingSince?: number; sendId?: string; sentFiles?: ReadonlyMap<string, Attachment[]> } & Pick<ChatProps, "mateName"> & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
-  const streamBusy = useMateStream(streamKey, (s) => !!s?.busy), liveInput = useMateStream(streamKey, (s) => (s?.busy ? s.input : undefined));
-  const anchor = animateAfterId ? messages.findIndex((m) => m.id === animateAfterId) : -1, entering = anchor < 0 ? null : new Set(messages.slice(anchor + 1).map((m) => m.id)), lastAssistant = messages.findLast((m) => m.role === "assistant");
-  const rows = [...messages.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg })), ...decisions].sort((a, b) => a.ts - b.ts);
-  const output: ReactElement[] = [], placed = new Set<string>();
-  const pendingRow = (msg: ChatMessage) => <MessageRow key={messageKey(msg)} msg={msg} mateName={rest.mateName} animate last={false} onOpenCard={rest.onOpenCard} onOpenFleetSetup={rest.onOpenFleetSetup} onChatUiState={rest.onChatUiState} sentFiles={sentFiles} />;
+const noDecisions: DecisionRow[] = [];
+type TimelineRow = DecisionRow | { ts: number; msg: ChatMessage; background: boolean };
+type TranscriptRow = ThreadMessageLike & { id: string; element: ReactElement };
+function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince, sendId, sentFiles, live, ...rest }: {
+  rows: TimelineRow[]; entering: ReadonlySet<string>; lastAssistant?: ChatMessage; worker: boolean; pending: ChatMessage[];
+  thinkingSince?: number; sendId?: string; sentFiles: ReadonlyMap<string, Attachment[]>; live?: LiveStreamState;
+} & Pick<ChatProps, "mateName" | "onChatUiState"> & FleetNav & { onSend: SubmitChat }): TranscriptRow[] {
+  const output: TranscriptRow[] = [], placed = new Set<string>();
+  const pushMessage = (msg: ChatMessage, background?: ChatMessage[], queued = false) => output.push({
+    id: messageKey(msg), role: msg.role, content: msg.text, createdAt: new Date(msg.ts),
+    element: <MessageRow msg={msg} background={background} animate={queued || (msg.role !== "assistant" && entering.has(msg.id))} last={msg === lastAssistant} sentFiles={sentFiles} {...rest} />,
+  });
   let background: ChatMessage[] = [];
+  const flushBackground = () => {
+    if (!background.length) return;
+    output.push({ id: "activity:" + background[0]!.id, role: "system", content: "", element: <ActivityDrawer background={background} {...rest} /> });
+    background = [];
+  };
   for (const row of rows) {
     const owner = "msg" in row && row.msg.role !== "user" && row.msg.replyTo ? pending.find((p) => p.clientId === row.msg.replyTo && !placed.has(p.id)) : undefined;
     if (owner) {
-      if (background.length) { output.push(<ActivityDrawer key={background[0]!.id} background={background} {...rest} />); background = []; }
+      flushBackground();
       placed.add(owner.id);
-      output.push(pendingRow(owner));
+      pushMessage(owner, undefined, true);
     }
-    if ("msg" in row && isBackgroundMessage(row.msg)) {
+    if ("msg" in row && row.background) {
       background.push(row.msg);
       continue;
     }
-    if (background.length && (!("msg" in row) || row.msg.role !== "assistant")) {
-      output.push(<ActivityDrawer key={background[0]!.id} background={background} {...rest} />);
-      background = [];
-    }
+    if (!("msg" in row) || row.msg.role !== "assistant") flushBackground();
     if ("msg" in row) {
-      const { msg } = row;
-      output.push(<MessageRow key={messageKey(msg)} msg={msg} background={background.length ? background : undefined} animate={entering?.has(msg.id) ?? false} last={msg === lastAssistant} sentFiles={sentFiles} {...rest} />);
-    } else output.push(row.element);
-    background = [];
+      pushMessage(row.msg, background.length ? background : undefined);
+      background = [];
+    } else output.push({ id: "decision:" + (row.element.key ?? row.ts), role: "system", content: "", element: row.element });
   }
-  const reply = <MateReply key="tail" thinkingSince={thinkingSince} sendId={sendId} streamKey={streamKey} background={background} {...rest} />;
-  const waiting = pending.filter((msg) => !placed.has(msg.id)), queued = waiting.map(pendingRow);
-  if (!streamBusy) return [...output, ...queued, reply];
-  const ownerAt = liveInput === undefined ? -1 : waiting.findIndex((msg) => msg.clientId === liveInput);
-  return ownerAt < 0 ? [...output, reply, ...queued] : [...output, queued[ownerAt]!, reply, ...queued.filter((_, i) => i !== ownerAt)];
-});
+  const waiting = pending.filter((msg) => !placed.has(msg.id));
+  const owner = live?.input === undefined ? undefined : waiting.find((msg) => msg.clientId === live.input);
+  if (owner) pushMessage(owner, undefined, true);
+  const pushWaiting = () => { for (const msg of waiting) if (msg !== owner) pushMessage(msg, undefined, true); };
+  if (!live) pushWaiting();
+  if (live || thinkingSince !== undefined) output.push({
+    id: "live-reply", role: "assistant", status: { type: "running" }, content: live?.partialText ?? "",
+    element: <MateReply live={live} thinkingSince={thinkingSince} sendId={sendId} background={background} {...rest} />,
+  });
+  else flushBackground();
+  if (live) pushWaiting();
+  return output;
+}
 
-function MateReply({ streamKey, background, thinkingSince, sendId, onSend, worker, ...nav }: { streamKey: string; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string; onSend?: SubmitChat; worker?: boolean } & FleetNav) {
-  const stream = useMateStream(streamKey, (state) => state), s = stream?.busy ? stream : undefined, owned = useRef<number | undefined>(undefined), ownedInput = useRef<string | undefined>(undefined), anchor = useRef<number | undefined>(undefined);
+const liveSnapshot = (state?: LiveStreamState) => state?.busy ? state : undefined;
+const convertRow = ({ id, role, content, createdAt, status }: TranscriptRow): ThreadMessageLike => ({ id, role, content, createdAt, status });
+
+function MateReply({ live: s, background, thinkingSince, sendId, onSend, worker, ...nav }: { live?: LiveStreamState; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string; onSend?: SubmitChat; worker?: boolean } & FleetNav) {
+  const owned = useRef<number | undefined>(undefined), ownedInput = useRef<string | undefined>(undefined), anchor = useRef<number | undefined>(undefined);
   if (!s) { owned.current = thinkingSince; ownedInput.current = undefined; }
   else if (sendId !== undefined && s.input === sendId) {
     if (ownedInput.current !== sendId) { owned.current = thinkingSince; ownedInput.current = sendId; anchor.current = undefined; }
@@ -325,79 +356,10 @@ function MateReply({ streamKey, background, thinkingSince, sendId, onSend, worke
 
 const sendFailureMessage = (err: unknown, rejected: string) => err instanceof UnconfirmedChatSend ? "Could not confirm delivery. Check the conversation before resending." : rejected;
 
-function ChatComposer({ chat, stopChat, composer }: { composer: ReturnType<typeof useComposerDraft>; chat: { label: string; onSend: SubmitChat; busy: boolean; onEdit: (event: Event) => void; notice?: string }; stopChat: () => void }) {
-  const { draft, setDraft, restoreCursor, restoreFailedSend } = composer, [sendError, setSendError] = useState<string>(), textarea = useRef<HTMLTextAreaElement>(null);
-  const [voice, setVoice] = useState<VoicePhase>("idle"), voiceMic = useRef<VoiceMicHandle>(null);
-  const dictating = voice !== "idle", voiceSend = voice === "recording", input = draft.text;
-  const attachTextarea = useCallback((el: HTMLTextAreaElement | null) => { textarea.current = el; restoreCursor(el); }, [restoreCursor]);
-  const onEdit = chat.onEdit;
-  useLayoutEffect(() => {
-    const el = textarea.current;
-    if (!el) return;
-    el.addEventListener("beforeinput", onEdit);
-    el.addEventListener("input", onEdit);
-    return () => {
-      el.removeEventListener("beforeinput", onEdit);
-      el.removeEventListener("input", onEdit);
-    };
-  }, [onEdit]);
-  useEffect(() => { const el = textarea.current; if (!el || CSS.supports("field-sizing", "content")) return; const probe = el.cloneNode() as HTMLTextAreaElement; probe.value = el.value; probe.removeAttribute("id"); probe.tabIndex = -1; probe.setAttribute("aria-hidden", "true"); Object.assign(probe.style, { position: "fixed", visibility: "hidden", pointerEvents: "none", height: "auto", width: `${el.offsetWidth}px` }); document.body.append(probe); const fit = Math.min(probe.scrollHeight, 220); probe.remove(); el.style.height = `${fit}px`; }, [input]);
-  const trimmed = input.trim();
-  const canSend = voiceSend || (!dictating && (!!trimmed || !!draft.files?.length));
-  const stopping = chat.busy && !canSend;
-  const submit = async (text: string, files: Attachment[] | undefined, restore: () => void) => {
-    setSendError(undefined);
-    try { await chat.onSend(text, files); } catch (err) {
-      restore();
-      setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
-    }
-  };
-  return <form onSubmit={(e) => {
-    e.preventDefault();
-    if (voiceSend) { voiceMic.current?.send(); return; }
-    if (!canSend || draft.uploading || !setDraft("", draft, { files: [], error: undefined })) return;
-    void submit(trimmed, draft.files, () => restoreFailedSend(draft));
-  }} className="fleet-composer fleet-field-shell mx-auto w-full max-w-[var(--chat-max-w)]">
-    {(sendError ?? chat.notice) && <p role="alert" className="px-1 text-[12.5px] text-[var(--danger)]">{sendError ?? chat.notice}</p>}
-    <AttachmentChips files={draft.files} remove={composer.remove} />
-    <textarea ref={attachTextarea} value={input} readOnly={dictating} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); if (canSend) e.currentTarget.form?.requestSubmit(); }} rows={1} aria-label={chat.label} placeholder={`${chat.label}...`} className="[field-sizing:content] block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
-    <div className="flex items-center justify-between gap-2 pt-0.5">
-      <AttachmentPicker composer={composer} />
-      <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={text => void submit(text, undefined, () => composer.appendTranscript(text))} /></div>
-      {voiceSend && chat.busy && <button type="button" onClick={stopChat} aria-label="Stop reply" title="Stop reply (Esc)" className="fleet-press grid size-11 sm:size-9 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"><span aria-hidden="true" className="size-3 rounded-[2px] bg-current" /></button>}
-      <button type={stopping ? "button" : "submit"} onClick={stopping ? stopChat : undefined} disabled={!stopping && !voiceSend && (!canSend || !!draft.uploading)} aria-label={stopping ? "Stop" : voiceSend ? "Send dictated message" : "Send message"} aria-keyshortcuts={stopping ? "Escape" : "Enter"} title={stopping ? "Stop (Esc)" : voiceSend ? "Stop recording and send (Enter)" : chat.busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"} className="fleet-press grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer">
-        <ArrowUp aria-hidden="true" className={`col-start-1 row-start-1 h-4.5 w-4.5 transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-0" : "opacity-100"}`} />
-        <span aria-hidden="true" className={`col-start-1 row-start-1 h-3 w-3 rounded-[2px] bg-current transition-opacity duration-150 motion-reduce:transition-none ${stopping ? "opacity-100" : "opacity-0"}`} />
-      </button>
-    </div>
-  </form>;
-}
-
-type AnchorProps = { first?: string; viewport: React.RefObject<HTMLDivElement | null>; snapshotFollow: () => (() => void) | null; children: React.ReactNode };
-class PreserveTranscriptAnchor extends Component<AnchorProps> {
-  getSnapshotBeforeUpdate(prev: AnchorProps) {
-    const follow = this.props.snapshotFollow();
-    if (follow) return follow;
-    const vp = this.props.viewport.current;
-    if (!vp || prev.first === this.props.first) return null;
-    const top = vp.getBoundingClientRect().top;
-    for (const row of vp.firstElementChild?.children ?? []) {
-      const r = row.getBoundingClientRect();
-      if (r.bottom >= top) return { row, y: r.top };
-    }
-    return null;
-  }
-  componentDidUpdate(_: AnchorProps, __: unknown, anchor: (() => void) | { row: Element; y: number } | null) {
-    if (typeof anchor === "function") { anchor(); return; }
-    const vp = this.props.viewport.current;
-    if (anchor?.row.isConnected && vp) vp.scrollTop += anchor.row.getBoundingClientRect().top - anchor.y;
-  }
-  render() { return this.props.children; }
-}
-
 export function ChatView(p: ChatProps) {
   const streamKey = p.streamKey ?? p.mateId, composerKey = p.composerKey ?? `chat:${p.mateId}`;
-  const busy = useMateStream(streamKey, (s) => !!s?.busy), streamStartedAt = useMateStream(streamKey, (s) => (s?.busy ? s.startedAt : undefined)), liveInput = useMateStream(streamKey, (s) => (s?.busy ? s.input : undefined)), loadingEarlier = useRef(false);
+  const mateStream = useMateStream(streamKey, liveSnapshot);
+  const live = p.liveStream ? liveSnapshot(p.liveStream) : mateStream, streamStartedAt = live?.startedAt, liveInput = live?.input, loadingEarlier = useRef(false);
   const chatRef = useRef<HTMLDivElement>(null), initialTail = useRef<string | undefined>(undefined);
   const [optimistic, setOptimistic] = useState<OptimisticSend[]>([]), sentFiles = useRef(new Map<string, Attachment[]>());
   const { messages, mateId, cards, inlineItems, onResolveCard, onSnoozeCard, onUnsnoozeCard, onCardUiState, onOpenCard } = p;
@@ -413,17 +375,19 @@ export function ChatView(p: ChatProps) {
     }
     return { delivered, pending, confirmed, replied };
   }, [messages, streamStartedAt, optimistic]);
+  const active = live && (p.worker || !messages.some((msg) => msg.role !== "user" && (live.input ? msg.replyTo === live.input : live.startedAt !== undefined && msg.startedAt === live.startedAt)));
+  const busy = Boolean(active);
   const storedDone = useCallback(({ message }: OptimisticSend) => {
     const saved = confirmed.get(message.clientId);
     return !!saved && !(saved.role === "user" && saved.awaitingReply);
   }, [confirmed]);
-  const waitsForTurn = useCallback((send: OptimisticSend) => !storedDone(send) && !(replied.has(send.message.clientId) && liveInput !== send.message.clientId), [storedDone, replied, liveInput]);
+  const waitsForTurn = useCallback((send: OptimisticSend) => !storedDone(send) && !replied.has(send.message.clientId), [storedDone, replied]);
   const waiting = optimistic.find((send) => waitsForTurn(send) && send.message.clientId === liveInput) ?? optimistic.find(waitsForTurn), thinkingSince = waiting?.thinkingSince, sendId = waiting?.message.clientId;
   useLayoutEffect(() => {
     if (!optimistic.some(storedDone)) return;
     setOptimistic((prev) => prev.filter((send) => !storedDone(send)));
   }, [optimistic, storedDone]);
-  const decisions = inlineItems ?? [];
+  const decisions = inlineItems ?? noDecisions;
   const worker = p.worker === true;
   const openUiHost = useMemo(() => ({
     card: (id: string) => {
@@ -442,20 +406,61 @@ export function ChatView(p: ChatProps) {
     loadingEarlier.current = true;
     void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
   }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
-  const { scrollRef, contentRef, scrollToBottom, snapshotFollow, syncComposerEdit, scrolled, showScrollBottom, events } = useChatScroll(isEmpty, loadEarlier);
+  const { scrollRef, contentRef, scrollToBottom, state: stick } = useStickToBottom({ initial: "instant", resize: "instant", nearBottomOffset: 47 });
+  const [scrolled, setScrolled] = useState(false), [viewportNearBottom, setViewportNearBottom] = useState(true);
+  useLayoutEffect(() => {
+    const vp = scrollRef.current, content = contentRef.current;
+    if (!vp || !content) { setScrolled(false); return; }
+    void scrollToBottom("instant");
+    const observer = new ResizeObserver((entries) => {
+      if (stick.isAtBottom && entries.some((entry) => entry.target === vp)) void scrollToBottom({ animation: "instant", preserveScrollPosition: true, wait: true });
+      setScrolled(vp.scrollTop > 4);
+      setViewportNearBottom(stick.isNearBottom);
+    });
+    observer.observe(vp);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [isEmpty, scrollRef, contentRef, scrollToBottom, stick]);
   useEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!hasEarlier || !vp || !content) return;
-    const fill = () => { if (vp.scrollHeight <= vp.clientHeight) loadEarlier(); };
-    const observer = new ResizeObserver(fill);
-    observer.observe(vp); observer.observe(content);
+    const observer = new ResizeObserver(() => { if (vp.scrollHeight <= vp.clientHeight) loadEarlier(); });
+    observer.observe(vp);
+    observer.observe(content);
     return () => observer.disconnect();
-  }, [hasEarlier, isEmpty, loadEarlier, p.messages.length]);
+  }, [hasEarlier, isEmpty, loadEarlier, scrollRef, contentRef]);
+  useLayoutEffect(() => {
+    const vp = scrollRef.current, content = contentRef.current;
+    if (!vp || !content || CSS.supports("overflow-anchor", "auto")) return;
+    let first: HTMLElement | null = null, offset = 0;
+    const topOf = (row: HTMLElement) => row.getBoundingClientRect().top - vp.getBoundingClientRect().top + vp.scrollTop;
+    const keepPageAnchor = () => {
+      const next = content.querySelector<HTMLElement>("[data-transcript-row]:not(:empty)");
+      if (first && first !== next && content.contains(first) && !stick.isAtBottom) stick.scrollTop += topOf(first) - offset;
+      first = next;
+      if (first) offset = topOf(first);
+    };
+    keepPageAnchor();
+    const observer = new MutationObserver(keepPageAnchor);
+    observer.observe(content, { childList: true });
+    return () => observer.disconnect();
+  }, [isEmpty, scrollRef, contentRef, stick]);
+  const onTranscriptScroll = (vp: HTMLDivElement) => {
+    setScrolled(vp.scrollTop > 4);
+    setViewportNearBottom(stick.isNearBottom);
+    if (vp.scrollTop < 240 && !stick.isNearBottom) loadEarlier();
+  };
+  const showScrollBottom = !stick.isAtBottom && !viewportNearBottom;
+  const jumpToLatest = useCallback(() => {
+    const vp = scrollRef.current;
+    vp?.scrollTo({ top: vp.scrollHeight, behavior: "instant" });
+    void scrollToBottom("instant");
+  }, [scrollRef, scrollToBottom]);
   const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
   const stopChat = p.onStop ?? defaultStop;
   useEffect(() => {
     if (!busy) return;
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target)))) return; e.preventDefault(); stopChat(); };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target)))) return; e.preventDefault(); stopChat(); };
     window.addEventListener("keydown", onKeyDown); return () => window.removeEventListener("keydown", onKeyDown);
   }, [busy, stopChat]);
   const isFirstMate = p.mateId === "firstmate" && !p.header;
@@ -463,22 +468,65 @@ export function ChatView(p: ChatProps) {
   const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
-  const [starterError, setStarterError] = useState<string>();
+  const [sendError, setSendError] = useState<string>();
+  const { onSend, retryClientId } = p;
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
-    const clientId = p.retryClientId?.(text, attachments?.map((file) => file.id)) ?? newChatClientId(), started = performance.now();
+    jumpToLatest();
+    const clientId = retryClientId?.(text, attachments?.map((file) => file.id)) ?? newChatClientId(), started = performance.now();
     const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts: Date.now() } as const;
     if (attachments?.length && p.streamKey) sentFiles.current.set(clientId, attachments);
     setOptimistic((prev) => [...prev, { message, thinkingSince: started }]);
     try {
-      await p.onSend(text, attachments?.map((file) => file.id), clientId);
+      await onSend(text, attachments?.map((file) => file.id), clientId);
     } catch (error) {
       sentFiles.current.delete(clientId);
       setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));
       throw error;
     }
-  }, [mateId, p.onSend, p.streamKey]);
-  const draftComposer = useComposerDraft(composerKey), composer = <ChatComposer key={composerKey} composer={draftComposer} chat={{ label: p.composerLabel ?? `Message ${p.mateName}`, onSend: (text, files) => { setStarterError(undefined); scrollToBottom(); return submit(text, files); }, busy, onEdit: syncComposerEdit, notice: starterError }} stopChat={stopChat} />;
-  return <FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><div {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  }, [mateId, onSend, retryClientId, p.streamKey, jumpToLatest]);
+  const draftComposer = useComposerDraft(composerKey);
+  const submitDraft = (text: string) => {
+    const sent = draftComposer.getSnapshot();
+    if (sent.uploading || (!text.trim() && !sent.files?.length) || !draftComposer.setDraft("", sent, { files: [], error: undefined })) return;
+    setSendError(undefined);
+    void submit(text.trim(), sent.files).catch((err) => {
+      draftComposer.restoreFailedSend(sent);
+      setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
+    });
+  };
+  const sendVoice = (text: string) => {
+    setSendError(undefined);
+    void submit(text).catch((err) => {
+      draftComposer.appendTranscript(text);
+      setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
+    });
+  };
+  const animateAfterId = initialTail.current;
+  const timeline = useMemo(() => {
+    const anchor = delivered.findIndex((msg) => msg.id === animateAfterId);
+    return {
+      rows: [...delivered.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg, background: isBackgroundMessage(msg) })), ...decisions].sort((a, b) => a.ts - b.ts),
+      entering: new Set(anchor < 0 ? [] : delivered.slice(anchor + 1).map((msg) => msg.id)),
+      lastAssistant: delivered.findLast((msg) => msg.role === "assistant"),
+    };
+  }, [delivered, decisions, animateAfterId]);
+  const rows = transcriptRows({ ...timeline, pending, thinkingSince, sendId, sentFiles: sentFiles.current, live: active ? live : undefined, worker, mateName: p.mateName, onOpenCard: p.onOpenCard, onOpenFleetSetup: p.onOpenFleetSetup, onChatUiState: p.onChatUiState, onSend: submit });
+  const rowById = new Map(rows.map((row) => [row.id, row]));
+  const dispatch = (message: AppendMessage) => submitDraft(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""));
+  const queueItems = (mode: "steer" | "followUp"): QueueItemState[] => pending.filter((msg) => msg.delivery === mode).map((msg) => ({ id: msg.id, prompt: msg.text, parts: [{ type: "text", text: msg.text }] }));
+  const runtime = useExternalStoreRuntime({
+    messages: rows, convertMessage: convertRow, isRunning: busy,
+    isSendDisabled: !!draftComposer.draft.uploading,
+    onNew: async (message) => dispatch(message),
+    queue: {
+      items: queueItems("followUp"), steerItems: queueItems("steer"),
+      enqueue: dispatch, steer: dispatch,
+      move: () => {}, edit: () => {}, remove: (id) => { void api.withdrawChat(mateId, id); },
+    },
+    onCancel: async () => stopChat(),
+  });
+  const composer = <ChatComposer key={composerKey} composer={draftComposer} runtime={runtime} label={p.composerLabel ?? "Message " + p.mateName} busy={busy} submit={submitDraft} sendVoice={sendVoice} notice={sendError} />;
+  return <AssistantRuntimeProvider runtime={runtime}><FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><ThreadPrimitive.Root {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
@@ -507,22 +555,22 @@ export function ChatView(p: ChatProps) {
             )}
           </div>
         )
-      ) : <div ref={scrollRef} {...events} tabIndex={0} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
+      ) : <ThreadPrimitive.Viewport ref={scrollRef} autoScroll={false} scrollToBottomOnRunStart={false} scrollToBottomOnInitialize={false} scrollToBottomOnThreadSwitch={false} onScroll={(e) => onTranscriptScroll(e.currentTarget)} style={{ overflowAnchor: stick.isAtBottom ? "none" : "auto" }} tabIndex={0} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
-            <PreserveTranscriptAnchor first={p.historyHead ?? delivered[0]?.id} viewport={scrollRef} snapshotFollow={snapshotFollow}><ChatMessages streamKey={streamKey} thinkingSince={thinkingSince} sendId={sendId} pending={pending} sentFiles={sentFiles.current} mateName={p.mateName} messages={delivered} decisions={decisions} worker={worker} animateAfterId={initialTail.current} onOpenCard={p.onOpenCard} onOpenFleetSetup={p.onOpenFleetSetup} onChatUiState={p.onChatUiState} onSend={submit} /></PreserveTranscriptAnchor>
+            <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">{rowById.get(message.id)?.element}</MessagePrimitive.Root>}</ThreadPrimitive.Messages>
           </ActivityTranscript>
           <div className="h-1" />
         </div>
         <div className="sticky bottom-0 z-20 h-0 shrink-0 self-center">
-          <button type="button" onClick={scrollToBottom} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
+          <button type="button" onClick={jumpToLatest} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
         </div>
-      </div>}
+      </ThreadPrimitive.Viewport>}
       <div className="relative w-full shrink-0">
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>
-      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setStarterError(undefined); void submit(prompt).catch((err) => setStarterError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
-  </div></FleetOpenUiHost.Provider>;
+  </ThreadPrimitive.Root></FleetOpenUiHost.Provider></AssistantRuntimeProvider>;
 }
