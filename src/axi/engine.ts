@@ -52,7 +52,7 @@ export interface AxiBackend {
   readonly askCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AskCardAxiArgs) => Promise<ActionReply>;
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
-  readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean }) => Promise<Card> | Card;
+  readonly routeHold: (id: string, mate: string, command: "return" | "escalate", summary?: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly buildPlan?: boolean }) => Promise<Card> | Card;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
@@ -393,10 +393,10 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
 
   if (sub === "escalate" || sub === "return") {
     const returning = sub === "return";
-    const p = parseCmd(args, `${bin} card ${sub} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return a held card to its worker or owning mate with guidance" : "Pass your hold one level up", { ...(returning ? { approve: ["boolean", "Approve this worker to merge the reviewed PR"] as const, "resume-watch": ["boolean", "Re-park a timeout-blocked deployment watch with a fresh deploy timeout"] as const } : {}), summary: [returning ? "string!" : "string", "Decision, answer, or guidance"] });
+    const p = parseCmd(args, `${bin} card ${sub} <card_id> ${returning ? '--summary "..."' : '[--summary "..."]'}`, returning ? "Return a held card to its worker or owning mate with guidance" : "Pass your hold one level up", { ...(returning ? { approve: ["boolean", "Approve this worker to merge the reviewed PR"] as const, "resume-watch": ["boolean", "Re-park a timeout-blocked deployment watch with a fresh deploy timeout"] as const, "build-plan": ["boolean", "Resume the investigating worker to build the plan the captain just approved on this card"] as const } : {}), summary: [returning ? "string!" : "string", "Decision, answer, or guidance"] });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
-    try { const card = await backend.routeHold(p.pos[0], principal.mateId, sub, p.f.summary as string | undefined, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true }); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: sub, text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
+    try { const card = await backend.routeHold(p.pos[0], principal.mateId, sub, p.f.summary as string | undefined, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true, buildPlan: p.f["build-plan"] === true }); return ok({ status: returning ? "returned" : "escalated", card: p.pos[0], state: card.state, holder: card.holder }, { kind: sub, text: `${returning ? "Returned" : "Escalated"} ${p.pos[0]}`, cardId: p.pos[0] }); } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
   }
 
   if (sub === "close" || sub === "cancel") {

@@ -356,7 +356,11 @@ async function verifyJarvisCore() {
           if (user.includes("Investigate export formats first.")) {
             return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status needs-decision --summary "**Findings:** Rows are available.\n**Options:** CSV for editing or PDF for print.\n**Trade-off:** PDF drops cell formulas.\n**Evidence:** bench/export-pdf-48ms.txt\n**Recommendation:** CSV.\n**Files:** app.txt" --needs "Which format?"' })], { stopReason: "toolUse" });
           }
-          if (user.includes("Use the approved export format.") || user.includes("Add a retry.")) {
+          if (user.includes("Add a retry.")) {
+            exportPrompt = user;
+            return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status needs-decision --summary "Review finding: retries need a limit" --needs "Which limit?"' })], { stopReason: "toolUse" });
+          }
+          if (user.includes("Use the approved export format.") || user.includes("Apply the fix.")) {
             exportPrompt = user;
             return fauxAssistantMessage([fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Received the export plan"' })], { stopReason: "toolUse" });
           }
@@ -651,7 +655,7 @@ async function verifyJarvisCore() {
       }
       const plan = runtime.cards.get(id)!;
       assert((await post(`/api/cards/${id}/resolve`, { promptId: plan.cardUi?.promptId, reply: "Build my export", uiState: { $f: "pdf" } })).ok, "Captain could not approve export plan");
-      const build = await runtime.executeAxi(opTok, ["card", route, id, route === "dispatch" ? "--body" : "--summary", "Use the approved export format."]);
+      const build = await runtime.executeAxi(opTok, route === "dispatch" ? ["card", "dispatch", id, "--body", "Use the approved export format."] : ["card", "return", id, "--build-plan", "--summary", "Use the approved export format."]);
       assert(build.exitCode === 0, build.stdout);
       const update = await runtime.executeAxi(opTok, ["card", "update", id, "--openui", 'root = Title("Later review")']);
       assert(update.exitCode === 0, update.stdout);
@@ -666,9 +670,19 @@ async function verifyJarvisCore() {
       const followUp = await runtime.executeAxi(opTok, ["card", "return", id, "--summary", "Add a retry."]);
       assert(followUp.exitCode === 0, followUp.stdout);
       await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
-      assert(exportPrompt.includes("Add a retry.") && !/Approved plan|Later review|Drops cell formulas/u.test(exportPrompt), `Ordinary return must not re-inject or relock a plan on ${route}: ${exportPrompt}`);
+      assert(exportPrompt.includes("Add a retry.") && !/Approved plan|Later review|Drops cell formulas/u.test(exportPrompt), `Ordinary return must not replay a plan on ${route}: ${exportPrompt}`);
+      const reviewPlan = 'root = Col([RadioGroup($r, ["three", "five"], "Retry limit", "pills"), Button("Decide", @ToAssistant("Decide review"))])\n$r = "three"';
+      const reviewAsk = await runtime.executeAxi(opTok, ["card", "ask", id, "--openui", reviewPlan]);
+      assert(reviewAsk.exitCode === 0, reviewAsk.stdout);
+      const review = runtime.cards.get(id)!;
+      assert((await post(`/api/cards/${id}/resolve`, { promptId: review.cardUi?.promptId, reply: "Decide review", uiState: { $r: "five" } })).ok, "Captain could not answer the review question");
+      exportPrompt = "";
+      const reviewReturn = await runtime.executeAxi(opTok, ["card", "return", id, "--summary", "Apply the fix."]);
+      assert(reviewReturn.exitCode === 0, reviewReturn.stdout);
+      await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
+      assert(exportPrompt.includes("Apply the fix.") && !/Approved plan|Retry limit|Later review|Drops cell formulas/u.test(exportPrompt), `A review return must not replay or replace the build plan on ${route}: ${exportPrompt}`);
       const locked = runtime.cards.get(id)!.plan;
-      assert(locked?.uiState["$f"] === "pdf" && locked.openui === exportPlan, `Later visual must not replace the approved plan on ${route}`);
+      assert(locked?.uiState["$f"] === "pdf" && locked.openui === exportPlan && !locked.pending, `Review decision or later visual must not replace the approved plan on ${route}`);
       if (route === "return") assert(built.conversationId === plan.conversationId && built.worktreePath === plan.worktreePath, "Plan approval must resume the investigating worker");
       console.log(`  Plan ${route}: worker received the selected print-ready label and PDF state, not the default or later review`);
     }
