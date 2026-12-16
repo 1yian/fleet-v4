@@ -40,6 +40,18 @@ try {
     const openFromButton = async () => { await trigger.tap(); await opened(); };
     const closed = () => surface.waitFor({ state: "detached" });
     const edge = () => surface.locator("aside").evaluate((panel) => Math.round(panel.getBoundingClientRect().right));
+    const freezeSettle = () => page.waitForFunction(() => {
+      const slide = document.querySelector('dialog[aria-label="Navigation"] aside')?.getAnimations()[0];
+      if (!slide) return false;
+      slide.pause();
+      slide.currentTime = 0;
+      return true;
+    });
+    const noncancelableMove = (x: number, y: number, clientX: number) => page.evaluate(({ x, y, clientX }) => {
+      const target = document.elementFromPoint(x, y)!;
+      const touch = new Touch({ identifier: 0, target, clientX, clientY: y + 8 });
+      target.dispatchEvent(new TouchEvent("touchmove", { touches: [touch], bubbles: true, cancelable: false }));
+    }, { x, y, clientX });
     const composerKeepsFocus = async () => {
       assert.equal(await composer.evaluate((el) => el === document.activeElement), true, "The preview must not blur the composer");
       assert.equal(await trigger.getAttribute("aria-expanded"), "false");
@@ -82,10 +94,11 @@ try {
     await composerKeepsFocus();
     await page.waitForTimeout(160);
     await touch("touchEnd");
-    assert.equal(await surface.isVisible(), true, "Retry while the short swipe is still retracting");
+    await freezeSettle();
+    assert.equal(await edge(), 44, "Retry while the short swipe is still retracting");
     await touch("touchStart", { x: 92, y: 280 });
     await touch("touchMove", { x: 242, y: 280 });
-    assert.equal(await edge(), 150, "The retry follows the new finger, not the retracting preview");
+    assert.equal(await edge(), 194, "The opening retry adds finger travel to the visible edge");
     await composerKeepsFocus();
     await touch("touchEnd");
     await opened();
@@ -147,6 +160,42 @@ try {
     await page.getByRole("button", { name: "Jump to latest" }).waitFor();
     assert((await transcript.evaluate((el) => el.scrollTop)) < top - 80, "Vertical swipes scroll the transcript");
     assert.equal(await drawer.isVisible(), false);
+
+    for (const dismissing of [false, true]) {
+      if (dismissing) await openFromButton();
+      for (const live of [false, true]) {
+        const x = dismissing ? 204 : 92, y = dismissing ? 385 : 280;
+        const direction = dismissing ? -1 : 1;
+        await touch("touchStart", { x, y });
+        if (live) {
+          await touch("touchMove", { x: x + 130 * direction, y });
+          assert.equal(await edge(), 130);
+        }
+        await noncancelableMove(x, y, x + 135 * direction);
+        await touch("touchMove", { x: x + 155 * direction, y });
+        await touch("touchEnd");
+        if (dismissing) await opened();
+        else await closed();
+      }
+      if (dismissing) {
+        assert.equal(await close.evaluate((el) => el.matches(":focus")), true);
+        await close.tap();
+        await closed();
+      }
+    }
+
+    await openFromButton();
+    await touch("touchStart", { x: 204, y: 385 });
+    await touch("touchMove", { x: 124, y: 385 });
+    await touch("touchCancel");
+    await freezeSettle();
+    assert.equal(await edge(), 180);
+    await touch("touchStart", { x: 160, y: 385 });
+    await touch("touchMove", { x: 135, y: 385 });
+    assert.equal(await edge(), 155, "The dismissal retry moves left from the visible edge");
+    await page.waitForTimeout(160);
+    await touch("touchEnd");
+    await closed();
 
     await openFromButton();
     await swipe(343, 145, 390);

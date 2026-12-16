@@ -66,22 +66,29 @@ export function useMobileDrawer() {
       const gesture = new AbortController();
       swipe.current = gesture;
       const { signal } = gesture;
-      let width = 0, distance = 0, time = event.timeStamp, velocity = 0;
+      let width = 0, origin = 0, distance = 0, time = event.timeStamp, velocity = 0;
       const move = (e: TouchEvent) => {
+        if (!e.cancelable) return finish(e);
         const touch = e.touches[0]!;
         const dx = (touch.clientX - x) * (drawer ? -1 : 1);
         if (!width) {
           const dy = Math.abs(touch.clientY - y);
           if (Math.max(Math.abs(dx), dy) < 12) return;
           if (dx <= dy * 1.4 || window.getSelection()?.isCollapsed === false) return gesture.abort();
+          const current = dialog.current;
+          if (current) {
+            const panel = current.querySelector("aside")!.getBoundingClientRect();
+            const visible = panel.right - current.getBoundingClientRect().left;
+            origin = drawer ? panel.width - visible : visible;
+          }
           flushSync(() => setState(drawer ? "dragging" : "previewing"));
-          width = dialog.current!.querySelector("aside")!.offsetWidth;
+          width = dialog.current!.querySelector("aside")!.getBoundingClientRect().width;
         }
-        if (e.cancelable) e.preventDefault();
+        e.preventDefault();
         velocity = (dx - distance) / Math.max(1, e.timeStamp - time);
         time = e.timeStamp;
         distance = dx;
-        const progress = Math.max(0, Math.min(1, distance / width));
+        const progress = Math.max(0, Math.min(1, (origin + distance) / width));
         dialog.current!.style.setProperty("--drag", String(drawer ? 1 - progress : progress));
       };
       const finish = (e: TouchEvent) => {
@@ -89,7 +96,7 @@ export function useMobileDrawer() {
         if (!width) return;
         if (e.type === "touchend" && e.cancelable) e.preventDefault();
         const flick = e.timeStamp - time < 100 && velocity > 0.5 && distance > 30;
-        const commit = e.type === "touchend" && (distance > width * 0.35 || flick);
+        const commit = e.type === "touchend" && (origin + distance > width * 0.35 || flick);
         setState(drawer ? (commit ? "closing" : "open") : (commit ? "open" : "retracting"));
       };
       window.addEventListener("touchmove", move, { signal, passive: false });
