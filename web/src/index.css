@@ -141,11 +141,9 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 @starting-style { .fleet-popover { opacity: 0; scale: .95; } }
 
 .fleet-dialog {
-  --rest: translateY(-14px) scale(.96);
-  transform-origin: top center; transform: var(--rest); opacity: 0;
+  transform-origin: top center; transform: translateY(-14px) scale(.96); opacity: 0;
   transition: opacity 140ms ease, transform 150ms var(--ease-exit-snappy), display 150ms allow-discrete, overlay 150ms allow-discrete;
 }
-.fleet-drawer { --rest: translateX(-100%); }
 .fleet-dialog[open] { transform: none; opacity: 1; transition: opacity 180ms ease, transform var(--dur-enter) var(--ease-enter); }
 .fleet-dialog::backdrop {
   opacity: 0;
@@ -153,7 +151,7 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 }
 .fleet-dialog[open]::backdrop { opacity: 1; }
 @starting-style {
-  .fleet-dialog[open] { transform: var(--rest); opacity: 0; }
+  .fleet-dialog[open] { transform: translateY(-14px) scale(.96); opacity: 0; }
   .fleet-dialog[open]::backdrop { opacity: 0; }
 }
 
@@ -191,8 +189,8 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-sidebar-shell[data-collapsed="true"] { width: 0; opacity: 0; pointer-events: none; }
 .fleet-sidebar-shell > .fleet-sidebar { width: var(--sidebar-width); padding-right: 8px; }
 @media (max-height: 420px) {
-  .fleet-drawer > .fleet-sidebar { overflow-y: auto; overscroll-behavior-y: contain; }
-  .fleet-drawer > .fleet-sidebar > [data-sidebar-scroll="workspace"] { flex: none; overflow: visible; }
+  .fleet-mobile-drawer > .fleet-sidebar { overflow-y: auto; overscroll-behavior-y: contain; }
+  .fleet-mobile-drawer > .fleet-sidebar > [data-sidebar-scroll="workspace"] { flex: none; overflow: visible; }
 }
 .fleet-sidebar-handle::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 1px; background: var(--border-hairline); }
 .fleet-sidebar-handle:is(:hover, :focus-visible)::after, .fleet-sidebar-shell[data-resizing="true"] .fleet-sidebar-handle::after { width: 2px; background: var(--brand); }

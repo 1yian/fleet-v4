@@ -14,7 +14,7 @@ import { RoutinesView } from "./components/RoutinesView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
 import { publishStream, retireStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
-import { errorMessage, FleetMark, SidebarToggleContext, usePresence, useSidebarToggle } from "./components/ui.tsx";
+import { errorMessage, FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
 
 const BrowserView = lazy(() => import("./components/BrowserView.tsx"));
 const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })));
@@ -44,17 +44,11 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const sidebarToggle = useSidebarToggle(theme);
   const { toggle: toggleSidebar } = sidebarToggle;
-  const drawerPresence = usePresence(mobileNavOpen);
-  const mobileDrawer = useRef<HTMLDialogElement>(null), mobileNavTrigger = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (!mobileNavOpen || !mobileDrawer.current) return;
-    const drawer = mobileDrawer.current, desktop = matchMedia("(min-width: 48rem)");
-    const closeOnDesktop = () => { if (desktop.matches) setMobileNavOpen(false); };
-    drawer.showModal();
-    drawer.querySelector<HTMLButtonElement>('[aria-label="Close navigation"]')?.focus();
-    desktop.addEventListener("change", closeOnDesktop);
-    return () => { desktop.removeEventListener("change", closeOnDesktop); drawer.close(); if (!desktop.matches) mobileNavTrigger.current?.focus(); };
-  }, [mobileNavOpen]);
+  const mobile = useMobileDrawer(), { close: closeMobileNav, closeImmediately: closeMobileNavImmediately } = mobile;
+  const openPalette = useCallback(() => {
+    closeMobileNavImmediately();
+    setPaletteOpen(true);
+  }, [closeMobileNavImmediately]);
 
   const navigationPrefs = useNavigationPrefs(), [chatHistory, setChatHistory] = useState<Record<string, ChatTranscript>>({});
   const oldest = useRef<Record<string, string>>({}), [hasEarlier, setHasEarlier] = useState<Record<string, boolean>>({});
@@ -247,19 +241,19 @@ export function App() {
         <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <button ref={mobileNavTrigger} type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
+              <button ref={mobile.trigger} type="button" onClick={mobile.open} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobile.modal} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
               <FleetMark theme={theme} />
               <span className="text-[15px] font-semibold tracking-tight [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
             </div>
             <div className="flex items-center gap-2">
               {data.pulse.needsYou > 0 && <button type="button" onClick={() => selectView({ kind: "inbox" })} className="rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--warn)] cursor-pointer">{data.pulse.needsYou} inbox</button>}
-              <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
+              <button type="button" onClick={openPalette} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
             </div>
           </div>
-          <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={() => setPaletteOpen(true)} onCollapse={sidebarToggle.toggle} />
-          {drawerPresence.mounted && (
-            <dialog ref={mobileDrawer} inert={!mobileNavOpen} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); setMobileNavOpen(false); }} onClick={(e) => { if (e.target === e.currentTarget) setMobileNavOpen(false); }} className="fleet-dialog fleet-drawer fixed inset-y-0 left-0 m-0 h-dvh max-h-none max-w-none overflow-hidden bg-[var(--bg-sidebar)] text-[var(--text-primary)] backdrop:bg-black/45">
-              <Sidebar {...sharedSidebarProps} onCollapse={() => setMobileNavOpen(false)} mobile onOpenPalette={() => { setMobileNavOpen(false); setPaletteOpen(true); }} />
+          <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={openPalette} onCollapse={sidebarToggle.toggle} />
+          {mobile.state !== "closed" && (
+            <dialog ref={mobile.dialog} data-state={mobile.state} inert={!mobile.modal} aria-hidden={mobile.modal ? undefined : true} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); closeMobileNav(); }} onClick={(e) => { if (e.target === e.currentTarget) closeMobileNav(); }} className="fleet-mobile-drawer fixed inset-0 m-0 h-dvh w-full max-h-none max-w-none overflow-hidden bg-transparent text-[var(--text-primary)] backdrop:bg-transparent">
+              <Sidebar {...sharedSidebarProps} onCollapse={closeMobileNav} mobile onOpenPalette={openPalette} />
             </dialog>
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
