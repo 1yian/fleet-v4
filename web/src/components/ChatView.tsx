@@ -9,7 +9,7 @@ import { attachedText, displayText, type Attachment } from "../../../src/attachm
 import { AttachmentChips, attachmentEvents } from "./Attachments.tsx";
 import { ChatComposer } from "./ChatComposer.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState, StructuredAction } from "../types.ts";
+import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi, openUiText } from "../../../src/ui/openIntelligentUi.tsx";
 import { CardHeading, DecisionCardSurface } from "./DecisionCardSurface.tsx";
@@ -30,7 +30,6 @@ interface ChatProps {
   onCardUiState?: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard?: (cardId: string) => void;
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "models") => void;
-  onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
 function previewText(card: Card) {
   const firstLine = (source?: string) => {
@@ -58,8 +57,6 @@ function ChatCard({ card, onOpen }: { card: Card; onOpen: (id: string) => void }
 }
 
 type SubmitChat = (text: string, files?: Attachment[]) => Promise<void>;
-type FleetNav = Pick<ChatProps, "onOpenCard" | "onOpenFleetSetup">;
-type FleetTool = { tool: ChatToolTrace; actions: readonly StructuredAction[] };
 const fmtDur = (ms?: number) => (!ms || ms < 100 ? "<0.1s" : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
 const chatTime = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
 const fmtTime = (ts?: number) => ts ? chatTime.format(ts) : "";
@@ -139,9 +136,9 @@ function orderedSteps(trace: Trace): (string | ChatToolTrace)[] {
   return steps;
 }
 
-function ActivityDrawer({ background = [], trace, mateName, live, localClock, thinkingActive, ...nav }: {
+function ActivityDrawer({ background = [], trace, mateName, live, localClock, thinkingActive }: {
   background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
-} & FleetNav) {
+}) {
   const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
   const owned = background.find((m) => !m.fleetWake && m.startedAt !== undefined);
   const backgroundId = owned?.startedAt ?? (first?.fleetWake ? first.id : first?.startedAt ?? first?.id);
@@ -165,7 +162,7 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
   const thought = (trace && hasThinking(trace)) || background.some(hasThinking);
   if (!live && !thought && !count && !wakes.length) return null;
   const active = trace?.tools?.find((t) => t.status === "running");
-  const status = active ? (active.actions?.length ? "Working" : active.summary || active.name) : thinkingActive || thought ? "Thinking" : "Working";
+  const status = active ? active.summary || active.name : thinkingActive || thought ? "Thinking" : "Working";
   const label = live ? status + (elapsed >= 1000 ? ` · ${fmtDur(elapsed)}` : "")
     : "Thinking" + (count ? ` · ${count} ${count === 1 ? "step" : "steps"}` : "");
   const time = wakes.length ? chatTime.formatRange(wakes[0]!.ts, wakes.at(-1)!.ts).replace(/\s*\u2013\s*/gu, "-") : "";
@@ -174,9 +171,7 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
     setState(open ? "closed" : "open");
   };
   const steps = (source: Trace, prefix: string) => orderedSteps(source).map((step, index, all) => {
-    if (typeof step !== "string") return step.actions?.length
-      ? <FleetToolChips key={prefix + step.id} tool={step} actions={step.actions} {...nav} />
-      : <ToolStepItem key={prefix + step.id} tool={step} />;
+    if (typeof step !== "string") return <ToolStepItem key={prefix + step.id} tool={step} />;
     return <div key={`${prefix}:thought:${index}`} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-3">
       <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1.5">Thinking</div>
       <div ref={live && source === trace && index === all.length - 1 ? boxRef : undefined} className="text-[13.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] max-h-64 overflow-y-auto">{step}</div>
@@ -196,22 +191,6 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
       </Fragment>)}
       {trace && steps(trace, "turn")}
     </div>}</Collapsible>
-  </div>;
-}
-
-function FleetToolChips({ tool, actions, onOpenCard, onOpenFleetSetup }: FleetTool & FleetNav) {
-  const [open, setOpen] = useState(false), hasDetails = Boolean(tool.input || tool.output);
-  return <div>
-    <div className="flex flex-wrap items-center gap-1.5">
-      {actions.map((a, i) => {
-        const navigate = a.cardId && onOpenCard ? () => onOpenCard(a.cardId!) : a.settings && onOpenFleetSetup ? () => onOpenFleetSetup(a.settings!, a.targetId) : undefined;
-        const tone = a.tone === "error" ? "border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]" : a.tone === "quiet" ? "border-[var(--border-hairline)] text-[var(--text-muted)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]";
-        const style = `inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-left text-[12.5px] ${tone}`, label = <span className="break-words min-w-0">{a.text}</span>;
-        return navigate ? <button key={i} type="button" className={`fleet-press cursor-pointer hover:bg-[var(--bg-hover)] ${style}`} onClick={navigate}>{label}</button> : <span key={i} className={style}>{label}</span>;
-      })}
-      {hasDetails && <button type="button" className="fleet-press shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer" aria-expanded={open} aria-label="Fleet command details" title="Fleet command details" onClick={() => setOpen(!open)}><Chevron open={open} /></button>}
-    </div>
-    {hasDetails && <Collapsible open={open}><div className={`mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)] ${open ? "" : "invisible"}`}><ToolDetails tool={tool} /></div></Collapsible>}
   </div>;
 }
 
@@ -265,9 +244,9 @@ function WithdrawButton({ id }: { id: string }) {
   const aui = useAui();
   return <button type="button" className="ml-2 underline" onClick={() => aui.thread().composer().queueItem({ id }).remove()}>Remove</button>;
 }
-const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onOpenFleetSetup, onChatUiState, onSend, sentFiles, worker }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; worker?: boolean } & FleetNav & Pick<Partial<ChatProps>, "onChatUiState"> & { onSend?: SubmitChat }) {
+const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onChatUiState, onSend, sentFiles, worker }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; worker?: boolean } & Pick<ChatProps, "onOpenCard" | "onChatUiState"> & { onSend?: SubmitChat }) {
   const enter = animate ? "fleet-msg-enter" : "";
-  const drawer = (worker || msg.role === "system") && <ActivityDrawer background={background} trace={msg} mateName={mateName} onOpenCard={onOpenCard} onOpenFleetSetup={onOpenFleetSetup} />;
+  const drawer = (worker || msg.role === "system") && <ActivityDrawer background={background} trace={msg} mateName={mateName} />;
   if (msg.role === "system") {
     return <>{drawer}<div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div></>;
   }
@@ -307,7 +286,7 @@ type TranscriptRow = ThreadMessageLike & { id: string; element: ReactElement };
 function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince, sendId, sentFiles, live, ...rest }: {
   rows: TimelineRow[]; entering: ReadonlySet<string>; lastAssistant?: ChatMessage; worker: boolean; pending: ChatMessage[];
   thinkingSince?: number; sendId?: string; sentFiles: ReadonlyMap<string, Attachment[]>; live?: LiveStreamState;
-} & Pick<ChatProps, "mateName" | "onChatUiState"> & FleetNav & { onSend: SubmitChat }): TranscriptRow[] {
+} & Pick<ChatProps, "mateName" | "onChatUiState" | "onOpenCard"> & { onSend: SubmitChat }): TranscriptRow[] {
   const output: TranscriptRow[] = [], placed = new Set<string>();
   const pushMessage = (msg: ChatMessage, background?: ChatMessage[], queued = false) => output.push({
     id: messageKey(msg), role: msg.role, content: msg.text, createdAt: new Date(msg.ts),
@@ -316,7 +295,7 @@ function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince,
   let background: ChatMessage[] = [];
   const flushBackground = () => {
     if (!background.length) return;
-    output.push({ id: "activity:" + background[0]!.id, role: "system", content: "", element: <ActivityDrawer background={background} {...rest} /> });
+    output.push({ id: "activity:" + background[0]!.id, role: "system", content: "", element: <ActivityDrawer background={background} mateName={rest.mateName} /> });
     background = [];
   };
   for (const row of rows) {
@@ -358,7 +337,7 @@ function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince,
 const liveSnapshot = (state?: LiveStreamState) => state?.busy ? state : undefined;
 const convertRow = ({ id, role, content, createdAt, status }: TranscriptRow): ThreadMessageLike => ({ id, role, content, createdAt, status });
 
-function MateReply({ live: s, background, thinkingSince, sendId, onSend, worker, ...nav }: { live?: LiveStreamState; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string; onSend?: SubmitChat; worker?: boolean } & FleetNav) {
+function MateReply({ live: s, background, thinkingSince, sendId, onSend, worker, mateName }: { live?: LiveStreamState; background: ChatMessage[]; thinkingSince?: number; sendId?: string; mateName: string; onSend?: SubmitChat; worker?: boolean }) {
   const owned = useRef<number | undefined>(undefined), ownedInput = useRef<string | undefined>(undefined), anchor = useRef<number | undefined>(undefined);
   if (!s) { owned.current = thinkingSince; ownedInput.current = undefined; }
   else if (sendId !== undefined && s.input === sendId) {
@@ -367,10 +346,10 @@ function MateReply({ live: s, background, thinkingSince, sendId, onSend, worker,
   const own = owned.current;
   if (!s || own === undefined) anchor.current = undefined;
   else if (anchor.current === undefined) anchor.current = s.startedAt;
-  if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} {...nav} /> : null;
+  if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} mateName={mateName} /> : null;
   const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (own !== undefined && (s.startedAt === undefined || s.startedAt === anchor.current));
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt, choiceId: s?.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live {...nav} />
+    <ActivityDrawer key={local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt, choiceId: s?.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live mateName={mateName} />
     <TurnContent blocks={s?.turnContent} text={s?.partialText} onSend={onSend} worker={worker} live />
   </div>;
 }
@@ -532,7 +511,7 @@ export function ChatView(p: ChatProps) {
       lastAssistant: delivered.findLast((msg) => msg.role === "assistant"),
     };
   }, [delivered, decisions, animateAfterId]);
-  const rows = transcriptRows({ ...timeline, pending, thinkingSince, sendId, sentFiles: sentFiles.current, live: active ? live : undefined, worker, mateName: p.mateName, onOpenCard: p.onOpenCard, onOpenFleetSetup: p.onOpenFleetSetup, onChatUiState: p.onChatUiState, onSend: submit });
+  const rows = transcriptRows({ ...timeline, pending, thinkingSince, sendId, sentFiles: sentFiles.current, live: active ? live : undefined, worker, mateName: p.mateName, onOpenCard: p.onOpenCard, onChatUiState: p.onChatUiState, onSend: submit });
   const rowById = new Map(rows.map((row) => [row.id, row]));
   const dispatch = (message: AppendMessage) => submitDraft(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""));
   const queueItems = (mode: "steer" | "followUp"): QueueItemState[] => pending.filter((msg) => msg.delivery === mode).map((msg) => ({ id: msg.id, prompt: msg.text, parts: [{ type: "text", text: msg.text }] }));

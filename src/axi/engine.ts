@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { encode as encodeToon } from "@toon-format/toon";
 import {
   formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema,
-  type Card, type Entry, type FleetPulse, type StructuredAction, type WorkerReport,
+  type Card, type Entry, type FleetPulse, type WorkerReport,
 } from "../board/types.ts";
 import { validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { FLEET_AXI_VERSION } from "./shims.ts";
@@ -20,7 +20,7 @@ export interface AxiSetupInput {
   readonly searchPath?: string; readonly maxConcurrentWorkers?: number;
 }
 export type ActionReply = Record<string, unknown> & { readonly status: string; readonly message: string };
-export interface AxiResult { readonly exitCode: 0 | 1 | 2; readonly stdout: string; readonly action?: StructuredAction; }
+export interface AxiResult { readonly exitCode: 0 | 1 | 2; readonly stdout: string; }
 export interface CreateCardAxiArgs {
   readonly title?: string; readonly body?: string; readonly project?: string;
   readonly branchFrom?: string; readonly needs?: readonly string[]; readonly blocks?: readonly string[]; readonly initiativeId?: string;
@@ -66,9 +66,9 @@ type FlagMap = Record<string, readonly [FlagType, string]>;
 type ParsedFlags = Record<string, string | boolean | number | string[]>;
 type ParsedCmd = { readonly ok: true; readonly pos: string[]; readonly f: ParsedFlags; readonly help: string } | { readonly ok: false; readonly res: AxiResult };
 
-const ok = (data: Record<string, unknown> | string, action?: StructuredAction): AxiResult => ({ exitCode: 0, stdout: `${typeof data === "string" ? data : encodeToon(data)}\n`, action });
+const ok = (data: Record<string, unknown> | string): AxiResult => ({ exitCode: 0, stdout: `${typeof data === "string" ? data : encodeToon(data)}\n` });
 const usageErr = (error: string, helpText: string): AxiResult => ({ exitCode: 2, stdout: `${encodeToon({ error })}\n${helpText.trimEnd()}\n` });
-const cmdErr = (error: string, help?: string, action?: StructuredAction): AxiResult => ({ exitCode: 1, stdout: `${encodeToon(help ? { error, help } : { error })}\n`, action });
+const cmdErr = (error: string, help?: string): AxiResult => ({ exitCode: 1, stdout: `${encodeToon(help ? { error, help } : { error })}\n` });
 
 function parseCmd(raw: readonly string[], usage: string, desc: string, spec: FlagMap, renamed?: Readonly<Record<string, string>>): ParsedCmd {
   const help = [`usage: ${usage}`, `description: ${desc}`, ...(Object.keys(spec).length ? ["flags:", ...Object.entries(spec).map(([k, [t, d]]) => { const req = t.endsWith("!"), base = req ? t.slice(0, -1) : t; return `  --${k}${base === "boolean" ? "" : base === "list" ? " <val> (repeatable or csv)" : base === "repeat" ? " <val> (repeatable)" : ` <${base}>`}${req ? " (required)" : ""}  ${d}`; })] : [])].join("\n");
@@ -172,12 +172,12 @@ function handleCardView(backend: AxiBackend, bin: string, rest: readonly string[
   if (!p.ok) return p.res;
   const id = fixedId ?? p.pos[0], detail = id ? backend.getCardDetail(id) : null;
   if (!id) return usageErr("card id is required", p.help);
-  return detail ? ok(renderCardDetail(detail, Boolean(p.f.full), `${bin} card${fixedId ? "" : ` ${id}`} --full`), fixedId ? undefined : { kind: "card", text: `Inspected ${id}`, cardId: id, tone: "quiet" }) : cmdErr(`Card ${id} not found.`, fixedId ? undefined : `Run \`${bin} card list --all\` to list cards`);
+  return detail ? ok(renderCardDetail(detail, Boolean(p.f.full), `${bin} card${fixedId ? "" : ` ${id}`} --full`)) : cmdErr(`Card ${id} not found.`, fixedId ? undefined : `Run \`${bin} card list --all\` to list cards`);
 }
 
 const handleStatus = async (backend: AxiBackend, bin: string, rest: readonly string[]) => {
   const p = parseCmd(rest, `${bin} status [--probe]`, "Inspect live Fleet health, machines, projects, and issues", { probe: ["boolean", "Live-probe remote SSH machines"] }, { "probe-machines": "probe" });
-  return p.ok ? ok(await backend.getStatus(Boolean(p.f.probe)), { kind: "status", text: "Checked Fleet status", settings: "general", tone: "quiet" }) : p.res;
+  return p.ok ? ok(await backend.getStatus(Boolean(p.f.probe))) : p.res;
 };
 const handleOverview = (backend: AxiBackend, bin: string, roleDir: string, description: string, help: string[]) => {
   const open = backend.listCards().filter((c) => c.state !== "done" && c.state !== "canceled");
@@ -223,8 +223,7 @@ async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "w
     const parsed = WorkerReportSchema.safeParse({ status, summary: p.f.summary, evidence: p.f.evidence, commit: p.f.commit, needs: p.f.needs ?? p.f.recommendation, pr: p.f.pr, replyTo: p.f["reply-to"] });
     if (!parsed.success) return usageErr(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), p.help);
     const res = await backend.workerReport(principal, parsed.data);
-    const action: StructuredAction = { kind: "report", text: `Reported ${parsed.data.status}`, cardId: principal.cardId, tone: res.status === "failed" ? "error" : "neutral" };
-    return res.status === "failed" ? cmdErr(res.message, undefined, action) : ok(alias ? { ...res, status: "handed_off" } : res, action);
+    return res.status === "failed" ? cmdErr(res.message) : ok(alias ? { ...res, status: "handed_off" } : res);
   }
   return usageErr(`unknown command '${cmd}' (valid: card, rename-branch, report, handoff)`, topHelp);
 }
@@ -240,9 +239,6 @@ async function runDreamerAxi(principal: Extract<AxiPrincipal, { readonly role: "
   if (cmd === "alert") { const p = parseCmd(rest, `${bin} alert --prompt "..."`, "Send at most one prioritized alert to First Mate", { prompt: ["string!", "Prioritized research findings starting with UTC timestamp"] }); return p.ok ? ok({ status: "ok", message: await backend.dreamerAlert(principal, p.f.prompt as string) }) : p.res; }
   return usageErr(`unknown command '${cmd}' (valid: cards, card, status, alert)`, topHelp);
 }
-
-const setupSettingsTab = (action: string): StructuredAction["settings"] =>
-  action.includes("machine") ? "machines" : action.includes("repo") ? "projects" : "general";
 
 const CARD_VISUAL_FLAGS: FlagMap = {
   summary: ["string", "Plain text summary, wrapped in OpenUI if no program is given"],
@@ -300,18 +296,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       dispatch: Boolean(p.f.dispatch),
       forceAsk: Boolean(p.f["force-ask"]),
     });
-    const cardId = typeof reply.card === "string" ? reply.card : undefined;
-    const labelTitle = typeof reply.title === "string" ? reply.title : "";
-    const actionKind = p.f.dispatch ? "dispatch" : p.f.ask ? "ask" : "card:create";
-    const actionText = reply.status === "failed"
-      ? (p.f.dispatch ? "Dispatch failed" : p.f.ask ? "Decision bounced" : "Create failed")
-      : p.f.dispatch
-        ? `Dispatched ${cardId ?? "card"}${labelTitle ? ` · ${labelTitle}` : ""}`
-        : p.f.ask
-          ? `Surfaced card ${cardId ?? ""}`.trim()
-          : `Created ${cardId ?? "card"}${labelTitle ? ` · ${labelTitle}` : ""}`;
-    const action: StructuredAction = { kind: actionKind, text: actionText, cardId, tone: reply.status === "failed" ? "error" : "neutral" };
-    return reply.status === "failed" && !p.f.ask ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`, action) : ok(reply, action);
+    return reply.status === "failed" && !p.f.ask ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`) : ok(reply);
   }
 
   if (sub === "update") {
@@ -335,8 +320,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       summary: p.f.summary as string | undefined,
       openui: visualParsed.value,
     });
-    const action: StructuredAction = { kind: "ui", text: reply.status === "failed" ? "Update failed" : `Updated ${p.pos[0]}`, cardId: p.pos[0], tone: reply.status === "failed" ? "error" : "quiet" };
-    return reply.status === "failed" ? cmdErr(reply.message, undefined, action) : ok(reply, action);
+    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
   }
 
   if (sub === "dispatch") {
@@ -357,9 +341,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       branchFrom: p.f["branch-from"] as string | undefined,
       needs: p.f.needs as string[] | undefined,
     });
-    const title = typeof reply.title === "string" ? reply.title : "";
-    const action: StructuredAction = { kind: "dispatch", text: reply.status === "failed" ? "Dispatch failed" : `Dispatched ${p.pos[0]}${title ? ` · ${title}` : ""}`, cardId: p.pos[0], tone: reply.status === "failed" ? "error" : "neutral" };
-    return reply.status === "failed" ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`, action) : ok(reply, action);
+    return reply.status === "failed" ? cmdErr(reply.message, `Run \`${bin} status\` to list configured projects`) : ok(reply);
   }
 
   if (sub === "ask") {
@@ -381,8 +363,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       openui: visualParsed.value,
       forceAsk: Boolean(p.f["force-ask"]),
     });
-    const action: StructuredAction = { kind: "ask", text: reply.status === "failed" ? "Decision bounced" : `Asked captain on ${p.pos[0]}`, cardId: p.pos[0], tone: reply.status === "failed" ? "error" : "neutral" };
-    return ok(reply, action);
+    return ok(reply);
   }
 
   if (sub === "return") {
@@ -396,7 +377,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
     try {
       const card = await backend.returnWorker(p.pos[0], p.f.summary as string, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true, buildPlan: p.f["build-plan"] === true });
-      return ok({ status: "returned", card: card.id, state: card.state, holder: card.holder }, { kind: sub, text: `Returned ${card.id}`, cardId: card.id });
+      return ok({ status: "returned", card: card.id, state: card.state, holder: card.holder });
     } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
   }
 
@@ -406,7 +387,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!p.ok) return p.res;
     if (!p.pos[0]) return usageErr("card id is required", p.help);
     const r = closing ? backend.closeCard(principal, p.pos[0], p.f.result as string) : backend.cancelCard(principal, p.pos[0], p.f.reason as string, Boolean(p.f["cancel-exclusive-needs"]));
-    return r.status === "not_found" ? cmdErr(r.message, `Run \`${bin} card list --all\` to list cards`) : ok({ ...r, card: p.pos[0] }, { kind: sub, text: `${closing ? "Closed" : "Canceled"} ${p.pos[0]}`, cardId: p.pos[0] });
+    return r.status === "not_found" ? cmdErr(r.message, `Run \`${bin} card list --all\` to list cards`) : ok({ ...r, card: p.pos[0] });
   }
 
   if (sub === "needs") {
@@ -414,7 +395,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!p.ok) return p.res;
     if (!p.pos[0]) return usageErr("card id is required", p.help);
     const reply = backend.addNeeds(p.pos[0], p.f.add as string[]);
-    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply, { kind: "needs", text: `Updated dependencies on ${p.pos[0]}`, cardId: p.pos[0], tone: "quiet" });
+    return reply.status === "failed" ? cmdErr(reply.message) : ok(reply);
   }
 
   if (sub === "initiative") {
@@ -422,7 +403,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!p.ok) return p.res;
     const [cardId, initiativeId] = p.pos;
     if (!cardId || !initiativeId) return usageErr("card and initiative are required", p.help);
-    try { const card = backend.assignInitiative(cardId, initiativeId === "none" ? null : initiativeId); return card ? ok({ card: card.id, initiative: card.initiativeId ?? "none" }, { kind: "initiative", text: `Updated initiative on ${card.id}`, cardId: card.id, tone: "quiet" }) : cmdErr("Card not found"); } catch (err) { return cmdErr(String(err)); }
+    try { const card = backend.assignInitiative(cardId, initiativeId === "none" ? null : initiativeId); return card ? ok({ card: card.id, initiative: card.initiativeId ?? "none" }) : cmdErr("Card not found"); } catch (err) { return cmdErr(String(err)); }
   }
 
   return usageErr(`unknown card subcommand '${sub}' (valid: create, update, dispatch, ask, return, close, cancel, list, get, needs, initiative)`, cardHelp);
@@ -449,7 +430,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     try { return ok(backend.trigger(op, id, { ...spec, maxFires, timeoutMs })); }
     catch (err) { return usageErr(String(err), p.help); }
   }
-  if (cmd === "models") { const p = parseCmd(rest, `${bin} models`, "Show current routing and health (read-only)", {}); return !p.ok ? p.res : p.pos.length || !backend.getModels ? usageErr("Read-only command", p.help) : ok(await backend.getModels(), { kind: "models", text: "Checked models", settings: "models", tone: "quiet" }); }
+  if (cmd === "models") { const p = parseCmd(rest, `${bin} models`, "Show current routing and health (read-only)", {}); return !p.ok ? p.res : p.pos.length || !backend.getModels ? usageErr("Read-only command", p.help) : ok(await backend.getModels()); }
   if (cmd === "accounts") { const p = parseCmd(rest, `${bin} accounts [list|status]`, "List account status (read-only)", {}); return !p.ok ? p.res : p.pos.length > 1 || (p.pos[0] && !["list", "status"].includes(p.pos[0])) ? usageErr("Read-only command", p.help) : ok({ accounts: await backend.getAccounts() }); }
   if (cmd === "setup") {
     const setupHelp = `usage: ${bin} setup <action> [flags]\nactions: ${Object.keys(SETUP_SPECS).map((k) => k.replaceAll("_", "-")).join(", ")}`, rawAction = rest[0];
@@ -460,9 +441,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     if (!p.ok) return p.res;
     const f = p.f;
     const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, project: f.project as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
-    const targetId = typeof reply.id === "string" ? reply.id : undefined;
-    const actionChip: StructuredAction = { kind: `setup:${action}`, text: `${rawAction}${targetId ? ` · ${targetId}` : ""}`, settings: action === "update_charter" && f.project ? "projects" : setupSettingsTab(action), targetId, tone: reply.status === "failed" ? "error" : "neutral" };
-    return reply.status === "failed" ? cmdErr(reply.message, undefined, actionChip) : ok({ ...reply, action }, actionChip);
+    return reply.status === "failed" ? cmdErr(reply.message) : ok({ ...reply, action });
   }
   return usageErr(`unknown command '${cmd}' (valid: card, trigger, models, accounts, status, skill, setup)`, topHelp);
 }

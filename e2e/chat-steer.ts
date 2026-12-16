@@ -130,7 +130,7 @@ try {
       const btn = [...document.querySelectorAll('[data-activity-drawer] > button')].at(-1);
       return Boolean(prompt && btn && btn.getBoundingClientRect().top > prompt.getBoundingClientRect().bottom && btn.getAttribute("aria-expanded") === "false" && / \u00b7 \\d/u.test(btn.textContent ?? ""));
     })()`, `${opts.prefix}: collapsed running drawer with elapsed time below prompt`);
-    assert(!await page!.eval("document.querySelector('main').innerText.includes('Checked models')"), "Live action is hidden until expansion");
+    assert(!await page!.eval("document.querySelector('main').innerText.includes('$ fleet models')"), "Live command is hidden until expansion");
 
     const openLiveDrawer = async () => {
       await page!.eval(`(() => {
@@ -141,10 +141,11 @@ try {
     };
     await openLiveDrawer();
     await page!.waitForText(opts.gate1);
-    await page!.waitForText("Checked models");
+    await page!.waitForText("$ fleet models");
+    assert(!await page!.eval("document.querySelector('main').innerText.includes('Checked models')"));
     if (opts.prefix === "desktop") {
       const content = await page!.eval<string>("document.querySelector('[data-activity-drawer]').innerText");
-      assert.match(content, /Reading the release version\.[\s\S]+\$ printf 'v4'[\s\S]+Checking configured models[\s\S]+Run codemode script[\s\S]+Checked models/u);
+      assert.match(content, /Reading the release version\.[\s\S]+\$ printf 'v4'[\s\S]+Checking configured models[\s\S]+Run codemode script[\s\S]+\$ fleet models/u);
     }
 
     await page!.fill(composer, opts.steerPrompt);
@@ -154,32 +155,32 @@ try {
 
     const assertPendingBelowWorking = async (expectedToolText: string) => {
       await page!.waitFor(`(() => {
-        const chip = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === 'Checked models').at(-1);
+        const command = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === '$ fleet models').at(-1);
         const tool = [...document.querySelectorAll('main span')].filter(el => el.textContent?.includes(${JSON.stringify(expectedToolText)})).at(-1);
         const steer = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.steerPrompt)}));
         const form = document.querySelector('main form');
-        return Boolean(chip && tool && steer && form && steer.getBoundingClientRect().bottom <= form.getBoundingClientRect().top + 1);
+        return Boolean(command && tool && steer && form && steer.getBoundingClientRect().bottom <= form.getBoundingClientRect().top + 1);
       })()`, `${opts.prefix}: live tool ${expectedToolText} and pending steer visible above composer`);
       const positions = await page!.eval<{
-        chipBottom: number;
+        commandBottom: number;
         toolBottom: number;
         steerTop: number;
         steerBottom: number;
         composerTop: number;
       }>(`(() => {
-        const chip = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === 'Checked models').at(-1);
+        const command = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === '$ fleet models').at(-1);
         const tool = [...document.querySelectorAll('main span')].filter(el => el.textContent?.includes(${JSON.stringify(expectedToolText)})).at(-1);
         const steer = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.steerPrompt)}));
         const form = document.querySelector('main form');
         return {
-          chipBottom: chip.getBoundingClientRect().bottom,
+          commandBottom: command.getBoundingClientRect().bottom,
           toolBottom: tool.getBoundingClientRect().bottom,
           steerTop: steer.getBoundingClientRect().top,
           steerBottom: steer.getBoundingClientRect().bottom,
           composerTop: form.getBoundingClientRect().top,
         };
       })()`);
-      assert(positions.chipBottom <= positions.steerTop + 1, `${opts.prefix}: chip (${positions.chipBottom}) must sit above pending steer (${positions.steerTop})`);
+      assert(positions.commandBottom <= positions.steerTop + 1, `${opts.prefix}: command (${positions.commandBottom}) must sit above pending steer (${positions.steerTop})`);
       assert(positions.toolBottom <= positions.steerTop + 1, `${opts.prefix}: live tool row ${expectedToolText} (${positions.toolBottom}) must sit above pending steer (${positions.steerTop})`);
       assert(positions.steerBottom <= positions.composerTop + 1, `${opts.prefix}: pending steer (${positions.steerBottom}) must sit above composer (${positions.composerTop})`);
     };
@@ -199,9 +200,9 @@ try {
       await page!.waitForText("Withdrawn");
       await assertPendingBelowWorking(opts.gate2);
       const withdrawnTop = await page!.eval<number>(`(() => {
-        const chip = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === 'Checked models').at(-1);
+        const command = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === '$ fleet models').at(-1);
         const bubble = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.withdrawnPrompt)}));
-        return bubble.getBoundingClientRect().top - chip.getBoundingClientRect().bottom;
+        return bubble.getBoundingClientRect().top - command.getBoundingClientRect().bottom;
       })()`);
       assert(withdrawnTop >= -1, `${opts.prefix}: withdrawn steer must stay below live Working block`);
     }
@@ -247,18 +248,18 @@ try {
     await page!.waitFor(`!document.querySelector('main').innerText.includes('Steering · delivered at next step')`, "steer delivered");
     await page!.waitForText(opts.postToolMarker);
 
-    const midDelivery = await page!.eval<{ preChipBottom: number; steerTop: number; steerBottom: number; postWorkingTop: number }>(`(() => {
-      const chip = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === 'Checked models').at(-1);
+    const midDelivery = await page!.eval<{ preCommandBottom: number; steerTop: number; steerBottom: number; postWorkingTop: number }>(`(() => {
+      const command = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === '$ fleet models').at(-1);
       const steer = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.steerPrompt)}));
       const postWorking = [...document.querySelectorAll('main button[aria-expanded]')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.postToolMarker)}));
       return {
-        preChipBottom: chip.getBoundingClientRect().bottom,
+        preCommandBottom: command.getBoundingClientRect().bottom,
         steerTop: steer.getBoundingClientRect().top,
         steerBottom: steer.getBoundingClientRect().bottom,
         postWorkingTop: postWorking.getBoundingClientRect().top,
       };
     })()`);
-    assert(midDelivery.preChipBottom <= midDelivery.steerTop + 1, `${opts.prefix}: pre-delivery chip must be above delivered steer`);
+    assert(midDelivery.preCommandBottom <= midDelivery.steerTop + 1, `${opts.prefix}: pre-delivery command must be above delivered steer`);
     assert(midDelivery.steerBottom <= midDelivery.postWorkingTop + 1, `${opts.prefix}: post-delivery live Working must be below delivered steer`);
 
     gates.get(opts.gate3)!.release.resolve();
@@ -267,14 +268,14 @@ try {
 
     const verifyFinalOrder = async (stage: string) => {
       await page!.eval(`(() => {
-        for (const btn of document.querySelectorAll('main button[aria-expanded="false"]:not([aria-label="Fleet command details"])')) btn.click();
+        for (const btn of document.querySelectorAll('main button[aria-expanded="false"]')) btn.click();
       })()`);
       await page!.waitForText(opts.gate2);
       assert.equal(await page!.eval(`document.querySelector('main').innerText.includes(${JSON.stringify(opts.postToolMarker)})`), false, `${opts.prefix} (${stage}): the answered segment no longer exposes its tools`);
       await Bun.sleep(350);
       const order = await page!.eval<{
         promptTop: number;
-        preChipTop: number;
+        preCommandTop: number;
         preToolTop: number;
         steerTop: number;
         replyHasDrawer: boolean;
@@ -282,13 +283,13 @@ try {
         hasSteeringLabel: boolean;
       }>(`(() => {
         const prompt = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.firstPrompt)}));
-        const preChip = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === 'Checked models').at(-1);
+        const preCommand = [...document.querySelectorAll('main button, main span')].filter(el => el.textContent?.trim() === '$ fleet models').at(-1);
         const preTool = [...document.querySelectorAll('main span')].filter(el => el.textContent?.includes(${JSON.stringify(opts.gate2)})).at(-1);
         const steer = [...document.querySelectorAll('main .fleet-user-message')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.steerPrompt)}));
         const reply = [...document.querySelectorAll('main [data-fleet-openui]')].findLast(el => el.textContent?.includes(${JSON.stringify(opts.finalReply)}));
         return {
           promptTop: prompt.getBoundingClientRect().top,
-          preChipTop: preChip.getBoundingClientRect().top,
+          preCommandTop: preCommand.getBoundingClientRect().top,
           preToolTop: preTool.getBoundingClientRect().top,
           steerTop: steer.getBoundingClientRect().top,
           replyHasDrawer: !!reply.closest('[data-transcript-row]').querySelector('[data-activity-drawer]'),
@@ -299,7 +300,7 @@ try {
       assert.equal(order.hasSteeringLabel, false, `${opts.prefix} (${stage}): Steering label must be cleared after delivery`);
       assert(order.promptTop < order.preToolTop, `${opts.prefix} (${stage}): prompt < preTool`);
       assert(order.preToolTop < order.steerTop, `${opts.prefix} (${stage}): preTool (${order.preToolTop}) must be before steer (${order.steerTop})`);
-      assert(order.preChipTop < order.steerTop, `${opts.prefix} (${stage}): preChip (${order.preChipTop}) must be before steer (${order.steerTop})`);
+      assert(order.preCommandTop < order.steerTop, `${opts.prefix} (${stage}): preCommand (${order.preCommandTop}) must be before steer (${order.steerTop})`);
       assert(order.steerTop < order.replyTop, `${opts.prefix} (${stage}): steer must be before final reply`);
       assert.equal(order.replyHasDrawer, false, `${opts.prefix} (${stage}): no Thinking drawer on the final reply`);
     };
