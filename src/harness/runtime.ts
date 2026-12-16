@@ -349,7 +349,7 @@ export class FleetRuntime {
 
     const baseExt = createPiBaseExtension({
       router: this.router, fleetHome: this.configStore.fleetHome, scrubber: this.scrubber,
-      matePrompt: PROMPT("mate.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
+      matePrompt: PROMPT("mate.md"), browserPrompt: PROMPT("browser.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
         onToolStart: (convId, info) => {

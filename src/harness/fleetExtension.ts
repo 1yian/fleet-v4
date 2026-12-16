@@ -103,7 +103,7 @@ const DrainStopTask = defineTask<Record<string, never>, { readonly phase: "done"
   },
 });
 
-export function createPiBaseExtension(opts: { readonly router?: ModelRouter; readonly fleetHome: string; readonly scrubber: SecretScrubber; readonly callbacks: FleetHarnessCallbacks; readonly matePrompt: string; readonly workerPrompt: string; readonly dreamerPrompt: string }): Extension {
+export function createPiBaseExtension(opts: { readonly router?: ModelRouter; readonly fleetHome: string; readonly scrubber: SecretScrubber; readonly callbacks: FleetHarnessCallbacks; readonly matePrompt: string; readonly browserPrompt: string; readonly workerPrompt: string; readonly dreamerPrompt: string }): Extension {
   const { fleetHome, scrubber, callbacks } = opts;
   const secretDirs = [resolve(fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
   const metaOf = (i: { conversationId: unknown }) => callbacks.getMeta(String(i.conversationId));
@@ -118,6 +118,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       section("rules", (i) => (metaOf(i)?.role === "dreamer" ? READONLY_RULES : FULL_RULES)),
       section("cwd", (i) => (metaOf(i)?.worktreePath ?? homedir()).replaceAll("\\", "/")),
       section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt.replaceAll("$FLEET_MATE", m.mateId).replaceAll("$FLEET_PARENT", m.parentId); }),
+      section("browser", (i) => { const m = metaOf(i); return m?.role === "mate" && m.mateId === "firstmate" ? opts.browserPrompt : undefined; }),
       section("skills", (i) => skillPrompt(metaOf(i)?.skills ?? [])),
       section("agents", (i) => {
         const m = metaOf(i); if (!m || m.role === "dreamer") return undefined;

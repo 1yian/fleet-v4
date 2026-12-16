@@ -9,7 +9,6 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
-import type { ChatMessage } from "../src/harness/runtime.ts";
 
 assert.equal(hostname().split(".")[0], "p620", "Run this live check on p620 with SSH to maverick");
 const shots = process.argv[2] || "artifacts/browser";
@@ -27,12 +26,20 @@ const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Respon
 <style>*{box-sizing:border-box}body{margin:0;display:grid;place-items:center;height:100vh;background:#edf3ee;color:#17382f;font:16px system-ui}main{width:min(420px,90vw);border-radius:20px;padding:32px;background:white;box-shadow:0 8px 64px #2c564616}h1{margin:0 0 20px;letter-spacing:-1px}input,button{width:100%;font:inherit;border:1px solid #becdc2;border-radius:10px;height:48px;padding:0 14px}button{margin-top:16px;background:#184e3a;color:white;border:0}</style>
 <main><h1>Field Notes</h1><input placeholder="Name your journal" oninput="document.title=this.value"><button onclick="document.title='Saved: '+document.querySelector('input').value;this.textContent='Saved'">Create journal</button></main>`, { headers: { "Content-Type": "text/html" } }) });
 const target = `http://127.0.0.1:${site.port}`;
+const clicked = Promise.withResolvers<void>(), clicks: string[] = [];
+const second = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+  if (new URL(req.url).pathname === "/click") { clicks.push("click"); clicked.resolve(); return new Response(null, { status: 204 }); }
+  return new Response(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Second</title><style>html,body{margin:0;height:100%;background:#2b1d3a}</style><script>document.onclick=()=>fetch("/click")</script>`, { headers: { "Content-Type": "text/html" } });
+} });
+const secondTarget = `http://127.0.0.1:${second.port}`;
+const browserUse = (code: string) => `ssh maverick "BU_CDP_URL='$BU_CDP_URL' BU_NAME='$BU_NAME' BROWSER_USE_OFFLINE=1 browser-use" <<'PY' 2>&1\n${code}\nPY\necho "exit=$?"`;
+const wakeStep = { command: browserUse("print(page_info())"), done: Promise.withResolvers<string>() };
 const steps = new Map<string, { command: string; done: ReturnType<typeof Promise.withResolvers<string>> }>();
 const runtime = await createFleetInstance({
   fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10,
   beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
     scenario(text, round, { lastToolResult }) {
-      const step = [...steps].find(([key]) => text.includes(key))?.[1];
+      const step = text.includes("handed back the browser") ? wakeStep : [...steps].find(([key]) => text.includes(key))?.[1];
       if (!step) return undefined;
       if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: step.command })], { stopReason: "toolUse" });
       step.done.resolve(lastToolResult);
@@ -56,7 +63,7 @@ async function mate(command: string) {
   } finally { clearTimeout(timer); }
 }
 async function agent(code: string, blocked = false) {
-  const out = await mate(`ssh maverick "BU_CDP_URL='$BU_CDP_URL' BU_NAME='$BU_NAME' BROWSER_USE_OFFLINE=1 browser-use" <<'PY' 2>&1\n${code}\nPY\necho "exit=$?"`);
+  const out = await mate(browserUse(code));
   if (blocked) {
     assert.doesNotMatch(out, /exit=0/);
     assert.match(out, /Captain is currently controlling the browser/);
@@ -90,7 +97,7 @@ const shoot = async (label: string) => {
 };
 try {
   assert.equal(new TextDecoder().decode((await bridge.stdout.getReader().read()).value).trim(), "ready");
-  const state = async () => await (await fetch(`${base}/api/browser/state`, { headers })).json() as { status: string; activeTabId: string };
+  const state = async () => await (await fetch(`${base}/api/browser/state`, { headers })).json() as { status: string; activeTabId: string; mobile: boolean };
   assert.equal((await state()).status, "stopped");
   assert.equal((await post("input", { type: "text", text: "no" })).status, 409);
   assert.equal((await post("command", { action: "reload" })).status, 409);
@@ -129,7 +136,9 @@ try {
   await button("Take control").click();
   await page.getByText("You have control").waitFor();
   await agent(`goto_url("https://example.org/")`, true);
-  assert.equal((await post("input", { type: "text", text: "stale", tab: "not-the-active-tab" })).status, 502);
+  const current = await state();
+  assert.equal((await post("input", { type: "text", text: "stale", tab: "not-the-active-tab", mobile: current.mobile })).status, 502);
+  assert.equal((await post("input", { type: "text", text: "stale", tab: current.activeTabId, mobile: !current.mobile })).status, 502);
   await page.getByLabel("Address", { exact: true }).fill("no-such-host.invalid");
   await page.getByLabel("Address", { exact: true }).press("Enter");
   await page.getByRole("alert").getByText(/Navigation failed/).waitFor();
@@ -171,17 +180,33 @@ try {
   await shoot("phone-control");
   await tap(63);
   await page.getByText(/Saved: North Shore Trail/).first().waitFor();
-  const woke = Promise.withResolvers<void>();
-  const unsubscribe = runtime.bus.subscribe(({ type, data }) => {
-    const row = data.message as ChatMessage | undefined;
-    if (type === "chat.message" && row?.fleetWake && row.text.includes("handed back the browser")) woke.resolve();
+  const waitForSecond = () => page.waitForFunction(() => {
+    const [r, g, b] = document.querySelector("canvas")!.getContext("2d")!.getImageData(12, 12, 1, 1).data;
+    return r! < 80 && g! < 60 && b! > r!;
   });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [await center(0)] });
+  await page.getByTitle("New tab", { exact: true }).filter({ has: page.locator("svg.lucide-plus") }).evaluate((el) => (el as HTMLElement).click());
+  await page.locator('button[aria-pressed="true"][title="New tab"]').waitFor();
+  await page.getByLabel("Address", { exact: true }).fill(secondTarget);
+  await page.getByLabel("Address", { exact: true }).press("Enter");
+  await waitForSecond();
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.getByTitle("Reload").click();
+  await page.waitForFunction(() => ![...document.querySelectorAll("button")].find((b) => b.textContent === "Done (hand back)")?.disabled);
+  assert.equal(clicks.length, 0);
+  await waitForSecond();
+  await tap(0);
+  await Promise.race([clicked.promise, Bun.sleep(15_000).then(() => { throw Error("Tap on the second page never arrived"); })]);
+  assert.equal(clicks.length, 1);
+  await page.getByLabel("Close Second").click();
+  await page.getByText(/Saved: North Shore Trail/).first().waitFor();
+  await waitForSite();
   await button("Done (hand back)").click();
   await page.getByText("First Mate driving").waitFor();
   assert.equal((await state()).activeTabId, tab);
-  await Promise.race([woke.promise, Bun.sleep(20_000).then(() => { throw Error("First Mate was not woken after handback"); })]);
-  unsubscribe();
-  assert.match(await agent("print(page_info())"), /Saved: North Shore Trail/);
+  const resumed = await Promise.race([wakeStep.done.promise, Bun.sleep(30_000).then(() => { throw Error("First Mate could not drive the browser right after handback"); })]);
+  assert.match(resumed, /exit=0/);
+  assert.match(resumed, /Saved: North Shore Trail/);
   assert.equal(runtime.cards.listInbox("active").length, 0);
   assert.equal(await Bun.spawn([process.execPath, "e2e/screenshot.ts", `${base}/#browser`, join(shots, "page.png"), "[data-ready] canvas.block"], { stdout: "inherit", stderr: "inherit" }).exited, 0);
   await button("Take control").click();
@@ -206,6 +231,7 @@ try {
   await browser.close();
   bridge.kill();
   await site.stop(true);
+  await second.stop(true);
   await server.stop(true);
   await runtime.stop(); runtime.cards.close();
   await Bun.spawn(["systemctl", "--user", "stop", `fleet-chrome-${port}`], { stderr: "ignore" }).exited;

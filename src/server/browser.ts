@@ -12,12 +12,12 @@ const reply = (data: unknown, status = 200) => Response.json(data, { status, hea
 function stream(session: BrowserSession) {
   const encoder = new TextEncoder();
   let cleanup: () => void;
-  let state: BrowserState | undefined, frame: BrowserFrame | undefined;
+  let state: BrowserState | undefined, frame: BrowserFrame | undefined, mobile: boolean | undefined;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       const unwatch = session.watch((next, image) => {
         if (image) frame = image;
-        else { state = next; if (frame?.id !== next.activeTabId) frame = undefined; }
+        else { state = next; if (frame?.id !== next.activeTabId || mobile !== next.mobile) frame = undefined; mobile = next.mobile; }
         this.pull?.(controller);
       });
       const timer = setInterval(() => { if (controller.desiredSize) controller.enqueue(encoder.encode(": keepalive\n\n")); }, 15_000);
@@ -69,13 +69,14 @@ export class BrowserService {
 
   private async changeControl(action: z.infer<typeof control>["action"]) {
     const { handoff } = this.session.state;
+    if (action === "take") writeFileSync(this.marker, "captain");
+    await this.session.control(action);
+    if (action !== "take") rmSync(this.marker, { force: true });
     if (action === "done" && handoff) {
       const { cardId, note } = handoff;
       this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain", { mate: "firstmate", type: "browser.done", note: `The captain handed back the browser (${cardId}: ${note}). Check the page and resume the task.` });
+      this.session.update({ handoff: undefined });
     }
-    if (action === "take") writeFileSync(this.marker, "captain");
-    else rmSync(this.marker, { force: true });
-    await this.session.control(action);
     return reply(this.session.state);
   }
 

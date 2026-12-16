@@ -11,9 +11,9 @@ export const Command = z.discriminatedUnion("action", [
   z.object({ action: z.literal("viewport"), tab: z.string(), mode: z.enum(["mobile", "reset"]) }),
 ]);
 export const Input = z.discriminatedUnion("type", [
-  z.object({ type: z.enum(["move", "down", "up", "click", "wheel"]), tab: z.string(), x: z.number(), y: z.number(), button: z.enum(["left", "middle", "right", "none"]).optional(), buttons: z.number().int().optional(), clickCount: z.number().int().optional(), modifiers: z.number().int().optional(), deltaX: z.number().optional(), deltaY: z.number().optional() }),
-  z.object({ type: z.enum(["keyDown", "rawKeyDown", "keyUp"]), tab: z.string(), key: z.string(), code: z.string().optional(), text: z.string().optional(), windowsVirtualKeyCode: z.number().int().optional(), modifiers: z.number().int().optional(), autoRepeat: z.boolean().optional() }),
-  z.object({ type: z.literal("text"), tab: z.string(), text: z.string().max(100_000) }),
+  z.object({ type: z.enum(["move", "down", "up", "click", "wheel"]), tab: z.string(), mobile: z.boolean(), x: z.number(), y: z.number(), button: z.enum(["left", "middle", "right", "none"]).optional(), buttons: z.number().int().optional(), clickCount: z.number().int().optional(), modifiers: z.number().int().optional(), deltaX: z.number().optional(), deltaY: z.number().optional() }),
+  z.object({ type: z.enum(["keyDown", "rawKeyDown", "keyUp"]), tab: z.string(), mobile: z.boolean(), key: z.string(), code: z.string().optional(), text: z.string().optional(), windowsVirtualKeyCode: z.number().int().optional(), modifiers: z.number().int().optional(), autoRepeat: z.boolean().optional() }),
+  z.object({ type: z.literal("text"), tab: z.string(), mobile: z.boolean(), text: z.string().max(100_000) }),
 ]);
 export type BrowserCommand = z.infer<typeof Command>;
 export type BrowserInput = z.infer<typeof Input>;
@@ -168,11 +168,25 @@ export class BrowserSession {
     return mobile ? cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, session) : cdp.send("Emulation.clearDeviceMetricsOverride", {}, session);
   }
 
-  async control(action: "take" | "release" | "done") {
-    if (action !== "take" && this.state.mobile && this.session) await this.connection?.send("Emulation.clearDeviceMetricsOverride", {}, this.session.id).catch(() => {});
-    if (action === "take") this.update({ controller: "captain" });
-    else this.update({ controller: "agent", mobile: false, ...(action === "done" ? { handoff: undefined } : {}) });
+  private recast() {
+    this.frame = undefined;
+    this.casting = this.casting.then(async () => {
+      const cdp = this.connection, session = this.session;
+      if (!cdp || !session?.streaming) return;
+      session.streaming = false;
+      await cdp.send("Page.stopScreencast", {}, session.id);
+      this.frame = undefined;
+    }).catch((err) => { if (this.state.status === "ready") this.disconnect(err); });
     this.syncCast();
+  }
+
+  async control(action: "take" | "release" | "done") {
+    const reset = action !== "take" && this.state.mobile;
+    if (reset && this.session) await this.connection?.send("Emulation.clearDeviceMetricsOverride", {}, this.session.id).catch(() => {});
+    if (action === "take") this.update({ controller: "captain" });
+    else this.update({ controller: "agent", mobile: false });
+    if (reset) this.recast();
+    else this.syncCast();
   }
 
   async command(cmd: BrowserCommand) {
@@ -190,6 +204,7 @@ export class BrowserSession {
       case "viewport":
         await this.viewport(cdp, session, cmd.mode === "mobile");
         this.update({ mobile: cmd.mode === "mobile" });
+        this.recast();
         break;
       case "reload": return cdp.send("Page.reload", {}, session);
       case "navigate": {
@@ -206,16 +221,16 @@ export class BrowserSession {
     }
   }
 
-  private async target(tab: string) {
+  private async target(tab: string, mobile = this.state.mobile) {
     await this.casting;
     const session = this.session;
-    if (!session || session.tab !== tab || this.state.activeTabId !== tab) throw Error("The tab changed. Try again.");
+    if (!session || session.tab !== tab || this.state.activeTabId !== tab || this.state.mobile !== mobile) throw Error("The page changed. Try again.");
     return session.id;
   }
 
-  async input({ tab, ...input }: BrowserInput) {
+  async input({ tab, mobile, ...input }: BrowserInput) {
     const cdp = await this.ensure();
-    const session = await this.target(tab);
+    const session = await this.target(tab, mobile);
     if (input.type === "text") return cdp.send("Input.insertText", { text: input.text }, session);
     if ("key" in input) return cdp.send("Input.dispatchKeyEvent", input, session);
     const mouse = (type: string) => cdp.send("Input.dispatchMouseEvent", { ...input, type }, session);

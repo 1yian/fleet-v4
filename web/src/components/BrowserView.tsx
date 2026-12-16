@@ -7,7 +7,8 @@ import { errorMessage, SidebarOpenButton } from "./ui.tsx";
 const iconButton = "fleet-press grid size-9 md:size-8 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)] disabled:opacity-45";
 const primary = "fleet-press shrink-0 rounded-lg bg-[var(--accent-bg)] px-3 py-2 text-[13px] font-medium leading-5 text-[var(--accent-fg)] enabled:hover:bg-[var(--accent-hover)] enabled:cursor-pointer disabled:opacity-50";
 const flags = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => Number(e.altKey) + (e.ctrlKey || e.metaKey ? 2 : 0) + (e.shiftKey ? 8 : 0);
-type Untabbed<T> = T extends unknown ? Omit<T, "tab"> : never;
+type Untabbed<T> = T extends unknown ? Omit<T, "tab" | "mobile"> : never;
+const viewKey = (tab: string | undefined, mobile: boolean) => `${tab}:${mobile}`;
 const point = (canvas: HTMLCanvasElement, e: { clientX: number; clientY: number }) => {
   const box = canvas.getBoundingClientRect();
   return { x: (e.clientX - box.left) * canvas.width / box.width, y: (e.clientY - box.top) * canvas.height / box.height };
@@ -19,32 +20,33 @@ function useScreencast() {
   const [disconnected, setDisconnected] = useState(false), [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const stream = new EventSource("/api/browser/stream");
-    let closed = false, decoding = false, active: string | undefined, latest: BrowserFrame | undefined;
+    let closed = false, decoding = false, active: string | undefined, view = "", latest: { frame: BrowserFrame; view: string } | undefined;
     const draw = async () => {
       if (!latest || decoding || closed) return;
       decoding = true;
-      const frame = latest;
+      const { frame, view: seen } = latest;
       latest = undefined;
       const image = new Image();
       image.src = `data:image/jpeg;base64,${frame.jpeg}`;
       try {
         await image.decode();
         const el = canvas.current;
-        if (closed || active !== frame.id || !el) return;
+        if (closed || active !== frame.id || view !== seen || !el) return;
         if (el.width !== frame.width) el.width = frame.width;
         if (el.height !== frame.height) el.height = frame.height;
         el.getContext("2d")?.drawImage(image, 0, 0, el.width, el.height);
-        setDisplayed(frame.id);
+        setDisplayed(seen);
       } catch { setDisplayed(undefined); }
       finally { decoding = false; if (latest) void draw(); }
     };
     stream.addEventListener("state", (e) => {
       const next = JSON.parse(e.data) as BrowserState;
-      if (active !== next.activeTabId) setDisplayed(undefined);
-      active = next.activeTabId;
+      const nextView = viewKey(next.activeTabId, next.mobile);
+      if (view !== nextView) setDisplayed(undefined);
+      active = next.activeTabId; view = nextView;
       setState(next); setDisconnected(false);
     });
-    stream.addEventListener("frame", (e) => { latest = JSON.parse(e.data) as BrowserFrame; void draw(); });
+    stream.addEventListener("frame", (e) => { latest = { frame: JSON.parse(e.data) as BrowserFrame, view }; void draw(); });
     stream.onerror = () => { setDisconnected(true); setDisplayed(undefined); };
     return () => { closed = true; stream.close(); };
   }, [attempt]);
@@ -56,17 +58,18 @@ export default function BrowserView() {
   const [draft, setDraft] = useState<string>(), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
   const keyboard = useRef<HTMLTextAreaElement>(null), activeTab = useRef<HTMLDivElement>(null);
   const active = state?.tabs.find((t) => t.id === state.activeTabId), control = state?.controller === "captain";
-  const ready = !disconnected && state?.status === "ready", canDrive = ready && control, live = ready && !!active && displayed === active.id;
+  const ready = !disconnected && state?.status === "ready", canDrive = ready && control, live = ready && !!active && displayed === viewKey(active.id, state.mobile);
   const status = control ? "You have control" : state?.handoff ? "Needs you" : ready ? "First Mate driving" : disconnected ? "Reconnecting" : state?.status === "error" ? "Offline" : "Starting";
   const sends = useRef(Promise.resolve()), waiting = useRef<BrowserInput[]>([]);
-  const shown = useRef<string | undefined>(undefined);
-  shown.current = live ? active.id : undefined;
+  const shown = useRef<{ tab: string; mobile: boolean; key: string }>(undefined);
+  shown.current = live ? { tab: active.id, mobile: state.mobile, key: viewKey(active.id, state.mobile) } : undefined;
   const send = useCallback((input: Untabbed<BrowserInput>) => {
-    const tab = shown.current;
-    if (!tab) return;
-    const event = { ...input, tab } as BrowserInput, last = waiting.current.at(-1);
-    if (last?.tab === tab && last.type === "move" && event.type === "move") { Object.assign(last, event); return; }
-    if (last?.tab === tab && last.type === "wheel" && event.type === "wheel") {
+    const view = shown.current;
+    if (!view) return;
+    const event = { ...input, tab: view.tab, mobile: view.mobile } as BrowserInput, last = waiting.current.at(-1);
+    const same = last?.tab === view.tab && last.mobile === view.mobile;
+    if (same && last.type === "move" && event.type === "move") { Object.assign(last, event); return; }
+    if (same && last.type === "wheel" && event.type === "wheel") {
       last.deltaX = (last.deltaX ?? 0) + (event.deltaX ?? 0); last.deltaY = (last.deltaY ?? 0) + (event.deltaY ?? 0);
       return;
     }
@@ -97,16 +100,22 @@ export default function BrowserView() {
   const command = (cmd: BrowserCommand) => void run(() => api.browserCommand(cmd));
   const nav = canDrive && !!active;
   const touch = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  const click = useRef({ x: 0, y: 0, ts: 0, count: 0 });
+  const click = useRef({ x: 0, y: 0, ts: 0, count: 0, key: "" });
+  const gesture = useRef<string>(undefined), composing = useRef<string>(undefined);
   const pointer = (e: PointerEvent<HTMLCanvasElement>, type: "move" | "down" | "up") => {
-    if (!canDrive || !live || !e.isPrimary) return;
+    if (!e.isPrimary) return;
+    const key = shown.current?.key;
+    if (type !== "down" && gesture.current && gesture.current !== key) { gesture.current = undefined; touch.current = null; }
+    if (!canDrive || !live || !key) return;
     const el = e.currentTarget, pos = point(el, e), { x, y } = pos;
     if (type === "down") {
       el.setPointerCapture(e.pointerId);
       el.focus({ preventScroll: true });
+      gesture.current = key;
       const last = click.current;
-      click.current = { x, y, ts: e.timeStamp, count: e.timeStamp - last.ts < 450 && Math.hypot(last.x - x, last.y - y) < 6 ? last.count + 1 : 1 };
-    }
+      click.current = { x, y, ts: e.timeStamp, key, count: last.key === key && e.timeStamp - last.ts < 450 && Math.hypot(last.x - x, last.y - y) < 6 ? last.count + 1 : 1 };
+    } else if (e.pointerType !== "touch" && (type === "up" || e.buttons) && gesture.current !== key) return;
+    if (type === "up") gesture.current = undefined;
     if (e.pointerType === "touch") {
       const last = touch.current;
       if (type === "down") touch.current = { x, y, moved: false };
@@ -168,8 +177,10 @@ export default function BrowserView() {
     {error && <div role="alert" className="flex items-center gap-2 bg-[var(--danger-soft)] px-4 py-1 text-[13px] text-[var(--danger)]">{error}<button onClick={() => setError(undefined)} className={`${iconButton} ml-auto`} title="Dismiss"><X size={15} /></button></div>}
     <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-inset)] p-2 md:p-4" onKeyDown={(e) => key(e, false)} onKeyUp={(e) => key(e, true)} onPaste={(e) => { if (canDrive && live) { e.preventDefault(); send({ type: "text", text: e.clipboardData.getData("text/plain") }); } }}>
       <canvas ref={canvas} aria-label="Live browser" tabIndex={canDrive ? 0 : -1} className={`${live ? "block" : "hidden"} max-h-full max-w-full rounded-md shadow-[var(--shadow-card)] ${canDrive ? "touch-none" : "pointer-events-none"}`} onPointerDown={(e) => pointer(e, "down")} onPointerMove={(e) => pointer(e, "move")} onPointerUp={(e) => pointer(e, "up")} onPointerCancel={(e) => pointer(e, "up")} onContextMenu={(e) => e.preventDefault()} />
-      <textarea ref={keyboard} aria-label="Type in browser" tabIndex={-1} disabled={!canDrive} className="pointer-events-none absolute top-0 left-1/2 size-px text-[16px] opacity-0" autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false} onFocus={(e) => { e.currentTarget.value = " "; }} onCompositionEnd={(e) => {
-        if (e.data) send({ type: "text", text: e.data });
+      <textarea ref={keyboard} aria-label="Type in browser" tabIndex={-1} disabled={!canDrive} className="pointer-events-none absolute top-0 left-1/2 size-px text-[16px] opacity-0" autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false} onFocus={(e) => { e.currentTarget.value = " "; }} onCompositionStart={() => { composing.current = shown.current?.key; }} onCompositionEnd={(e) => {
+        const started = composing.current;
+        composing.current = undefined;
+        if (e.data && started === shown.current?.key) send({ type: "text", text: e.data });
         e.currentTarget.value = " ";
       }} onInput={(e) => {
         const native = e.nativeEvent as InputEvent;
