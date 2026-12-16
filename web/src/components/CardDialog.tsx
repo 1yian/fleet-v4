@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 
 export const cardAction = "fleet-press inline-flex size-10 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:h-8 sm:w-auto sm:px-2.5";
+
+export const DialogHost = createContext<HTMLElement | null>(null);
 
 export interface CardNavigation {
   index: number;
@@ -17,6 +19,8 @@ export function CardDialog({ title, header, navigation, onClose, children }: {
   title: string; header: ReactNode; navigation?: CardNavigation; onClose: () => void; children: ReactNode;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  const attach = useCallback((el: HTMLDivElement | null) => { dialog.current = el; setHost(el); }, []);
   useLayoutEffect(() => {
     const root = document.getElementById("root")!, opener = document.activeElement;
     root.inert = true;
@@ -51,14 +55,14 @@ export function CardDialog({ title, header, navigation, onClose, children }: {
     <div className={`fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-[2px] ${navigation ? "sm:px-16" : "sm:px-6"}`}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
       onPaste={(event) => event.stopPropagation()} onDrop={(event) => event.stopPropagation()}>
-      <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
+      <div ref={attach} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
         className={`relative flex max-h-[calc(100dvh-1rem)] w-full max-w-[1024px] flex-col rounded-2xl bg-[var(--bg-surface)] shadow-[var(--shadow-popover)] outline-none ring-1 ring-[var(--border-subtle)] ${navigation ? "sm:max-h-[min(88dvh,100dvh-6rem)]" : "sm:max-h-[88dvh]"}`}>
         <header className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-[var(--border-subtle)] py-2 pl-4 pr-2 sm:flex-nowrap sm:gap-2 sm:py-3 sm:pl-6 sm:pr-4">
           {header}
           <button type="button" className={cardAction} aria-label="Close" title="Close" onClick={onClose}><X className="size-5" /></button>
         </header>
         <div className="overflow-y-auto overscroll-contain rounded-b-2xl">
-          <div className={`space-y-4 p-4 sm:p-6 ${navigation ? "max-sm:space-y-2 max-sm:py-2" : ""}`}>{children}</div>
+          <div className={`space-y-4 p-4 sm:p-6 ${navigation ? "max-sm:space-y-2 max-sm:py-2" : ""}`}><DialogHost.Provider value={host}>{children}</DialogHost.Provider></div>
         </div>
         {navigation && <nav aria-label="Inbox cards" className="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] px-3 py-1 sm:contents">
           <button type="button" className={`${arrow} sm:-left-14`} aria-label="Previous card" aria-keyshortcuts="ArrowLeft" disabled={!navigation.previous} onClick={navigation.previous}><ChevronLeft className="size-5" /></button>

@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, Pin, Trash2, X } from "lucide-react";
 import { readSourceTarget } from "@openuidev/react-lang";
 import type { VisualAnnotation } from "../types.ts";
+import { DialogHost } from "./CardDialog.tsx";
 
 type Point = { x: number; y: number };
 export type PendingPin = Omit<VisualAnnotation, "id" | "comment"> & { anchor?: Point };
@@ -259,6 +260,7 @@ function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, on
   onCancel: () => void;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const host = useContext(DialogHost);
   const [pos, setPos] = useState<{ left: number; top: number }>(() => {
     const ax = pendingPin.anchor?.x ?? (typeof window !== "undefined" ? window.innerWidth / 2 : 300);
     const ay = pendingPin.anchor?.y ?? (typeof window !== "undefined" ? window.innerHeight / 2 : 200);
@@ -328,7 +330,7 @@ function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, on
     </div>
   );
 
-  return typeof document !== "undefined" ? createPortal(popover, document.body) : popover;
+  return typeof document !== "undefined" ? createPortal(popover, host ?? document.body) : popover;
 }
 
 export function AnnotateToggle({

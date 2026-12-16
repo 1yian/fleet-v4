@@ -255,7 +255,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
 
   const list = tab === "active" ? inbox : snoozed;
   const openId = reader?.id ?? null;
-  const ordered = reader ? reader.order.flatMap((id) => list.find((card) => card.id === id) ?? []) : [];
+  const ordered = reader ? [...reader.order.flatMap((id) => list.find((card) => card.id === id) ?? []), ...list.filter((card) => !reader.order.includes(card.id))] : [];
   const index = ordered.findIndex((card) => card.id === openId), openCard = ordered[index];
   useEffect(() => {
     if (openId && !openCard) setReader(null);
