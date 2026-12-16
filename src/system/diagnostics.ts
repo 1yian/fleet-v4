@@ -8,7 +8,7 @@ import { discoverNetworkPeers, getLocalTailscaleInfo, probeHost, refreshTailscal
 import { probeReview } from "../runner/review.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 
-export interface DiagnosticIssue { readonly id: string; readonly severity: "error" | "warn" | "info"; readonly category: "auth" | "host" | "repo" | "lane" | "jev"; readonly title: string; readonly detail: string; readonly fixHint: string; }
+export interface DiagnosticIssue { readonly id: string; readonly severity: "error" | "warn" | "info"; readonly category: "auth" | "host" | "repo" | "jev"; readonly title: string; readonly detail: string; readonly fixHint: string; }
 export interface SetupStep { readonly id: string; readonly label: string; readonly done: boolean; readonly detail: string; }
 export interface RepoHealth { readonly id: string; readonly name: string; readonly hostId: string; readonly managedClone: boolean; readonly cloneExists: boolean; readonly hasStartupScript: boolean; readonly secretCount: number; readonly baseBranch: string; }
 export interface DiagnosticsReport {
@@ -114,8 +114,6 @@ export class DiagnosticsEngine {
       if (!cloneExists && !host.sshTarget) add(`repo-missing-${repo.id}`, "error", "repo", `Project "${repo.name}" clone is missing`, `Expected git repository at ${repo.path}.`, "Re-clone the project into Fleet's managed workspace.");
       else if (!isManaged) add(`repo-unmanaged-${repo.id}`, "warn", "repo", `Project "${repo.name}" points to a personal checkout`, "Fleet should work from its own clean clone so Workers never conflict with your uncommitted edits.", "Migrate this project to a Fleet-managed clone.");
     }
-    const repoIds = new Set(cfg.repos.map((r) => r.id));
-    for (const lane of cfg.lanes) { const unknown = lane.allowedRepos.filter((rid) => !repoIds.has(rid)); if (unknown.length) add(`lane-badrepo-${lane.id}`, "warn", "lane", `Lane "${lane.name}" references unknown project(s)`, `Unknown: ${unknown.join(", ")}`, "Update the lane's allowed projects."); }
     const { host: bindHost, port: bindPort } = this.addr(), ts = getLocalTailscaleInfo(), cardCount = this.deps.cards.list().length;
     const steps: SetupStep[] = [
       { id: "auth", label: "Model accounts connected", done: healthyAccounts.length > 0, detail: `${healthyAccounts.length} healthy account(s)` },
@@ -140,7 +138,6 @@ export class DiagnosticsEngine {
       `Machines (${cfg.hosts.length}):\n${cfg.hosts.map((h) => { const p = this.hostProbes.get(h.id); return `  - ${h.id} (${h.sshTarget ? `ssh:${h.sshTarget}` : "local"}, ${p ? (p.reachable ? `online (${p.platform}, ${p.cpus}c/${p.memoryGb}GB)` : "OFFLINE") : "unchecked"}, maxWorkers=${h.maxConcurrentWorkers})`; }).join("\n")}`,
       availPeers.length && `Available Tailscale/SSH machines not yet added: ${availPeers.map((p) => `${p.id} (${p.os})`).join(", ")}`,
       cfg.repos.length ? `Projects (${cfg.repos.length}):\n${cfg.repos.map((r) => { const h = report?.repos.find((rh) => rh.id === r.id); return `  - ${r.id} (machine=${r.hostId || localId}, branch=${r.baseBranch}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"})`; }).join("\n")}` : "Projects: none configured yet.",
-      cfg.lanes.length ? `Lanes (${cfg.lanes.length}):\n${cfg.lanes.map((l) => `  - ${l.id} (${l.name}${l.allowedRepos.length ? `, projects: ${l.allowedRepos.join(",")}` : ""})`).join("\n")}` : "Lanes: none yet (First Mate handles all projects directly).",
       secretNames.length && `Stored secrets (names only): ${secretNames.map((s) => `${s.scope}:${s.name}`).join(", ")}`,
       activeIssues.length && `Active issues:\n${activeIssues.slice(0, 6).map((i) => `  - [${i.severity}] ${i.title}: ${i.detail}`).join("\n")}`,
     ].filter(Boolean).join("\n");

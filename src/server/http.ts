@@ -4,7 +4,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { Card } from "../board/types.ts";
 import { attachedText } from "../attachments.ts";
-import { HostConfigSchema, LaneConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../config/schema.ts";
+import { HostConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../config/schema.ts";
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { TIERS, type TierId } from "../router/modelRouter.ts";
@@ -26,6 +26,7 @@ const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
 const notFound = (what = "Not found") => json({ error: what }, 404);
 const readJson = <T>(req: Request) => req.json() as Promise<T>;
+const mateRejected = () => json({ error: "Mate selectors are retired. Fleet has one First Mate; use project to select work." }, 400);
 const dec = (m: RegExpExecArray, i = 1) => decodeURIComponent(m[i]!);
 
 async function isFleetPageOrigin(origin: string | null, url: URL, port: number | undefined, route: "private" | "voice"): Promise<boolean> {
@@ -163,7 +164,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["DELETE", /^\/api\/hosts\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteHost(dec(m)); await notifyCfg("host"); return json({ ok }); }],
     ["GET", /^\/api\/wakes$/u, ({ url }) => json({ wakes: runtime.cards.listRecentWakes(Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 40) || 40))) })],
     ["GET", /^\/api\/cards\/([^/]+)\/trace$/u, async ({ url, m }) => { const t = Number(url.searchParams.get("through")); return !Number.isSafeInteger(t) || t < 1 ? json({ error: "Invalid transcript cursor" }, 400) : json(await runtime.olderWorkerTrace(dec(m), t)); }],
-    ["GET", /^\/api\/chats\/([^/]+)$/u, ({ m, url }) => {
+    ["GET", /^\/api\/chats\/(firstmate)$/u, ({ m, url }) => {
       const id = dec(m), history = runtime.getChatHistory(id), before = url.searchParams.get("before"), from = url.searchParams.get("from");
       const cursor = before ? history.findIndex((msg) => msg.id === before) : history.length, end = cursor < 0 ? history.length : cursor, limit = Number(url.searchParams.get("limit") ?? CHAT_PAGE_SIZE);
       let start = limit > 0 ? Math.max(0, end - Math.ceil(limit)) : 0;
@@ -171,27 +172,28 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const messages = history.slice(start, end);
       return json({ mateId: id, messages, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), seq: runtime.bus.seq, stream: runtime.getLiveStream(id), charter: runtime.configStore.getCharter(id) });
     }],
-    ["GET", /^\/api\/chats\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, ({ m }) => {
+    ["GET", /^\/api\/chats\/(firstmate)\/messages\/receipt\/([0-9a-f]{32})$/u, ({ m }) => {
       const stored = runtime.getChatHistory(dec(m)).some((message) => message.clientId === m[2] && message.delivery !== "failed");
       return json({ stored });
     }],
-    ["POST", /^\/api\/chats\/([^/]+)\/messages$/u, async ({ req, m }) => {
+    ["POST", /^\/api\/chats\/(firstmate)\/messages$/u, async ({ req, m }) => {
       const { text, whenBusy, attachments, clientId } = await readJson<{ text?: string; attachments?: string[]; whenBusy?: "steer" | "followUp"; clientId?: string }>(req);
       if (whenBusy !== undefined && whenBusy !== "steer" && whenBusy !== "followUp") return json({ error: "Invalid whenBusy mode" }, 400);
       if (clientId !== undefined && !validChatClientId(clientId)) return json({ error: "Invalid chat client ID" }, 400);
       return json({ message: await runtime.sendChatMessage(dec(m), text ?? "", whenBusy, resolveAttachments(attachments), clientId) });
     }],
-    ["POST", /^\/api\/chats\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopChat(dec(m)); return json({ ok: true }); }],
-    ["DELETE", /^\/api\/chats\/([^/]+)\/messages\/([^/]+)$/u, async ({ m }) => json({ withdrawn: await runtime.withdrawChat(dec(m, 1), dec(m, 2)) })],
-    ["PATCH", /^\/api\/chats\/([^/]+)\/messages\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const u = runtime.updateChatMessageUiState(dec(m, 1), dec(m, 2), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return u ? json({ message: u }) : notFound("Message not found"); }],
-    ["POST", /^\/api\/chats\/([^/]+)\/(compact|dream)$/u, async ({ m }) => json({ message: m[2] === "compact" ? await runtime.compactMate(dec(m)) : await runtime.dreamMate(dec(m)) })],
-    ["GET", /^\/api\/cards$/u, ({ url }) => json({ cards: runtime.cards.list({ holder: url.searchParams.get("holder") ?? undefined, mate: url.searchParams.get("mate") ?? undefined }) })],
-    ["POST", /^\/api\/cards$/u, async ({ req }) => { const b = await readJson<Parameters<FleetRuntime["dispatchCard"]>[0] & { mate?: string }>(req); return json({ card: await runtime.dispatchCard({ ...b, mate: b.mate ?? "firstmate", createdBy: "captain" }) }, 201); }],
-    ["GET", /^\/api\/initiatives$/u, ({ url }) => json({ initiatives: runtime.cards.listInitiatives(url.searchParams.get("mate") ?? undefined) })],
+    ["POST", /^\/api\/chats\/(firstmate)\/stop$/u, async ({ m }) => { await runtime.stopChat(dec(m)); return json({ ok: true }); }],
+    ["DELETE", /^\/api\/chats\/(firstmate)\/messages\/([^/]+)$/u, async ({ m }) => json({ withdrawn: await runtime.withdrawChat(dec(m, 1), dec(m, 2)) })],
+    ["PATCH", /^\/api\/chats\/(firstmate)\/messages\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const u = runtime.updateChatMessageUiState(dec(m, 1), dec(m, 2), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return u ? json({ message: u }) : notFound("Message not found"); }],
+    ["POST", /^\/api\/chats\/(firstmate)\/(compact|dream)$/u, async ({ m }) => json({ message: m[2] === "compact" ? await runtime.compactMate(dec(m)) : await runtime.dreamMate(dec(m)) })],
+    ["GET", /^\/api\/cards$/u, ({ url }) => url.searchParams.has("mate") ? mateRejected() : json({ cards: runtime.cards.list({ holder: url.searchParams.get("holder") ?? undefined }) })],
+    ["POST", /^\/api\/cards$/u, async ({ req }) => { const b = await readJson<Parameters<FleetRuntime["dispatchCard"]>[0] & { mate?: string }>(req); if (b.mate !== undefined) return mateRejected(); return json({ card: await runtime.dispatchCard({ ...b, createdBy: "captain" }) }, 201); }],
+    ["GET", /^\/api\/initiatives$/u, ({ url }) => url.searchParams.has("mate") ? mateRejected() : json({ initiatives: runtime.cards.listInitiatives() })],
     ["POST", /^\/api\/initiatives$/u, async ({ req }) => {
       const b = await readJson<{ mate?: string; title?: string; summary?: string; cardIds?: string[] }>(req);
+      if (b.mate !== undefined) return mateRejected();
       if (!b.title?.trim()) return json({ error: "Title is required." }, 400);
-      const mate = b.mate ?? "firstmate", ids = [...new Set((b.cardIds ?? []).map((id) => id.trim()).filter(Boolean))];
+      const mate = "firstmate", ids = [...new Set((b.cardIds ?? []).map((id) => id.trim()).filter(Boolean))];
       if (ids.length < 2) return json({ error: "An initiative needs at least two cards." }, 400);
       for (const cid of ids) { const c = runtime.cards.get(cid); if (!c || c.mate !== mate) return json({ error: `Card ${cid} not found for ${mate}.` }, 400); }
       const initiative = runtime.cards.createInitiative({ mate, title: b.title.trim(), summary: b.summary });
@@ -280,11 +282,17 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const file = Bun.file(full);
       return new Response(file, { headers: { "Content-Type": file.type } });
     }],
-    ["GET", /^\/api\/lanes$/u, () => json({ lanes: runtime.configStore.get().lanes.map((l) => ({ ...l, charter: runtime.configStore.getCharter(l.id) })), firstmateCharter: runtime.configStore.getCharter("firstmate") })],
-    ["POST", /^\/api\/lanes$/u, async ({ req }) => { const b = await readJson<Record<string, unknown>>(req), lane = runtime.configStore.upsertLane(LaneConfigSchema.parse(b), typeof b["charter"] === "string" ? b["charter"] : undefined); await notifyCfg("lane", lane.id); return json({ lane, charter: runtime.configStore.getCharter(lane.id) }); }],
-    ["DELETE", /^\/api\/lanes\/([^/]+)$/u, async ({ m }) => { const ok = runtime.configStore.deleteLane(dec(m)); await notifyCfg("lane"); return json({ ok }); }],
-    ["GET", /^\/api\/charters\/([^/]+)$/u, ({ m }) => { const id = dec(m); return id !== "firstmate" && id !== "dreamer" && !runtime.configStore.get().lanes.some((l) => l.id === id) ? notFound("Unknown charter") : json({ charter: runtime.configStore.getCharter(id) }); }],
-    ["PUT", /^\/api\/charters\/([^/]+)$/u, async ({ req, m }) => { const id = dec(m); if (id !== "firstmate" && id !== "dreamer" && !runtime.configStore.get().lanes.some((l) => l.id === id)) return notFound("Unknown charter"); runtime.configStore.saveCharter(id, (await readJson<{ content?: string }>(req)).content ?? ""); runtime.bus.publish("config.updated", { kind: "charter", id }); return json({ ok: true, charter: runtime.configStore.getCharter(id) }); }],
+    ["GET", /^\/api\/charters\/([^/]+)$/u, ({ m }) => { const id = dec(m); return id !== "firstmate" && id !== "dreamer" ? notFound("Unknown charter") : json({ charter: runtime.configStore.getCharter(id) }); }],
+    ["PUT", /^\/api\/charters\/([^/]+)$/u, async ({ req, m }) => { const id = dec(m); if (id !== "firstmate" && id !== "dreamer") return notFound("Unknown charter"); runtime.configStore.saveCharter(id, (await readJson<{ content?: string }>(req)).content ?? ""); runtime.bus.publish("config.updated", { kind: "charter", id }); return json({ ok: true, charter: runtime.configStore.getCharter(id) }); }],
+    ["GET", /^\/api\/repos\/([^/]+)\/charter$/u, ({ m }) => runtime.configStore.getRepo(dec(m)) ? json({ charter: runtime.configStore.getProjectCharter(dec(m)) }) : notFound("Unknown project")],
+    ["PUT", /^\/api\/repos\/([^/]+)\/charter$/u, async ({ req, m }) => {
+      const id = dec(m), { content } = await readJson<{ content?: string }>(req);
+      if (!runtime.configStore.getRepo(id)) return notFound("Unknown project");
+      if (typeof content !== "string") return json({ error: "Expected charter text" }, 400);
+      runtime.configStore.saveProjectCharter(id, content);
+      runtime.bus.publish("config.updated", { kind: "charter", id });
+      return json({ ok: true, charter: content });
+    }],
     ["GET", /^\/api\/repos$/u, () => json({ repos: runtime.configStore.get().repos })],
     ["GET", /^\/api\/repos\/discover$/u, async ({ url }) => json({ repos: await runtime.discoverReposOnHost(url.searchParams.get("hostId") ?? undefined, url.searchParams.get("path") ?? undefined) })],
     ["POST", /^\/api\/repos$/u, async ({ req }) => {
@@ -355,10 +363,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       return json({ secret }, 201);
     }],
     ["DELETE", /^\/api\/secrets\/([^/]+)\/([^/]+)$/u, ({ m }) => { const ok = runtime.secretStore.delete(dec(m, 1), dec(m, 2)); runtime.bus.publish("config.updated", { kind: "secret" }); return json({ ok }); }],
-    ["GET", /^\/api\/memory$/u, () => json({ scopes: ["global", ...runtime.configStore.get().lanes.map((l) => l.id)].map((s) => runtime.dreaming.readScope(s)), checkpoints: runtime.dreaming.listCheckpoints(14) })],
-    ["POST", /^\/api\/memory\/override$/u, async ({ req }) => { const b = await readJson<{ scope?: string; mode: "remember" | "forget"; text?: string }>(req); return json({ memory: runtime.dreaming.writeManualOverride(b.scope ?? "global", b.text ?? "", b.mode) }); }],
+    ["GET", /^\/api\/memory$/u, () => json({ scopes: [runtime.dreaming.readScope("global")], checkpoints: runtime.dreaming.listCheckpoints(14) })],
+    ["POST", /^\/api\/memory\/override$/u, async ({ req }) => { const b = await readJson<{ scope?: string; mode: "remember" | "forget"; text?: string }>(req); if (b.scope && b.scope !== "global") return notFound("Unknown memory scope"); return json({ memory: runtime.dreaming.writeManualOverride("global", b.text ?? "", b.mode) }); }],
     ["POST", /^\/api\/dreamer\/run$/u, async ({ req }) => json({ checkpoint: await runtime.runProactiveDreamer((await readJson<{ kind?: "heartbeat" | "daily" }>(req)).kind ?? "heartbeat") })],
-    ["POST", /^\/api\/dreamer\/cluster$/u, async ({ req }) => json(await runtime.dreaming.clusterInitiatives((await readJson<{ mate?: string }>(req).catch(() => ({ mate: undefined }))).mate))],
+    ["POST", /^\/api\/dreamer\/cluster$/u, async ({ req }) => (await readJson<{ mate?: string }>(req).catch(() => ({ mate: undefined }))).mate !== undefined ? mateRejected() : json(await runtime.dreaming.clusterInitiatives())],
   ];
 
   const server = Bun.serve({
@@ -419,6 +427,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           }
         }
         if (privateRoute) return Response.json({ error: "Not found" }, { status: 404 });
+        if (/^\/api\/(?:lanes(?:\/|$)|chats\/(?!firstmate(?:\/|$)))/u.test(url.pathname)) return notFound();
         if (existsSync(webDistDir)) {
           const candidate = resolve(webDistDir, url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/u, ""));
           if (candidate.startsWith(webDistDir) && existsSync(candidate)) return new Response(Bun.file(candidate), { headers: { "Content-Type": MIME[extname(candidate)] ?? "application/octet-stream" } });

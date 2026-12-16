@@ -39,9 +39,8 @@ try {
     await heading("Routines");
     await page.waitForText("No routines yet");
     assert.equal(await page.eval(`document.querySelector(${JSON.stringify(`${navButtons}[aria-current="page"]`)})?.textContent.trim()`), "Routines");
-    runtime.configStore.upsertLane({ id: "release", name: "Release Mate", allowedRepos: [], parentMateId: "firstmate", description: "", tier: "orchestrator" });
-    const check = runtime.cards.triggers.add("firstmate", { when: "check:printf '%s\\n' 'refs/heads/main'", every: "2m", mode: "changed", repeat: true, note: "Wake me when origin/main moves." });
-    const event = runtime.cards.triggers.add("release", { when: "event:merge.landed project=fleet-v4", repeat: true, note: "Review the latest Fleet landing." });
+    const check = runtime.cards.triggers.add({ when: "check:printf '%s\\n' 'refs/heads/main'", every: "2m", mode: "changed", repeat: true, note: "Wake me when origin/main moves." });
+    const event = runtime.cards.triggers.add({ when: "event:merge.landed project=fleet-v4", repeat: true, note: "Review the latest Fleet landing." });
     const checkRow = `article[aria-labelledby="${check.id}-title"]`;
     const eventRow = `article[aria-labelledby="${event.id}-title"]`;
     const read = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
@@ -51,7 +50,7 @@ try {
     await expectText(checkRow, "Wake me when origin/main moves.");
     await expectText(checkRow, "Next check");
     await expectText(eventRow, "When a merge lands");
-    await expectText(eventRow, "Release Mate · project: fleet-v4");
+    await expectText(eventRow, "First Mate · project: fleet-v4");
     await expectText(eventRow, "Review the latest Fleet landing.");
     await expectText(eventRow, "On matching event");
     assert.equal(await page.eval(`document.querySelectorAll('aside section[aria-label="Triggers"]').length`), 0, "Sidebar does not show the obsolete Triggers list when routines exist");
@@ -61,8 +60,8 @@ try {
     assert.match(await page.eval<string>(`${read(`${checkRow} dl time`)}.dateTime`), /^\d{4}-\d\d-\d\dT/u);
     await expectText(`${checkRow} dl time`, "in ");
     await page.clickSelector(`${checkRow} summary`);
-    const card = runtime.cards.create({ title: "Release", body: "Release", mate: "release", project: "fleet-v4", state: "running" });
-    const token = runtime.mintAxiToken({ role: "worker", mateId: "release", cardId: card.id, epoch: card.epoch, convId: card.id });
+    const card = runtime.cards.create({ title: "Release", body: "Release", mate: "firstmate", project: "fleet-v4", state: "running" });
+    const token = runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: card.id, epoch: card.epoch, convId: card.id });
     const report = await runtime.executeAxi(token, ["report", "--status", "merged", "--summary", "Landed", "--commit", "0123456789abcdef0123456789abcdef01234567"]);
     assert.equal(report.exitCode, 0, report.stdout);
     await expectText(eventRow, "1 / 0");

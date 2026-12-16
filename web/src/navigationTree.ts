@@ -1,10 +1,9 @@
 import { cardStatus, type CardStatus } from "./cardStatus.ts";
-import type { Card, LaneConfig, RepoConfig } from "./types.ts";
+import type { Card, RepoConfig } from "./types.ts";
 
 interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled"; }
 export interface NavNode {
-  key: string; title: string; card?: Card; lane?: LaneConfig; project?: { id: string | null; mateId: string; hostId?: string };
-  inlineProject?: { key: string; id: string | null; hostId?: string };
+  key: string; title: string; card?: Card; project?: { id: string | null; hostId?: string };
   children: NavNode[]; status?: CardStatus;
   prerequisites?: Prerequisite[]; rail?: { depth: number; through: readonly number[]; incoming?: "straight" | "branch" | "end"; outgoing: boolean };
 }
@@ -62,39 +61,23 @@ function orderWithHistory(rows: NavNode[]): NavNode[] {
 }
 
 export function navigationTree(
-  lanes: readonly LaneConfig[], cards: readonly Card[],
+  cards: readonly Card[],
   repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false,
 ) {
   const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], ...extra });
-  const root = mk("workspace", "Workspace"), mates = new Map<string, NavNode>([["firstmate", root]]);
-  for (const lane of lanes) if (!mates.has(lane.id)) mates.set(lane.id, mk(`mate:${lane.id}`, lane.name, { lane }));
-  const parents = new Map<NavNode, NavNode>();
-  for (const n of mates.values()) if (n.lane) parents.set(n, mates.get(n.lane.parentMateId ?? "firstmate") ?? root);
-  const linked = new Set([root]);
-  for (const n of parents.keys()) {
-    const path = new Set<NavNode>();
-    for (let cur = n; !linked.has(cur); cur = parents.get(cur)!) { if (path.has(cur)) { parents.set(cur, root); break; } path.add(cur); }
-    for (const item of path) linked.add(item);
+  const root = mk("workspace", "Workspace"), projects = new Map<string | null, NavNode>();
+  for (const repo of repos) {
+    projects.set(repo.id, mk(`project:${JSON.stringify(repo.id)}`, repo.name, { project: { id: repo.id, hostId: repo.hostId } }));
   }
-  for (const [child, parent] of parents) parent.children.push(child);
-
-  const projectsByMate = new Map<NavNode, Map<string | null, NavNode>>();
-  const reposById = new Map(repos.map((r) => [r.id, r]));
   const cardsById = new Map<string, Card>();
   for (const c of cards) { const prev = cardsById.get(c.id); if (!prev || c.updatedAt >= prev.updatedAt) cardsById.set(c.id, c); }
-  const now = Date.now(), laneIds = new Set(lanes.map((l) => l.id));
+  const now = Date.now();
   for (const c of cardsById.values()) {
     const closed = isClosed(c);
     if (closed && !showClosed) continue;
-    const mate = mates.get(c.mate) ?? root;
-    let projects = projectsByMate.get(mate);
-    if (!projects) projectsByMate.set(mate, projects = new Map());
     let group = projects.get(c.project);
-    if (!group) {
-      const repo = c.project === null ? undefined : reposById.get(c.project), mateId = mate.lane?.id ?? "firstmate";
-      projects.set(c.project, group = mk(`project:${JSON.stringify([mateId, c.project])}`, repo?.name ?? c.project ?? "No project", { project: { id: c.project, mateId, hostId: repo?.hostId } }));
-    }
-    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now, laneIds) });
+    if (!group) projects.set(c.project, group = mk(`project:${JSON.stringify(c.project)}`, c.project ?? "No project", { project: { id: c.project } }));
+    const leaf = mk(`card:${c.id}`, c.title, { card: c, status: cardStatus(c, now) });
     if (!closed) {
       leaf.prerequisites = [...new Set(c.needs)].flatMap((id): Prerequisite[] => {
         const need = cardsById.get(id);
@@ -105,19 +88,7 @@ export function navigationTree(
     }
     group.children.push(leaf);
   }
-  for (const [mate, groups] of projectsByMate) {
-    for (const group of groups.values()) group.children = orderWithHistory(group.children);
-    if (mate.lane && groups.size === 1) {
-      const sole = groups.values().next().value!;
-      const { id, hostId } = sole.project!;
-      mate.inlineProject = { key: sole.key, id, hostId };
-      mate.children = mate.children.concat(sole.children);
-      continue;
-    }
-    const projects = Array.from(groups.values()).filter((n) => n.project?.id !== null).sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
-    mate.children = mate.children.concat(projects);
-    const unassigned = groups.get(null);
-    if (unassigned) mate.children.push(unassigned);
-  }
+  for (const group of projects.values()) group.children = orderWithHistory(group.children);
+  root.children = [...projects.values()].sort((a, b) => Number(a.project!.id === null) - Number(b.project!.id === null) || a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
   return root;
 }

@@ -1,23 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
-import { BookOpenText, Brain, Cpu, FolderGit2, KeyRound, Layers, Loader2, Mic, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
+import { BookOpenText, Brain, Cpu, FolderGit2, KeyRound, Loader2, Mic, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
 import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, RepoConfig, SecretMeta } from "../types.ts";
 import { AccountsView } from "./AccountsView.tsx";
 import { SourcesView } from "./SourcesView.tsx";
 import { VoiceSettings } from "./VoiceSettings.tsx";
 import { RoutingView } from "./RoutingView.tsx";
-import { createLane, InstructionsSection } from "./WorkspaceViews.tsx";
+import { InstructionsSection } from "./WorkspaceViews.tsx";
 import { Badge, Button, errorMessage, Input, PageFrame, SegmentedControl, Select, SettingRow, SettingSection, StatusDot, Textarea } from "./ui.tsx";
 
-export type SettingsTab = "general" | "projects" | "machines" | "lanes" | "models" | "accounts" | "sources" | "voice";
+export type SettingsTab = "general" | "projects" | "machines" | "memory" | "models" | "accounts" | "sources" | "voice";
 interface Props {
   data: BootstrapPayload; initialTab?: SettingsTab; projectId?: string; theme: "dark" | "light";
   onToggleTheme: (next: "dark" | "light") => void;
-  charterRevision: number; onOpenLane: (id: string) => void; onRefresh: () => Promise<void>; onAskFirstMate: (prompt: string) => void;
+  charterRevision: number; onRefresh: () => Promise<void>; onAskFirstMate: (prompt: string) => void;
 }
 const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }> = [
   { id: "general", label: "General", icon: Sliders }, { id: "projects", label: "Projects", icon: FolderGit2 }, { id: "machines", label: "Machines", icon: Server },
-  { id: "lanes", label: "Lanes & Memory", icon: Layers }, { id: "accounts", label: "Accounts", icon: KeyRound }, { id: "sources", label: "Sources", icon: BookOpenText }, { id: "models", label: "Models", icon: Cpu }, { id: "voice", label: "Voice", icon: Mic },
+  { id: "memory", label: "Memory", icon: Brain }, { id: "accounts", label: "Accounts", icon: KeyRound }, { id: "sources", label: "Sources", icon: BookOpenText }, { id: "models", label: "Models", icon: Cpu }, { id: "voice", label: "Voice", icon: Mic },
 ];
 const Notice = ({ text }: { text: string | null }) => text ? <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] text-[var(--text-secondary)]">{text}</div> : null;
 
@@ -27,14 +27,14 @@ export function SettingsView(props: Props) {
   useEffect(() => setTab(initialTab), [initialTab]);
   return <PageFrame title="Settings">
     <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-4 sm:px-7 py-5 sm:py-7 flex flex-col md:flex-row gap-5 md:gap-10">
-      <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 flex flex-wrap md:flex-col md:flex-nowrap gap-1.5 md:gap-1">
+      <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 grid grid-cols-2 min-[370px]:grid-cols-3 sm:grid-cols-4 md:flex md:flex-col gap-1.5 md:gap-1">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-2 md:gap-3 rounded-xl px-3 py-2 md:px-3.5 md:py-2.5 text-[13px] md:text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-inset ring-[var(--border-subtle)] md:ring-0" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className={`h-4 w-4 md:h-4.5 md:w-4.5 shrink-0 ${tab === id ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} /><span>{label}</span></button>)}
       </nav>
       <div key={tab} className="fleet-view-enter flex-1 min-w-0 space-y-6 pb-10">
         {tab === "general" && <GeneralSection {...props} />}
         {tab === "projects" && <ProjectsSection key={projectId ?? "default"} {...props} />}
         {tab === "machines" && <MachinesSection {...props} />}
-        {tab === "lanes" && <LanesMemorySection {...props} />}
+        {tab === "memory" && <MemorySection {...props} />}
         {tab === "voice" && <VoiceSettings data={data} />}
         {tab === "accounts" && <AccountsView />}
         {tab === "sources" && <SourcesView sources={data.config.sources} sourceSecrets={data.sourceSecrets} onRefresh={props.onRefresh} />}
@@ -53,7 +53,7 @@ function GeneralSection({ data, theme, onToggleTheme, charterRevision, onRefresh
       {diag.issues.length === 0 ? <SettingRow label="All checks passing" description="No configuration issues detected."><Badge tone="ok">Ready</Badge></SettingRow>
         : diag.issues.map((issue) => <SettingRow key={issue.id} label={issue.title} description={issue.detail}><Badge tone={issue.severity === "error" ? "danger" : issue.severity === "warn" ? "warn" : "neutral"}>{issue.severity}</Badge><Button size="xs" onClick={() => onAskFirstMate(`Fix this Fleet setup issue: ${issue.title} - ${issue.fixHint}`)}>Fix with First Mate</Button></SettingRow>)}
     </SettingSection>
-    <InstructionsSection mateId="firstmate" mateName="First Mate" charterRevision={charterRevision} />
+    <InstructionsSection charterPath="/api/charters/firstmate" name="First Mate" charterRevision={charterRevision} />
   </div>;
 }
 
@@ -64,7 +64,7 @@ const repoToForm = (r: RepoConfig | null | undefined): RepoForm => ({
   cowText: (r?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "), startupScript: r?.startupScript ?? "",
 });
 
-function ProjectsSection({ data, projectId, onRefresh }: Props) {
+function ProjectsSection({ data, projectId, onRefresh, charterRevision }: Props) {
   const { repos, hosts } = data.config, localHostId = data.diagnostics.server.localHostId, initialRepo = repos.find((r) => r.id === projectId) ?? repos[0];
   const [form, setForm] = useState<RepoForm>(() => repoToForm(initialRepo)), [busy, setBusy] = useState<"" | "save" | "clone" | "scan" | "test">("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null), [discovered, setDiscovered] = useState<DiscoveredRepo[] | null>(null), [testOutput, setTestOutput] = useState<{ ok: boolean; durationMs: number; scrubbedOutput: string } | null>(null);
@@ -91,6 +91,7 @@ function ProjectsSection({ data, projectId, onRefresh }: Props) {
       <Button size="xs" disabled={busy === "scan"} onClick={async () => { setBusy("scan"); try { setDiscovered((await api.discoverRepos(form.hostId || localHostId)).repos); } finally { setBusy(""); } }}>{busy === "scan" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />} Scan machine</Button>
     </div>
     <Notice text={statusMsg} />
+    {selectedRepo && <InstructionsSection key={selectedRepo.id} charterPath={`/api/repos/${encodeURIComponent(selectedRepo.id)}/charter`} name={selectedRepo.name} title="Project charter" description={`Guidance for First Mate and workers on ${selectedRepo.name}.`} charterRevision={charterRevision} emptyText="Add project rules, review requirements and testing guidelines." />}
     {discovered && <SettingSection title={`Discovered repos on ${form.hostId || localHostId}`} description="Click Clone to add a clean Fleet-managed copy." action={<Button variant="ghost" size="xs" onClick={() => setDiscovered(null)}>Close</Button>}>
       {discovered.length === 0 ? <SettingRow label="No git repositories found" description="Checked ~/Projects, ~/code, ~/src, and ~/dev."><span /></SettingRow> : discovered.slice(0, 10).map((item) => <SettingRow key={item.path} label={item.name} description={`${item.path} · branch ${item.baseBranch}`}>{repos.some((r) => r.id === item.id) ? <Badge tone="ok">Added</Badge> : <Button variant="primary" size="xs" disabled={busy === "save"} onClick={() => void runSave({ id: item.id, name: item.name, source: item.remoteUrl || item.path, hostId: item.hostId, baseBranch: item.baseBranch, cowPaths: [...item.suggestedCowPaths], cloneManaged: true })}>Clone into Fleet</Button>}</SettingRow>)}
     </SettingSection>}
@@ -100,7 +101,7 @@ function ProjectsSection({ data, projectId, onRefresh }: Props) {
       void runSave({ id: form.id.trim() || undefined, name: form.name.trim() || undefined, source: form.source.trim(), path: selectedRepo ? selectedRepo.path : form.source.trim(), hostId: form.hostId, baseBranch: form.baseBranch.trim() || "main", cowPaths: form.cowText.split(",").map((l) => l.trim()).filter(Boolean), startupScript: form.startupScript, cloneManaged: isNew });
     }} className="space-y-6">
       <SettingSection title={selectedRepo ? selectedRepo.name : "New project"} description="Fleet clones its own clean copy so Workers never touch your personal checkout." action={selectedRepo && <div className="flex items-center gap-1.5">{selectedHealth && !selectedHealth.managedClone && <Button size="xs" disabled={busy === "clone"} onClick={() => void runSave(selectedRepo.id)}>{busy === "clone" ? "Cloning..." : "Clone into Fleet"}</Button>}<Button variant="danger" size="xs" onClick={async () => { await api.deleteRepo(selectedRepo.id); await onRefresh(); selectRepo(null); }}><Trash2 className="h-3 w-3" /> Remove</Button></div>}>
-        <SettingRow label="Git URL or source path" description="Remote URL or local repo to clone from."><Input value={form.source} onChange={(e) => patch({ source: e.target.value })} placeholder="https://example.com/org/repo.git or ~/code/my-app" className="w-full sm:w-72 font-mono text-[12px]" /></SettingRow>
+        <SettingRow label="Git URL or source path" description="Remote URL or local repo to clone from."><Input value={form.source} onChange={(e) => patch({ source: e.target.value })} placeholder="https://example.com/org/repo.git or ~/code/my-app" className="w-full sm:w-72 xl:w-96 font-mono text-[12px]" /></SettingRow>
         <SettingRow label="Name" description="Optional display name (derived from repo if blank)."><Input value={form.name} onChange={(e) => patch({ name: e.target.value })} placeholder="e.g. Web App" className="w-full sm:w-56" /></SettingRow>
         <SettingRow label="Preferred machine" description="Fleet chooses a machine for each card based on its needs and available capacity."><Select value={form.hostId} onChange={(e) => patch({ hostId: e.target.value })} className="w-full sm:w-56"><option value="">Automatic</option>{hosts.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}</Select></SettingRow>
         <SettingRow label="Base branch" description="Target branch for new worktrees."><Input value={form.baseBranch} onChange={(e) => patch({ baseBranch: e.target.value })} className="w-full sm:w-40 font-mono text-[12px]" /></SettingRow>
@@ -173,28 +174,20 @@ function MachinesSection({ data, onRefresh }: Props) {
   </div>;
 }
 
-function LanesMemorySection({ data, charterRevision, onRefresh, onOpenLane }: Props) {
-  const [scopes, setScopes] = useState<MemoryScope[]>([]), [checkpoints, setCheckpoints] = useState<DreamerCheckpoint[]>([]), [selectedScope, setSelectedScope] = useState("global"), [noteText, setNoteText] = useState(""), [laneName, setLaneName] = useState(""), [dreaming, setDreaming] = useState(false);
+function MemorySection({ charterRevision }: Props) {
+  const [scopes, setScopes] = useState<MemoryScope[]>([]), [checkpoints, setCheckpoints] = useState<DreamerCheckpoint[]>([]), [noteText, setNoteText] = useState(""), [dreaming, setDreaming] = useState(false);
   const load = useCallback(async () => { const res = await api.getMemory(); setScopes(res.scopes); setCheckpoints(res.checkpoints); }, []);
   useEffect(() => { void load(); }, [load]);
-  const activeScope = scopes.find((s) => s.scope === selectedScope) ?? scopes[0], override = async (mode: "remember" | "forget") => { await api.overrideMemory(selectedScope, mode, noteText.trim()); setNoteText(""); await load(); };
+  const activeScope = scopes[0], override = async (mode: "remember" | "forget") => { await api.overrideMemory("global", mode, noteText.trim()); setNoteText(""); await load(); };
   return <div className="space-y-6">
-    <SettingSection title="Lanes" description="Optional dedicated second mates with their own memory and project scope.">
-      <div className="px-4 py-3"><form onSubmit={async (e) => { e.preventDefault(); const id = await createLane(laneName.trim()); if (!id) return; setLaneName(""); await Promise.all([onRefresh(), load()]); }} className="flex flex-wrap items-end gap-2">
-        <label className="grid flex-1 gap-1 text-xs text-[var(--text-secondary)]">New lane name<Input value={laneName} onChange={(e) => setLaneName(e.target.value)} placeholder="e.g. Release" className="min-w-0" /></label>
-        <Button type="submit" variant="primary" disabled={!laneName.trim()}><Plus className="h-3.5 w-3.5" /> Create lane</Button>
-      </form></div>
-      {data.config.lanes.length === 0 ? <SettingRow label="No lanes yet" description="First Mate handles all projects directly until you add a lane."><span /></SettingRow> : data.config.lanes.map((lane) => <SettingRow key={lane.id} label={lane.name} description={lane.allowedRepos.length ? `Projects: ${lane.allowedRepos.join(", ")}` : "All configured projects"}><Button size="xs" aria-label={`Open ${lane.name} chat`} onClick={() => onOpenLane(lane.id)}>Open chat</Button><Button variant="ghost" size="xs" aria-label={`Remove lane ${lane.name}`} onClick={async () => { await api.deleteLane(lane.id); await Promise.all([onRefresh(), load()]); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button></SettingRow>)}
-    </SettingSection>
     <SettingSection title="Memory & Dreaming" description="Learned preferences and operational facts, updated automatically." action={<Button size="xs" disabled={dreaming} onClick={async () => { setDreaming(true); try { await api.runDreamer("heartbeat"); await load(); } finally { setDreaming(false); } }}><Brain className="h-3 w-3" /> {dreaming ? "Dreaming..." : "Run check"}</Button>}>
       <div className="px-4 py-3 space-y-3">
-        <div className="flex flex-wrap gap-1.5">{scopes.map((s) => <button key={s.scope} type="button" onClick={() => setSelectedScope(s.scope)} className={`rounded-lg border px-2.5 py-1 text-[12px] font-medium cursor-pointer ${selectedScope === s.scope ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]" : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}>{s.scope === "global" ? "Global" : s.scope}</button>)}</div>
         <div className="flex flex-wrap items-end gap-2"><label className="grid w-full gap-1 sm:w-auto sm:flex-1 text-xs text-[var(--text-secondary)]">Memory rule<Input value={noteText} onChange={(e) => setNoteText(e.target.value)} className="min-w-0" /></label><Button variant="primary" disabled={!noteText.trim()} onClick={() => void override("remember")}>Remember</Button><Button disabled={!noteText.trim()} onClick={() => void override("forget")}>Forget</Button></div>
         {activeScope && <pre className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-inset)] p-3 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap max-h-60 overflow-y-auto m-0">{activeScope.summary}</pre>}
       </div>
       {checkpoints.slice(0, 3).map((cp) => <SettingRow key={cp.id} label={`Dreamer (${cp.kind})`} description={new Date(cp.createdAt).toLocaleString()}><Badge tone="neutral">{cp.kind}</Badge></SettingRow>)}
     </SettingSection>
-    <InstructionsSection mateId="dreamer" mateName="Dreamer" title="Dreamer instructions" description="Custom guidance for background research and memory consolidation: sources to check, off-limits topics or contacts, and your alert bar." emptyText="No custom Dreamer instructions configured." charterRevision={charterRevision} />
+    <InstructionsSection charterPath="/api/charters/dreamer" name="Dreamer" title="Dreamer instructions" description="Custom guidance for background research and memory consolidation: sources to check, off-limits topics or contacts, and your alert bar." emptyText="No custom Dreamer instructions configured." charterRevision={charterRevision} />
   </div>;
 }
 

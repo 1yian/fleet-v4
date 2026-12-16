@@ -12,14 +12,14 @@ const promptPath = (file: string) => resolve(import.meta.dirname, "../../prompts
 const localDateKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 export interface DreamScheduleState { readonly lastHeartbeatAt: number; readonly lastNightlyDate: string | null; readonly lastWakeHash: string | null; readonly turnsSinceDream: Record<string, number>; readonly cardsSinceDream: Record<string, number>; }
-export interface MemorySnapshot { readonly scope: string; readonly summary: string; readonly handbook: string; readonly updatedAt: number; }
+export interface MemorySnapshot { readonly scope: "global"; readonly summary: string; readonly handbook: string; readonly updatedAt: number; }
 export interface DreamerCheckpoint { readonly id: string; readonly kind: "heartbeat" | "daily"; readonly path: string; readonly createdAt: number; readonly content: string; }
 
 export class DreamingService {
   private readonly frozenSnapshots = new Map<string, string>();
-  constructor(private readonly opts: { readonly memoryDir: string; readonly router: ModelRouter; readonly cards: CardStore; readonly scrubber: SecretScrubber; readonly bus: EventBus }) { this.ensureScope("global"); }
+  constructor(private readonly opts: { readonly memoryDir: string; readonly router: ModelRouter; readonly cards: CardStore; readonly scrubber: SecretScrubber; readonly bus: EventBus }) { this.ensureScope(); }
 
-  private scopeDir = (scope: string) => (scope === "global" ? join(this.opts.memoryDir, "global") : join(this.opts.memoryDir, "lanes", scope));
+  private scopeDir = () => join(this.opts.memoryDir, "global");
   private schedulePath = () => join(this.opts.memoryDir, "dreamer_runs", "schedule.json");
   private async completeJson<T>(promptFile: string, content: string, timeoutMs = 30_000): Promise<T | null> {
     const res = await this.opts.router.completeText("background", { systemPrompt: readFileSync(promptPath(promptFile), "utf8"), prompt: content, timeoutMs });
@@ -27,25 +27,25 @@ export class DreamingService {
     return match ? (JSON.parse(match[0]) as T) : null;
   }
 
-  ensureScope(scope: string): void {
-    const dir = this.scopeDir(scope), label = scope === "global" ? "Global" : `Lane ${scope}`;
+  private ensureScope(): void {
+    const dir = this.scopeDir();
     mkdirSync(join(dir, "rollout_summaries"), { recursive: true }); mkdirSync(join(dir, "skills"), { recursive: true });
-    if (!existsSync(join(dir, "memory_summary.md"))) writeFileSync(join(dir, "memory_summary.md"), `v1\n\n# ${label} Memory Summary\n\n- No consolidated lessons yet.\n`, "utf8");
-    if (!existsSync(join(dir, "MEMORY.md"))) writeFileSync(join(dir, "MEMORY.md"), `# ${label} Memory Handbook\n\n## Preferences & Autonomy\n\n## Domain Facts\n\n## Workflows & Pitfalls\n`, "utf8");
+    if (!existsSync(join(dir, "memory_summary.md"))) writeFileSync(join(dir, "memory_summary.md"), `v1\n\n# Global Memory Summary\n\n- No consolidated lessons yet.\n`, "utf8");
+    if (!existsSync(join(dir, "MEMORY.md"))) writeFileSync(join(dir, "MEMORY.md"), `# Global Memory Handbook\n\n## Preferences & Autonomy\n\n## Domain Facts\n\n## Workflows & Pitfalls\n`, "utf8");
   }
 
-  readScope(scope: string): MemorySnapshot {
-    this.ensureScope(scope);
-    const dir = this.scopeDir(scope), summaryPath = join(dir, "memory_summary.md");
+  readScope(scope: "global"): MemorySnapshot {
+    this.ensureScope();
+    const dir = this.scopeDir(), summaryPath = join(dir, "memory_summary.md");
     return { scope, summary: readFileSync(summaryPath, "utf8"), handbook: readFileSync(join(dir, "MEMORY.md"), "utf8"), updatedAt: statSync(summaryPath).mtimeMs };
   }
 
-  getFrozenSummary = (sessionKey: string, scope: string) => this.frozenSnapshots.get(sessionKey) ?? this.refreshFrozenSummary(sessionKey, scope);
-  refreshFrozenSummary(sessionKey: string, scope: string): string { const fresh = this.readScope(scope).summary; this.frozenSnapshots.set(sessionKey, fresh); return fresh; }
+  getFrozenSummary = (sessionKey: string, scope: "global") => this.frozenSnapshots.get(sessionKey) ?? this.refreshFrozenSummary(sessionKey, scope);
+  refreshFrozenSummary(sessionKey: string, scope: "global"): string { const fresh = this.readScope(scope).summary; this.frozenSnapshots.set(sessionKey, fresh); return fresh; }
 
-  writeManualOverride(scope: string, note: string, mode: "remember" | "forget" = "remember"): MemorySnapshot {
-    this.ensureScope(scope);
-    const cleanNote = this.opts.scrubber.scrubText(note.trim()), dir = this.scopeDir(scope), today = new Date().toISOString().slice(0, 10), current = this.readScope(scope);
+  writeManualOverride(scope: "global", note: string, mode: "remember" | "forget" = "remember"): MemorySnapshot {
+    this.ensureScope();
+    const cleanNote = this.opts.scrubber.scrubText(note.trim()), dir = this.scopeDir(), today = new Date().toISOString().slice(0, 10), current = this.readScope(scope);
     const filter = (text: string) => text.split("\n").filter((l) => !l.toLowerCase().includes(cleanNote.toLowerCase())).join("\n");
     writeFileSync(join(dir, "memory_summary.md"), mode === "forget" ? filter(current.summary) : `${current.summary.trimEnd()}\n- [${today}] ${cleanNote}\n`, "utf8");
     writeFileSync(join(dir, "MEMORY.md"), mode === "forget" ? filter(current.handbook) : `${current.handbook.trimEnd()}\n- [${today}] (captain override) ${cleanNote}\n`, "utf8");
@@ -53,12 +53,12 @@ export class DreamingService {
     return this.readScope(scope);
   }
 
-  async synthesizeRollout(scope: string, transcriptText: string, dreamerCharter = "") {
-    this.ensureScope(scope);
+  async synthesizeRollout(scope: "global", transcriptText: string, dreamerCharter = "") {
+    this.ensureScope();
     const guidance = dreamerCharter.trim() ? `Dreamer custom instructions (respect all limits and priorities):\n${this.opts.scrubber.scrubText(dreamerCharter.trim())}\n\n` : "";
     const extracted = await this.completeJson<{ rollout_summary?: string; items?: Array<{ category: string; fact: string; evidence: string }> }>("dream-extract.md", `${guidance}${this.opts.scrubber.scrubText(transcriptText.slice(-12_000))}`);
     if (!extracted) return { itemsAdded: 0, changesSummary: "No extractable lessons." };
-    const dir = this.scopeDir(scope), stamp = new Date().toISOString().replaceAll(":", "-");
+    const dir = this.scopeDir(), stamp = new Date().toISOString().replaceAll(":", "-");
     if (extracted.rollout_summary) writeFileSync(join(dir, "rollout_summaries", `${stamp}.md`), `# Rollout ${stamp}\n\n${this.opts.scrubber.scrubText(extracted.rollout_summary)}\n`, "utf8");
     const items = extracted.items ?? [];
     if (!items.length) return { itemsAdded: 0, changesSummary: "No new durable lessons extracted." };
@@ -147,11 +147,10 @@ export class DreamingService {
     return this.saveProactiveCheckpoint(kind, res?.text || `# Heartbeat | ${startedAt.toISOString()}\n\n## Summary\n- Stayed quiet (fallback run).\n`, false, "", startedAt);
   }
 
-  async clusterInitiatives(mate?: string) {
-    const allCards = mate ? this.opts.cards.list({ mate }) : this.opts.cards.list();
+  async clusterInitiatives() {
+    const mateId = "firstmate", mateCards = this.opts.cards.list({ mate: mateId });
     let created = 0, assigned = 0;
-    for (const mateId of mate ? [mate] : [...new Set(allCards.map((c) => c.mate))]) {
-      const mateCards = allCards.filter((c) => c.mate === mateId); if (!mateCards.length) continue;
+    if (mateCards.length) {
       const existing = this.opts.cards.listInitiatives(mateId), known = new Set(existing.map((i) => i.id)), snapshot = new Map(mateCards.map((c) => [c.id, c])), claimed = new Set<string>();
       const movable = (id: string) => { const orig = snapshot.get(id), cur = this.opts.cards.get(id); return orig && cur && cur.initiativeSource !== "manual" && orig.initiativeId === cur.initiativeId && !claimed.has(id); };
       const record = (cardId: string, initiativeId: string) => { claimed.add(cardId); assigned++; this.opts.bus.publish("initiative.decision", { cardId, initiativeId, method: "llm", confidence: null }); };
@@ -164,9 +163,9 @@ export class DreamingService {
         for (const id of plan.retire ?? []) if (known.has(id) && !this.opts.cards.list({ initiativeId: id }).length) this.opts.cards.deleteInitiative(id);
       } catch (error) { this.opts.bus.publish("initiative.error", { mate: mateId, operation: "cluster", reason: this.opts.scrubber.scrubText(String(error)) }); }
     }
-    this.opts.cards.pruneUndersizedInitiatives(mate);
-    const initiatives = this.opts.cards.listInitiatives(mate);
-    if (created || assigned) this.opts.bus.publish("dream.initiatives_updated", { mate: mate ?? "all", created, assigned });
+    this.opts.cards.pruneUndersizedInitiatives(mateId);
+    const initiatives = this.opts.cards.listInitiatives(mateId);
+    if (created || assigned) this.opts.bus.publish("dream.initiatives_updated", { mate: mateId, created, assigned });
     return { created, assigned, initiatives };
   }
 

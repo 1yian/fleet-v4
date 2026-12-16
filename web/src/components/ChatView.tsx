@@ -29,7 +29,7 @@ interface ChatProps {
   onUnsnoozeCard?: (cardId: string) => Promise<void>;
   onCardUiState?: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   onOpenCard?: (cardId: string) => void;
-  onOpenSettings?: (tab?: "general" | "projects" | "machines" | "lanes" | "models") => void;
+  onOpenSettings?: (tab?: "general" | "projects" | "machines" | "models") => void;
   onOpenFleetSetup?: (tab: NonNullable<StructuredAction["settings"]>, id?: string) => void;
 }
 function previewText(card: Card) {

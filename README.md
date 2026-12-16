@@ -29,7 +29,7 @@ bun run src/cli.ts lock --slots 2 -- <heavy command>
 
 ## Bundled skills
 
-Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `lane`, and `worker`. The bundled `principles` skill is available to mates and workers, who can read it via `fleet skill principles [file]`. SSH hosts use rsync to make the bundled files available to remote worker tools.
+Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `worker`, and `reviewer`. The bundled `principles` skill is available to First Mate and workers, who can read it via `fleet skill principles [file]`. SSH hosts use rsync to make the bundled files available to remote worker tools.
 
 ## Personal sources
 
@@ -43,15 +43,17 @@ Decision answers are saved on the card and sent to First Mate. If chat storage o
 
 Workers run in isolated Git worktrees (local or over SSH on remote machines) with copy-on-write dependency caches, project startup scripts, and write-only secrets scrubbed from all outputs. Workers run builds, tests, browsers, `git`, `gh`, and review pipelines (such as `no-mistakes`) directly rather than through an OS sandbox or built-in merge/PR engine.
 
-When work is verified and pushed/opened as a PR, the worker reports `ready-to-merge` so the parent mate makes the merge call and can escalate to the captain. After review, the owning mate runs `fleet card return <id> --approve --summary "..."` to record approval and resume that worker to recheck, merge and report the landed commit.
+First Mate dispatches directly with `fleet card create --project <id> --title "..." --body "..." --dispatch` or `fleet card dispatch <id> --project <id>`. Edit project policies in Settings > Projects. Each charter lives at `charters/projects/<id>.md` under Fleet home. On startup Fleet copies previous project-bound charters without overwriting edits, routes active cards and pending wakes to First Mate, and leaves historical logs intact.
 
-Workers report progress and completion with `fleet-worker report --status <working|note|in-review|ready-to-merge|watching|regressed|done|merged|blocked|needs-decision|failed|stopped>`. Reporting `in-review` marks the card **In review** while the worker continues; reporting `ready-to-merge` pauses the worker, marks the card **Ready to merge**, and wakes the parent mate; reporting `merged` unblocks dependents. Without a deploy setting it also closes the card and cleans up the worktree.
+When work is verified and pushed/opened as a PR, the worker reports `ready-to-merge` directly to First Mate. A project charter can require explicit captain approval (for example `ask_always`); First Mate then asks via `fleet card ask <id>` and waits for the captain before approving. Otherwise First Mate can approve routine work within the charter. After review, First Mate runs `fleet card return <id> --approve --summary "..."` to record approval and resume that worker to recheck, merge and report the landed commit.
 
-With a [project deploy setting](docs/deploy-watch.md), the merged card enters **Watching**. The conversation and worktree stay available, but no model runs while parked. Pre-landing health failures are recorded durably without waking until timeout; after timeout, the worker reports `blocked` and the owning mate can re-park the same conversation with a fresh deploy timeout via `fleet card return <id> --resume-watch --summary "..."`. After landing, Fleet monitors live version and health across the fixed watch window and wakes the same worker to verify landing, handle health alarms (requiring fresh live-version, health, and smoke checks before re-parking or closing after recovery, or a revert PR via `regressed`), or close with `done` at window end.
+Workers report progress and completion with `fleet-worker report --status <working|note|in-review|ready-to-merge|watching|regressed|done|merged|blocked|needs-decision|failed|stopped>`. Reporting `in-review` marks the card **In review** while the worker continues; reporting `ready-to-merge` pauses the worker, marks the card **Ready to merge**, and wakes First Mate; reporting `merged` unblocks dependents. Without a deploy setting it also closes the card and cleans up the worktree.
+
+With a [project deploy setting](docs/deploy-watch.md), the merged card enters **Watching**. The conversation and worktree stay available, but no model runs while parked. Pre-landing health failures are recorded durably without waking until timeout; after timeout, the worker reports `blocked` and First Mate can re-park the same conversation with a fresh deploy timeout via `fleet card return <id> --resume-watch --summary "..."`. After landing, Fleet monitors live version and health across the fixed watch window and wakes the same worker to verify landing, handle health alarms (requiring fresh live-version, health, and smoke checks before re-parking or closing after recovery, or a revert PR via `regressed`), or close with `done` at window end.
 
 ## Triggers
 
-A mate can leave a watch on the board and end its turn. When it fires, the owning mate gets a wake without Jev screening.
+First Mate can leave a watch on the board and end its turn. When it fires, First Mate gets a wake without Jev screening.
 
 ```sh
 fleet trigger add --when 'check:test -f ~/ready' --every 1m --until 24h --note 'Build is ready'
@@ -70,12 +72,12 @@ fleet trigger show t-12345678
 
 See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 
-- **Harness & OptChat (`src/harness/`)**: `pi-durable` SQLite conversations with role-scoped Pi tools (`read`, `write`, `edit`, `bash`, `codemode`, `web_fetch`), real LLM-folded OptChat binary-tree memory (`zoom`/`date` for mates, unbounded read-only `captain_zoom`/`captain_date` with `captainMsgId` anchors for workers and lane mates), and resumable worker runtime.
+- **Harness & OptChat (`src/harness/`)**: `pi-durable` SQLite conversations with role-scoped Pi tools (`read`, `write`, `edit`, `bash`, `codemode`, `web_fetch`), real LLM-folded OptChat binary-tree memory (`zoom`/`date` for First Mate, unbounded read-only `captain_zoom`/`captain_date` with `captainMsgId` anchors for workers and Dreamer), and resumable worker runtime.
 - **AXI (`src/axi/`)**: Token-efficient TOON Agent eXperience Interfaces (`fleet` for Mates/operators, scoped `fleet-worker` for Workers, read-only `fleet-dreamer` for Proactive Dreamer) enforced server-side with per-role capability tokens and typed `StructuredAction` chips emitted directly on tool traces.
 - **Board (`src/board/`)**: SQLite WAL Card store with Initiatives, branch chaining (`branch_from`), dependency gates, silent captain deferral (`Not now`), and real-time SSE `EventBus`.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, OpenCode, xAI, TypeSafe, Google Vertex) with sticky cache routing, Jev full-context wake screening (with OpenCode Google/OpenAI and routed LLM fallbacks), stale-held-card resurfacing, and repeat-decision bounce screening.
 - **Worktrees, SSH Placement & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, local and SSH multi-machine worker placement with host-pinned worktree resume, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
-- **Memory & Dreaming (`src/memory/`)**: Global and per-Lane `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
+- **Memory & Dreaming (`src/memory/`)**: Global `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
 - **Browser (`src/browser/`)**: First Mate drives a persistent signed-in Chrome through a CDP proxy (browser-use). The captain can take over live from the Fleet Browser view for captchas and sign-ins, then hand back; agent commands stay blocked while the captain holds control.
 - **Web App (`web/`)**: Three-pane Linear/ChatGPT React 19 + Tailwind v4 UI with one [Open Intelligent UI](docs/openui.md) renderer for streamed mate chat, embedded cards, and Inbox reviews with persistent `ui_state`, `Cmd+K` palette, dark/light themes, and mobile slide-over drawer.
 

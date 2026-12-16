@@ -10,13 +10,6 @@ import { Button, errorMessage, SettingSection, SidebarOpenButton, Textarea } fro
 
 interface NavProps { onSelect: (view: NavView) => void; }
 
-export async function createLane(name: string) {
-  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  if (!id) return;
-  await api.saveLane({ id, name, parentMateId: "firstmate", description: "", allowedRepos: [], tier: "orchestrator" });
-  return id;
-}
-
 const WorkspaceCards = ({ title, empty, cards, onSelect }: { title: string; empty: string; cards: Card[]; onSelect: NavProps["onSelect"] }) => (
   <SettingSection title={`${title} · ${cards.length}`}>
     {cards.length === 0 && <p className="p-4 text-[var(--text-muted)]">{empty}</p>}
@@ -24,25 +17,25 @@ const WorkspaceCards = ({ title, empty, cards, onSelect }: { title: string; empt
   </SettingSection>
 );
 
-export function InstructionsSection({ mateId, mateName, charterRevision, title = "Instructions", description, emptyText = "No charter configured." }: { mateId: string; mateName: string; charterRevision: number; title?: string; description?: string; emptyText?: string }) {
+export function InstructionsSection({ charterPath, name, charterRevision, title = "Instructions", description, emptyText = "No charter configured." }: { charterPath: string; name: string; charterRevision: number; title?: string; description?: string; emptyText?: string }) {
   const [charter, setCharter] = useState<string | null>(null), [draft, setDraft] = useState<string | null>(null), [saving, setSaving] = useState(false), [saved, setSaved] = useState(false), [loadError, setLoadError] = useState(""), [saveError, setSaveError] = useState("");
   useEffect(() => {
     if (saving) return;
     let ignore = false;
-    api.getCharter(mateId).then((r) => { if (!ignore) { setCharter(r.charter); setLoadError(""); } }, (e) => { if (!ignore) setLoadError(errorMessage(e)); });
+    api.getCharter(charterPath).then((r) => { if (!ignore) { setCharter(r.charter); setLoadError(""); } }, (e) => { if (!ignore) setLoadError(errorMessage(e)); });
     return () => { ignore = true; };
-  }, [mateId, charterRevision, saving]);
+  }, [charterPath, charterRevision, saving]);
   const save = async () => {
     if (draft === null || saving) return;
     setSaving(true); setSaveError("");
-    try { setCharter((await api.saveCharter(mateId, draft)).charter); setDraft(null); setSaved(true); }
+    try { setCharter((await api.saveCharter(charterPath, draft)).charter); setDraft(null); setSaved(true); }
     catch (err) { setSaveError(errorMessage(err)); } finally { setSaving(false); }
   };
   return (
-    <SettingSection title={title} description={description ?? `Baseline charter for ${mateName}. Learned preferences are stored separately in Memory.`} action={charter !== null && draft === null && !loadError && <Button size="xs" onClick={() => { setDraft(charter); setSaved(false); }}>Edit instructions</Button>}>
+    <SettingSection title={title} description={description ?? `Baseline charter for ${name}. Learned preferences are stored separately in Memory.`} action={charter !== null && draft === null && !loadError && <Button size="xs" onClick={() => { setDraft(charter); setSaved(false); }}>Edit instructions</Button>}>
       {draft !== null ? (
         <form className="p-4 space-y-2" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-          <Textarea aria-label={`${mateName} instructions`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} disabled={saving} className="font-mono text-[12.5px]" />
+          <Textarea aria-label={`${name} instructions`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={10} disabled={saving} className="font-mono text-[12.5px]" />
           {saveError && <p role="alert" className="text-[var(--danger)]">Could not save instructions: {saveError}</p>}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="xs" disabled={saving} onClick={() => { setDraft(null); setSaveError(""); }}>Cancel</Button>
@@ -72,6 +65,7 @@ export const ProjectView = memo(function ProjectView({ id, config, cards, secret
     <div className="h-full overflow-y-auto bg-[var(--bg-canvas)]">
       <header className="h-14 px-5 sm:px-7 border-b border-[var(--border-hairline)] flex justify-between gap-3 items-center">
         <div className="flex items-center gap-2"><SidebarOpenButton /><span className="text-[14.5px] font-medium text-[var(--text-secondary)]">Project configuration</span></div>
+        {repo && <Button size="xs" onClick={() => onSelect({ kind: "settings", tab: "projects", projectId: repo.id })}>Project settings</Button>}
       </header>
       <article className="fleet-view-enter mx-auto max-w-3xl p-5 sm:p-8 space-y-7 text-[14px]">
         <div className="flex items-baseline gap-2.5 flex-wrap"><h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">{repo?.name ?? id}</h1>{repo && repo.name !== id && <code className="font-mono text-[12.5px] text-[var(--text-muted)]">{id}</code>}</div>

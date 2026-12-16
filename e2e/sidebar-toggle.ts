@@ -15,10 +15,9 @@ try {
     const local = runtime.configStore.getLocalHost();
     const repoPath = join(home, "demo-app");
     runtime.configStore.upsertRepo({ id: "demo-app", name: "Demo App", source: repoPath, path: repoPath, hostId: local.id, baseBranch: "main", cowPaths: [], startupScript: "" });
-    runtime.configStore.upsertLane({ id: "release", name: "Release Mate", allowedRepos: ["demo-app"], parentMateId: "firstmate", description: "Ships releases", tier: "orchestrator" });
     const card = runtime.cards.create({ id: "c-101", mate: "firstmate", project: "demo-app", title: "Polish navigation animation", body: "Verify sidebar toggle alignment" });
     assert(runtime.cards.claimCard(card.id));
-    runtime.cards.triggers.add("firstmate", { when: "every:10m", repeat: true, note: "Check deployment health" });
+    runtime.cards.triggers.add({ when: "every:10m", repeat: true, note: "Check deployment health" });
 
     page = await CdpPage.launch({ userDataDir: join(home, "chrome"), desktopMouse: true });
     await page.setViewport(1440, 900);
@@ -126,12 +125,6 @@ try {
       await page!.waitFor('document.querySelector("main h1")?.textContent?.includes("Polish navigation animation")', "Card heading");
     });
     rects.card = await measureOpenMark();
-
-    await openViaSidebar(async () => {
-      await page!.clickSelector('aside button[title="Release Mate"]');
-      await page!.waitFor('document.querySelector("main header h1")?.textContent === "Release Mate"', "Lane heading");
-    });
-    rects.lane = await measureOpenMark();
 
     await openViaSidebar(async () => {
       await page!.clickSelector('aside button[data-project-id="demo-app"]');

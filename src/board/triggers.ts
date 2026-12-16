@@ -22,7 +22,7 @@ const specSchema = z
 export type TriggerSpec = z.infer<typeof specSchema>;
 export interface Trigger {
   id: string;
-  owner: string;
+  owner: "firstmate";
   spec: TriggerSpec;
   state: "active" | "paused" | "fired" | "failed" | "expired";
   next: number;
@@ -44,6 +44,14 @@ function duration(s: string) {
   return n;
 }
 
+export function retiredSelector(when: string) {
+  if (!when.startsWith("event:")) return false;
+  const [type, ...filters] = when.slice(6).split(" "), holders = type === "card.held" ? ["firstmate", "captain"] : ["firstmate", "captain", "worker"];
+  return filters.some((f) => {
+    const [k, v] = f.split("=");
+    return k === "mate" ? v !== "firstmate" : k === "holder" && !holders.includes(v!);
+  });
+}
 declare const Temporal: { ZonedDateTime: { from(s: string): { epochMilliseconds: number } } };
 function due(s: TriggerSpec, now: number, first: boolean): number {
   const value = s.when.slice(s.when.indexOf(":") + 1);
@@ -78,24 +86,18 @@ export class TriggerStore {
     private db: Database,
     private action: (t: Trigger, event?: Record<string, unknown>) => string,
     private changed: () => void,
-    private validateProject: (owner: string, project: string) => void,
+    private validateProject: (project: string) => void,
   ) {
     db.run(`CREATE TABLE IF NOT EXISTS triggers(id TEXT PRIMARY KEY, owner TEXT NOT NULL, spec TEXT NOT NULL,state TEXT NOT NULL,next INTEGER NOT NULL,expires INTEGER,fires INTEGER DEFAULT 0,errors INTEGER DEFAULT 0,hash TEXT,version INTEGER DEFAULT 0,last INTEGER);
       CREATE INDEX IF NOT EXISTS idx_events_type_seq ON events(type,seq);
       CREATE INDEX IF NOT EXISTS idx_trigger_due ON triggers(state,next);
       CREATE TABLE IF NOT EXISTS trigger_log(id TEXT REFERENCES triggers(id) ON DELETE CASCADE, occurrence TEXT, time INTEGER,result TEXT,tail TEXT,PRIMARY KEY(id,occurrence));`);
   }
-  list(owner?: string) {
-    return (
-      this.db
-        .query("SELECT * FROM triggers WHERE (? IS NULL OR owner=?) ORDER BY next,id")
-        .all(owner ?? null, owner ?? null) as Row[]
-    ).map(decode);
+  list() {
+    return (this.db.query("SELECT * FROM triggers ORDER BY next,id").all() as Row[]).map(decode);
   }
-  get(id: string, owner?: string) {
-    const row = this.db
-      .query("SELECT * FROM triggers WHERE id=? AND (? IS NULL OR owner=?)")
-      .get(id, owner ?? null, owner ?? null) as Row | null;
+  get(id: string) {
+    const row = this.db.query("SELECT * FROM triggers WHERE id=?").get(id) as Row | null;
     if (!row) throw Error("Trigger not found");
     return decode(row);
   }
@@ -104,26 +106,27 @@ export class TriggerStore {
       .query("SELECT occurrence,time,result,tail FROM trigger_log WHERE id=? ORDER BY time DESC,rowid DESC LIMIT ?")
       .all(id, limit) as Array<{ occurrence: string; time: number; result: string; tail: string }>;
   }
-  private prepare(owner: string, input: unknown, now: number) {
+  private prepare(input: unknown, now: number) {
     const spec = specSchema.parse(input);
     new Intl.DateTimeFormat("en", { timeZone: spec.timezone });
     const next = due(spec, now, true);
+    if (retiredSelector(spec.when)) throw Error("Mate selectors are retired. Filter by project, or holder=firstmate|captain|worker.");
     if (spec.do === "dispatch" && (!spec.project || !spec.body?.trim()))
       throw Error("dispatch requires project and body");
-    if (spec.do === "dispatch") this.validateProject(owner, spec.project!);
+    if (spec.do === "dispatch") this.validateProject(spec.project!);
     return {
       spec,
       next: spec.when.startsWith("event:") ? this.watermark() : next,
       expires: spec.until ? now + duration(spec.until) : null,
     };
   }
-  add(owner: string, input: unknown, now = Date.now()) {
+  add(input: unknown, now = Date.now()) {
     const id = `t-${randomUUID().slice(0, 8)}`;
-    const { spec, next, expires } = this.prepare(owner, input, now);
+    const { spec, next, expires } = this.prepare(input, now);
     return this.db.transaction(() => {
       this.db
-        .query("INSERT INTO triggers(id,owner,spec,state,next,expires) VALUES(?,?,?,'active',?,?)")
-        .run(id, owner, JSON.stringify(spec), next, expires);
+        .query("INSERT INTO triggers(id,owner,spec,state,next,expires) VALUES(?,'firstmate',?,'active',?,?)")
+        .run(id, JSON.stringify(spec), next, expires);
       const t = this.get(id);
       this.changed();
       return t;
@@ -132,8 +135,9 @@ export class TriggerStore {
   private watermark() {
     return (this.db.query("SELECT IFNULL(MAX(seq),0) AS seq FROM events").get() as { seq: number }).seq;
   }
-  manage(id: string, op: string, owner?: string) {
-    const t = this.get(id, owner);
+  manage(id: string, op: string) {
+    const t = this.get(id);
+    if (op === "resume" && retiredSelector(t.spec.when)) throw Error("This routine filters a retired mate. Remove it and add a project routine.");
     if (op === "show") return { trigger: t, log: this.log(id) };
     if (op === "rm") this.db.query("DELETE FROM triggers WHERE id=?").run(id);
     else if ((op === "pause" && t.state === "active") || (op === "resume" && t.state === "paused"))

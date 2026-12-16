@@ -58,6 +58,7 @@ try {
       assert.equal(await drawer.count(), 0, "An uncommitted drawer is not interactive navigation");
     };
     await page.goto(server.url.href);
+    await cdp.send("Page.resetNavigationHistory");
     const table = page.locator(".fleet-table-wrap");
     await table.waitFor();
     await page.evaluate(() => document.fonts.ready);
@@ -228,6 +229,7 @@ try {
     await closed();
     const desktop = page.getByRole("navigation", { name: "Main navigation" });
     await desktop.waitFor();
+    await page.waitForFunction(() => document.querySelector(".fleet-sidebar-shell")?.getBoundingClientRect().width === Number(localStorage.getItem("fleet-sidebar-width")));
     const before = await desktop.boundingBox();
     await swipe(422, 740, 480);
     assert.equal(await drawer.isVisible(), false);

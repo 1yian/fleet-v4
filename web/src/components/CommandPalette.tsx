@@ -1,15 +1,15 @@
-import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { Cpu, FolderGit2, Globe, House, Inbox, Layers, Moon, Repeat, Search, Server, Settings, Sun } from "lucide-react";
-import type { Card, LaneConfig } from "../types.ts";
-import { BoardCardStatus, CARD_STATUS_LABELS } from "../cardStatus.ts";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Cpu, FolderGit2, Globe, House, Inbox, Brain, Moon, Repeat, Search, Server, Settings, Sun } from "lucide-react";
+import type { Card, RepoConfig } from "../types.ts";
+import { cardStatus, CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 
-interface Props { open: boolean; onClose: () => void; lanes: LaneConfig[]; cards: Card[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onToggleTheme: () => void; }
+interface Props { open: boolean; onClose: () => void; repos: RepoConfig[]; cards: Card[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onToggleTheme: () => void; }
 export function CommandPalette({ open, ...props }: Props) { return open ? <PaletteDialog {...props} /> : null; }
 
-function PaletteDialog({ onClose, lanes, cards, theme, onSelect, onToggleTheme }: Omit<Props, "open">) {
-  const statusOf = useContext(BoardCardStatus), [query, setQuery] = useState(""), [index, setIndex] = useState(0);
+function PaletteDialog({ onClose, repos, cards, theme, onSelect, onToggleTheme }: Omit<Props, "open">) {
+  const [query, setQuery] = useState(""), [index, setIndex] = useState(0);
   const dialogRef = useRef<HTMLDialogElement>(null), inputRef = useRef<HTMLInputElement>(null), activeRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { const d = dialogRef.current!; d.showModal(); inputRef.current?.focus(); return () => d.close(); }, []);
 
@@ -19,15 +19,15 @@ function PaletteDialog({ onClose, lanes, cards, theme, onSelect, onToggleTheme }
     { id: "inbox", label: "Inbox", meta: "Decisions", icon: <Inbox className={ic} />, run: () => onSelect({ kind: "inbox" }) },
     { id: "routines", label: "Routines", meta: "Triggers", icon: <Repeat className={ic} />, run: () => onSelect({ kind: "routines" }) },
     { id: "browser", label: "Browser", meta: "First Mate", icon: <Globe className={ic} />, run: () => onSelect({ kind: "browser" }) },
-    ...lanes.map((l) => ({ id: `lane:${l.id}`, label: l.name, meta: "Lane", icon: <Layers className={ic} />, run: () => onSelect({ kind: "chat", mateId: l.id }) })),
+    ...repos.map((r) => ({ id: `project:${r.id}`, label: r.name, meta: "Project", icon: <FolderGit2 className={ic} />, run: () => onSelect({ kind: "project", projectId: r.id }) })),
     { id: "s-general", label: "Settings: General & Health", meta: "Settings", icon: <Settings className={ic} />, run: () => onSelect({ kind: "settings", tab: "general" }) },
     { id: "s-projects", label: "Settings: Projects & Secrets", meta: "Settings", icon: <FolderGit2 className={ic} />, run: () => onSelect({ kind: "settings", tab: "projects" }) },
     { id: "s-machines", label: "Settings: Machines (SSH & Tailscale)", meta: "Settings", icon: <Server className={ic} />, run: () => onSelect({ kind: "settings", tab: "machines" }) },
-    { id: "s-lanes", label: "Settings: Lanes & Memory", meta: "Settings", icon: <Layers className={ic} />, run: () => onSelect({ kind: "settings", tab: "lanes" }) },
+    { id: "s-memory", label: "Settings: Memory", meta: "Settings", icon: <Brain className={ic} />, run: () => onSelect({ kind: "settings", tab: "memory" }) },
     { id: "s-accounts", label: "Settings: Accounts", meta: "Settings", icon: <Cpu className={ic} />, run: () => onSelect({ kind: "settings", tab: "accounts" }) },
     { id: "s-models", label: "Settings: Model routing", meta: "Settings", icon: <Cpu className={ic} />, run: () => onSelect({ kind: "settings", tab: "models" }) },
     { id: "theme", label: theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode", meta: "Appearance", icon: theme === "dark" ? <Sun className={ic} /> : <Moon className={ic} />, run: onToggleTheme },
-    ...cards.slice(0, 30).map((c) => { const s = statusOf(c); return { id: `card:${c.id}`, label: `${c.id} · ${c.title}`, meta: `${CARD_STATUS_LABELS[s]} · ${c.mate}`, icon: <CardStatusGlyph status={s} decorative />, run: () => onSelect({ kind: "card", cardId: c.id }) }; }),
+    ...cards.slice(0, 30).map((c) => { const s = cardStatus(c); return { id: `card:${c.id}`, label: `${c.id} · ${c.title}`, meta: `${CARD_STATUS_LABELS[s]} · ${c.project ?? "No project"}`, icon: <CardStatusGlyph status={s} decorative />, run: () => onSelect({ kind: "card", cardId: c.id }) }; }),
   ];
 
   const q = query.trim().toLowerCase(), filtered = q ? items.filter((i) => i.label.toLowerCase().includes(q) || i.meta.toLowerCase().includes(q)) : items;

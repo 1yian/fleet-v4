@@ -10,7 +10,7 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
-const home = mkdtempSync(join(tmpdir(), "fleet-crewmate-lane-chat-"));
+const home = mkdtempSync(join(tmpdir(), "fleet-crewmate-chat-"));
 const repoPath = join(home, "demo-app");
 mkdirSync(repoPath, { recursive: true });
 execFileSync("git", ["init", "-b", "main"], { cwd: repoPath });
@@ -55,7 +55,6 @@ let page: CdpPage | undefined;
 try {
   const cfg = new ConfigStore(home);
   cfg.update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
-  cfg.upsertLane({ id: "frontend", name: "Frontend", parentMateId: "firstmate", description: "UI lane", allowedRepos: ["demo-app"], tier: "orchestrator" });
 
   runtime = await createFleetInstance({
     fleetHome: home,
@@ -68,14 +67,14 @@ try {
         else yield text;
       },
       scenario(text, round, { lastToolResult }) {
-        if (text.includes("Check lane composer flow")) {
+        if (text.includes("Check home composer flow")) {
           if (round === 0) {
             return fauxAssistantMessage([
-              fauxThinking("Verifying lane chat flow."),
-              fauxToolCall("bash", { command: "echo lane-chat-ok" }),
+              fauxThinking("Verifying home chat flow."),
+              fauxToolCall("bash", { command: "echo home-chat-ok" }),
             ], { stopReason: "toolUse" });
           }
-          return fauxAssistantMessage("Frontend lane chat is live and ready.");
+          return fauxAssistantMessage("First Mate chat is live and ready.");
         }
         if (text.includes("Audit README formatting")) {
           if (round === 0) {
@@ -119,8 +118,8 @@ try {
   runtime.secretStore.set("global", "TRACE_SAMPLE", traceSecret);
   await runtime.addOrCloneRepo({ id: "demo-app", name: "Demo App", source: repoPath, useDirectPath: true });
 
-  const prerequisite = runtime.cards.create({ mate: "frontend", title: "Pending prerequisite", body: "Wait for approval." });
-  const waitingCard = await runtime.dispatchCard({ mate: "frontend", project: "demo-app", title: "Gated work", body: "Do not start before approval.", needs: [prerequisite.id] });
+  const prerequisite = runtime.cards.create({ mate: "firstmate", title: "Pending prerequisite", body: "Wait for approval." });
+  const waitingCard = await runtime.dispatchCard({ project: "demo-app", title: "Gated work", body: "Do not start before approval.", needs: [prerequisite.id] });
   const decisionCard = runtime.cards.create({
     mate: "firstmate", holder: "captain", state: "held", project: "demo-app", title: "Review changes", body: "Review before returning the worker.",
     cardUi: { openui: 'root = Col([Button("Approve", @ToAssistant("Approve"))])', uiState: {} },
@@ -139,13 +138,12 @@ try {
   }
 
   const finishedCard = await runtime.dispatchCard({
-    mate: "frontend",
     project: "demo-app",
     title: "Audit README formatting",
     body: "Audit README formatting.",
   });
   await waitUntil(() => runtime!.cards.get(finishedCard.id)?.state === "held", "finished card held");
-  runtime.cards.closeCard(finishedCard.id, "README verified", "frontend");
+  runtime.cards.closeCard(finishedCard.id, "README verified", "firstmate");
   const trace = await fetch(`${baseUrl}/api/cards/${finishedCard.id}/trace?through=${Number.MAX_SAFE_INTEGER}`);
   assert.equal(trace.status, 200);
   const { messages: auditTrace } = await trace.json() as { messages: { tools?: { summary: string }[] }[] };
@@ -154,7 +152,6 @@ try {
   assert(!readSummary?.includes("sample-pri"), "The historical trace must not include the secret fragment");
 
   const runningCard = await runtime.dispatchCard({
-    mate: "frontend",
     project: "demo-app",
     title: "Live voice fixes",
     body: "Live voice fixes.",
@@ -167,14 +164,7 @@ try {
   await page.goto(baseUrl);
   await page.eval(`localStorage.setItem("fleet-navigation-v1", JSON.stringify({ "show-closed-cards": true }))`);
   await page.reload();
-  await page.waitForSelector('aside button[title="Frontend"]');
-
-  await page.clickSelector('aside button[title="Frontend"]');
-  await page.waitFor('document.querySelector("main header h1")?.textContent === "Frontend"', "Frontend lane chat header");
-  await page.waitForSelector('textarea[placeholder="Message Frontend..."]');
-  const laneText = await page.eval<string>('document.querySelector("main").innerText');
-  assert(!laneText.includes("Lane configuration"), "Lane page must not render Lane configuration dashboard");
-  assert(!laneText.includes("Open lane chat"), "Lane page must not render Open lane chat button");
+  await page.waitForSelector('textarea[placeholder="Message First Mate..."]');
 
   const interruptNextSend = (path: string, afterSave: boolean) => page!.eval(`(() => {
     const original = window.fetch;
@@ -193,15 +183,15 @@ try {
     assert.equal(await page!.eval(`document.querySelector('main form [role=alert]')?.textContent ?? null`), null);
     assert.equal(await page!.eval(`Array.from(document.querySelectorAll('main .fleet-user-message')).filter(el => el.textContent.trim() === ${JSON.stringify(text)}).length`), 1);
   };
-  const lanePath = "/api/chats/frontend/messages", lanePrompt = "Check lane composer flow";
-  await interruptNextSend(lanePath, true);
-  await page.fill('textarea[placeholder="Message Frontend..."]', lanePrompt);
+  const homePath = "/api/chats/firstmate/messages", homePrompt = "Check home composer flow";
+  await interruptNextSend(homePath, true);
+  await page.fill('textarea[placeholder="Message First Mate..."]', homePrompt);
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
-  await receiptChecked(lanePath);
-  const laneReply = `[...document.querySelectorAll('main [data-transcript-row]')].find(row => row.innerText.includes('Frontend lane chat is live and ready.'))`;
-  await page.waitFor(`!!${laneReply}?.querySelector('[aria-label="Copy response"]')`, "lane answer settled");
-  await assertSentOnce(lanePrompt);
-  assert.equal(await page.eval(`${laneReply}.querySelector('[data-activity-drawer]')`), null, "An answered lane chat hides Thinking");
+  await receiptChecked(homePath);
+  const homeReply = `[...document.querySelectorAll('main [data-transcript-row]')].find(row => row.innerText.includes('First Mate chat is live and ready.'))`;
+  await page.waitFor(`!!${homeReply}?.querySelector('[aria-label="Copy response"]')`, "home answer settled");
+  await assertSentOnce(homePrompt);
+  assert.equal(await page.eval(`${homeReply}.querySelector('[data-activity-drawer]')`), null, "An answered home chat hides Thinking");
 
   await page.clickSelector(`aside [data-card-id="${runningCard.id}"] button[title]`);
   await page.waitFor(`document.querySelector("main header h1")?.textContent === ${JSON.stringify(runningCard.title)}`, "Running crewmate header");
@@ -240,7 +230,7 @@ try {
 
   holdEntered = false;
   holdRelease = Promise.withResolvers<void>();
-  const stoppedCard = await runtime.dispatchCard({ mate: "frontend", project: "demo-app", title: "Live voice fixes - stop", body: "Live voice fixes while testing Stop." });
+  const stoppedCard = await runtime.dispatchCard({ project: "demo-app", title: "Live voice fixes - stop", body: "Live voice fixes while testing Stop." });
   await waitUntil(() => holdEntered, "second worker to reach HTTP gate");
   await page.clickSelector(`aside [data-card-id="${stoppedCard.id}"] button[title]`);
   await page.waitForSelector('button[aria-label="Stop"]');
@@ -277,7 +267,7 @@ try {
   const mobileOverflow = await page.eval<boolean>('document.documentElement.scrollWidth > window.innerWidth');
   assert.equal(mobileOverflow, false, "No horizontal overflow on 390px phone viewport");
   assert.deepEqual(page.errors, [], "No browser console or page errors");
-  console.log("PASS: Crewmate (running & finished) and lane mate pages render pure First-Mate-style chat with live composer and top-bar ... cancel menu.");
+  console.log("PASS: Crewmate (running & finished) and First Mate pages render pure First-Mate-style chat with live composer and top-bar ... cancel menu.");
 } finally {
   releaseWorkerText.resolve();
   holdRelease.resolve();

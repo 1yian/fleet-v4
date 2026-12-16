@@ -1,26 +1,29 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { fleetConfigSchema, type FleetConfig, type HostConfig, type LaneConfig, type RepoConfig, type SourceConfig } from "./schema.ts";
+import { z } from "zod";
+import { fleetConfigSchema, type FleetConfig, type HostConfig, type RepoConfig, type SourceConfig } from "./schema.ts";
 
 export const expandHome = (raw: string) => (raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : resolve(raw));
 export const resolveFleetHome = (explicitHome?: string) => expandHome(explicitHome ?? process.env["FLEET_HOME"] ?? "~/.fleet-v4");
 const upsertById = <T extends { readonly id: string }>(items: readonly T[], item: T) => items.some((x) => x.id === item.id) ? items.map((x) => (x.id === item.id ? item : x)) : [...items, item];
 const LEGACY_BACKGROUND_TIERS = ["compact", "dreaming", "decisions", "initiatives", "titles"] as const;
 
-export interface TierMigrationNotice { readonly from: readonly string[]; readonly lanes: number }
+export interface TierMigrationNotice { readonly from: readonly string[] }
 
-const isLegacyTier = (t: string) => LEGACY_BACKGROUND_TIERS.some((l) => l === t);
-const withBackgroundLanes = (lanes: FleetConfig["lanes"]) => lanes.map((l) => (isLegacyTier(l.tier) ? { ...l, tier: "background" } : l));
+const legacyLanes = z.array(z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/u),
+  allowedRepos: z.array(z.string()).default([]),
+}));
 
-function foldLegacyBackgroundTiers(tiers: FleetConfig["tiers"], lanes: FleetConfig["lanes"]) {
-  const legacy = LEGACY_BACKGROUND_TIERS.filter((t) => tiers[t]), movedLanes = lanes.filter((l) => isLegacyTier(l.tier));
-  if (!legacy.length && !movedLanes.length) return null;
+function foldLegacyBackgroundTiers(tiers: FleetConfig["tiers"]) {
+  const legacy = LEGACY_BACKGROUND_TIERS.filter((t) => tiers[t]);
+  if (!legacy.length) return null;
   const rest = Object.fromEntries(Object.entries(tiers).filter(([t]) => t !== "background" && !legacy.some((l) => l === t)));
   const chain = [...new Set([tiers["background"], ...legacy.map((t) => tiers[t])].flatMap((e) => e?.chain ?? []))], useTypeSafe = tiers["background"]?.useTypeSafe ?? tiers["decisions"]?.useTypeSafe;
   const background = { ...(chain.length ? { chain } : {}), ...(useTypeSafe === undefined ? {} : { useTypeSafe }) };
-  return { legacy, movedLanes: movedLanes.length, lanes: withBackgroundLanes(lanes), tiers: Object.keys(background).length ? { ...rest, background } : rest };
+  return { legacy, tiers: Object.keys(background).length ? { ...rest, background } : rest };
 }
 
 export class ConfigStore {
@@ -33,7 +36,7 @@ export class ConfigStore {
     this.fleetHome = resolve(fleetHome); this.configPath = join(this.fleetHome, "fleet.yaml"); this.chartersDir = join(this.fleetHome, "charters");
     this.memoryDir = join(this.fleetHome, "memory"); this.attachmentsDir = join(this.fleetHome, "board", "attachments"); this.evidenceDir = join(this.fleetHome, "board", "evidence");
     this.reposDir = join(this.fleetHome, "repos"); this.workspacesDir = join(this.fleetHome, "workspaces"); this.shimsDir = join(this.fleetHome, "shims");
-    for (const dir of [this.fleetHome, this.chartersDir, join(this.memoryDir, "global"), join(this.memoryDir, "lanes"), join(this.memoryDir, "dreamer_runs", "heartbeat", "daily"), this.attachmentsDir, join(this.fleetHome, "harness"), this.reposDir, this.workspacesDir, this.shimsDir]) mkdirSync(dir, { recursive: true });
+    for (const dir of [this.fleetHome, this.chartersDir, join(this.memoryDir, "global"), join(this.chartersDir, "projects"), join(this.memoryDir, "dreamer_runs", "heartbeat", "daily"), this.attachmentsDir, join(this.fleetHome, "harness"), this.reposDir, this.workspacesDir, this.shimsDir]) mkdirSync(dir, { recursive: true });
     this.current = this.loadOrInit();
   }
 
@@ -46,23 +49,57 @@ export class ConfigStore {
 
   private readonly schema = fleetConfigSchema(hosts => this.voiceHosts(hosts));
 
-  private parseDisk(startup = false): FleetConfig {
-    const parsed = this.schema.parse(parseYaml(readFileSync(this.configPath, "utf8")) ?? {}), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
-    if (cfg.repos.some((r) => r.cloneHostId === undefined)) { cfg.repos = cfg.repos.map((r) => (r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId })); this.writeConfig(cfg); }
-    if (!startup) cfg.lanes = withBackgroundLanes(cfg.lanes);
-    const folded = startup ? foldLegacyBackgroundTiers(cfg.tiers, cfg.lanes) : null;
-    if (folded) {
-      cfg.tiers = folded.tiers; cfg.lanes = folded.lanes;
-      this.migratedTiers = { from: folded.legacy, lanes: folded.movedLanes };
-      this.writeConfig(cfg);
-      console.info(`Fleet moved model tier overrides ${folded.legacy.join(", ")} into the Background tier${folded.movedLanes ? ` and moved ${folded.movedLanes} ${folded.movedLanes === 1 ? "lane" : "lanes"} onto it` : ""}`);
+  private createProjectCharter(id: string, text: string): boolean {
+    const target = this.projectCharterPath(id), staged = `${target}.${process.pid}.tmp`;
+    try {
+      writeFileSync(staged, text, { mode: 0o600 });
+      linkSync(staged, target);
+      return true;
+    } catch (error) {
+      if (existsSync(target)) return false;
+      throw error;
+    } finally { rmSync(staged, { force: true }); }
+  }
+
+  private migrateCharters(lanes: unknown, repos: RepoConfig[]) {
+    const single = new Map<string, { id: string; text: string }[]>(), review: { id: string; text: string }[] = [];
+    for (const lane of legacyLanes.parse(lanes)) {
+      const text = this.getCharter(lane.id);
+      if (!text.trim()) continue;
+      const [only] = lane.allowedRepos;
+      if (lane.allowedRepos.length === 1 && repos.some(r => r.id === only)) single.set(only!, [...single.get(only!) ?? [], { id: lane.id, text }]);
+      else review.push({ id: lane.id, text });
     }
+    for (const [project, group] of single) {
+      if (group.length === 1 && this.createProjectCharter(project, group[0]!.text)) continue;
+      review.push(...group);
+    }
+    for (const { id, text } of review) {
+      const marker = `## Legacy lane charter: ${id}`, current = this.getCharter("firstmate");
+      if (!current.split("\n").includes(marker)) this.saveCharter("firstmate", `${current.trimEnd()}\n\n${marker}\nReview this retired lane guidance and move project-specific rules into project charters.\n\n${text.trim()}\n`.trimStart());
+    }
+  }
+
+  private parseDisk(startup = false): FleetConfig {
+    const raw = parseYaml(readFileSync(this.configPath, "utf8")) ?? {};
+    const parsed = this.schema.parse(raw), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
+    const hasLanes = startup && raw.lanes;
+    if (hasLanes) this.migrateCharters(raw.lanes, cfg.repos);
+    const upgradeRepos = cfg.repos.some(r => r.cloneHostId === undefined);
+    if (upgradeRepos) cfg.repos = cfg.repos.map(r => r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId });
+    const folded = startup ? foldLegacyBackgroundTiers(cfg.tiers) : null;
+    if (folded) {
+      cfg.tiers = folded.tiers;
+      this.migratedTiers = { from: folded.legacy };
+      console.info(`Fleet moved model tier overrides ${folded.legacy.join(", ")} into the Background tier`);
+    }
+    if (hasLanes || upgradeRepos || folded) this.writeConfig(cfg);
     return cfg;
   }
 
   private loadOrInit(): FleetConfig {
-    if (existsSync(this.configPath)) { try { this.lastMtimeMs = statSync(this.configPath).mtimeMs; } catch {} return this.parseDisk(true); }
-    const initial = this.schema.parse({ dataDir: this.fleetHome, hosts: [this.defaultLocalHost()], lanes: [], repos: [] });
+    if (existsSync(this.configPath)) { this.lastMtimeMs = statSync(this.configPath).mtimeMs; return this.parseDisk(true); }
+    const initial = this.schema.parse({ dataDir: this.fleetHome, hosts: [this.defaultLocalHost()], repos: [] });
     this.writeConfig(initial);
     this.ensureCharter("firstmate", "# First Mate Charter\n\nYou are First Mate, the captain's top-level orchestrator across engineering, infrastructure, and personal operations.\n- Keep Fleet healthy: proactively notice unconfigured repos, broken credentials, or unreachable machines, and offer or apply fixes.\n- Handle quick reads, diagnostics, configuration, and small bounded edits inline.\n- Dispatch parallel isolated Workers across local and remote SSH machines for repo changes and heavy verification.\n- Interrupt the captain only for real decisions, irreversible external actions, or milestone proof.\n");
     return initial;
@@ -92,10 +129,12 @@ export class ConfigStore {
     const repos = this.get().repos;
     const deploy = Object.hasOwn(repo, "deploy") ? repo.deploy : repos.find((prev) => prev.id === repo.id)?.deploy;
     const normalized: RepoConfig = { ...repo, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path, deploy };
+    const previous = repos.find((prev) => prev.id === repo.id);
     this.update({ repos: upsertById(repos, normalized) });
+    if (previous && (previous.source || previous.path) !== normalized.source) this.archiveProjectCharter(repo.id);
     return normalized;
   }
-  deleteRepo(repoId: string): boolean { const next = this.current.repos.filter((r) => r.id !== repoId); if (next.length === this.current.repos.length) return false; this.update({ repos: next }); return true; }
+  deleteRepo(repoId: string): boolean { const next = this.current.repos.filter((r) => r.id !== repoId); if (next.length === this.current.repos.length) return false; this.update({ repos: next }); this.archiveProjectCharter(repoId); return true; }
   getRepo = (repoId: string) => this.get().repos.find((r) => r.id === repoId);
 
   upsertSource(input: Omit<SourceConfig, "id"> & { id?: string }): SourceConfig {
@@ -118,27 +157,27 @@ export class ConfigStore {
     return true;
   }
 
-  upsertLane(lane: LaneConfig, charterText?: string): LaneConfig {
-    if (lane.id === "firstmate" || lane.id === "dreamer") throw new Error(`${lane.id} is not a lane`);
-    lane = withBackgroundLanes([lane])[0]!;
-    const lanes = upsertById(this.current.lanes, lane), seen = new Set([lane.id]);
-    for (let parent = lane.parentMateId; parent && parent !== "firstmate"; ) {
-      if (seen.has(parent)) throw new Error("Lane hierarchy cannot contain a cycle");
-      seen.add(parent);
-      const ancestor = lanes.find((l) => l.id === parent); if (!ancestor) throw new Error(`Unknown parent mate: ${parent}`);
-      parent = ancestor.parentMateId;
-    }
-    this.update({ lanes }); mkdirSync(join(this.memoryDir, "lanes", lane.id), { recursive: true });
-    if (charterText !== undefined) this.saveCharter(lane.id, charterText);
-    else this.ensureCharter(lane.id, `# ${lane.name} Lane Charter\n\n${lane.description || `Domain owner for ${lane.name}.`}\n\n- Operate on autopilot for routine verified changes within your allowed repos.\n- Escalate product trade-offs, breaking changes, or external commitments one level to your parent mate.\n`);
-    return lane;
+  private projectCharterPath = (id: string) => join(this.chartersDir, "projects", `${encodeURIComponent(id)}.md`);
+  private archiveProjectCharter(id: string) {
+    const path = this.projectCharterPath(id);
+    if (!existsSync(path)) return;
+    const dir = join(this.chartersDir, "archive");
+    mkdirSync(dir, { recursive: true });
+    renameSync(path, join(dir, `${encodeURIComponent(id)}-${Date.now()}.md`));
   }
-
-  deleteLane(laneId: string): boolean {
-    const next = this.current.lanes.filter((l) => l.id !== laneId);
-    if (next.length === this.current.lanes.length) return false;
-    this.update({ lanes: next.map((l) => (l.parentMateId === laneId ? { ...l, parentMateId: "firstmate" } : l)) });
-    return true;
+  getProjectCharter(id: string): string {
+    const path = this.projectCharterPath(id);
+    return existsSync(path) ? readFileSync(path, "utf8") : "";
+  }
+  saveProjectCharter(id: string, content: string) {
+    if (!this.getRepo(id)) throw new Error(`Unknown project: ${id}`);
+    writeFileSync(this.projectCharterPath(id), content, "utf8");
+  }
+  projectGuidance(repos = this.get().repos): string {
+    return repos.map(repo => {
+      const charter = this.getProjectCharter(repo.id);
+      return charter ? `Project: ${repo.id}\n${charter}` : "";
+    }).filter(Boolean).join("\n\n");
   }
 
   charterPath = (mateId: string) => join(this.chartersDir, `${mateId}.md`);

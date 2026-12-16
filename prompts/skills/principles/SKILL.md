@@ -1,7 +1,7 @@
 ---
 name: principles
 description: Apply these 24 engineering principles before making changes. Load the relevant rules, then name the principles applied and the decisions they changed.
-roles: [firstmate, lane, worker, reviewer]
+roles: [firstmate, worker, reviewer]
 ---
 
 # Principles

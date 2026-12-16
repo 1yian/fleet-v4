@@ -1,4 +1,4 @@
-import type { BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LaneConfig, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
+import type { BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
 
 class HttpError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -81,10 +81,8 @@ export const api = {
   probeHost: (hostId: string) => send<{ probe: HostProbeResult; diagnostics: DiagnosticsReport }>("POST", `/api/hosts/${enc(hostId)}/probe`),
   bootstrapHost: (hostId: string) => send<{ probe: HostProbeResult; diagnostics: DiagnosticsReport }>("POST", `/api/hosts/${enc(hostId)}/bootstrap`),
   deleteHost: (hostId: string) => send<{ ok: boolean }>("DELETE", `/api/hosts/${enc(hostId)}`),
-  saveLane: (lane: LaneConfig & { charter?: string }) => send<{ lane: LaneConfig; charter: string }>("POST", "/api/lanes", lane),
-  deleteLane: (laneId: string) => send<{ ok: boolean }>("DELETE", `/api/lanes/${enc(laneId)}`),
-  getCharter: (mateId: string) => req<{ charter: string }>(`/api/charters/${enc(mateId)}`),
-  saveCharter: (mateId: string, content: string) => send<{ ok: boolean; charter: string }>("PUT", `/api/charters/${enc(mateId)}`, { content }),
+  getCharter: (path: string) => req<{ charter: string }>(path),
+  saveCharter: (path: string, content: string) => send<{ ok: boolean; charter: string }>("PUT", path, { content }),
   discoverRepos: (hostId?: string, path?: string) => {
     const qs = new URLSearchParams();
     if (hostId) qs.set("hostId", hostId);

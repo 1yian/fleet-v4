@@ -31,7 +31,7 @@ export interface AccountStatus {
 export type TierGroup = "firstmate" | "crew" | "review" | "background";
 export type TierStorage = "fleet" | "pi";
 export const TIERS = {
-  orchestrator: { group: "firstmate", label: "First Mate & lanes", pi: "orchestrator", storage: "fleet", chain: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"] },
+  orchestrator: { group: "firstmate", label: "First Mate", pi: "orchestrator", storage: "fleet", chain: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"] },
   quick: { group: "crew", label: "Quick", description: "Small, bounded chore with an obvious solution, such as a typo, rename, or simple documentation or config tweak.", pi: "quick", storage: "fleet", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
   default: { group: "crew", label: "Standard", description: "Typical feature, bug fix, or scoped code change with clear requirements. Use this tier when the task is underspecified or between tiers.", pi: "default", storage: "fleet", chain: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"] },
   deep: { group: "crew", label: "Deep", description: "Complex architecture, subtle root-cause debugging, security, or multi-system design.", pi: "deep", storage: "fleet", chain: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"] },
