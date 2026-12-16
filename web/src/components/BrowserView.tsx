@@ -7,6 +7,7 @@ import { errorMessage, SidebarOpenButton } from "./ui.tsx";
 const iconButton = "fleet-press grid size-9 md:size-8 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)] disabled:opacity-45";
 const primary = "fleet-press shrink-0 rounded-lg bg-[var(--accent-bg)] px-3 py-2 text-[13px] font-medium leading-5 text-[var(--accent-fg)] enabled:hover:bg-[var(--accent-hover)] enabled:cursor-pointer disabled:opacity-50";
 const flags = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => Number(e.altKey) + (e.ctrlKey || e.metaKey ? 2 : 0) + (e.shiftKey ? 8 : 0);
+type Untabbed<T> = T extends unknown ? Omit<T, "tab"> : never;
 const point = (canvas: HTMLCanvasElement, e: { clientX: number; clientY: number }) => {
   const box = canvas.getBoundingClientRect();
   return { x: (e.clientX - box.left) * canvas.width / box.width, y: (e.clientY - box.top) * canvas.height / box.height };
@@ -58,10 +59,14 @@ export default function BrowserView() {
   const ready = !disconnected && state?.status === "ready", canDrive = ready && control, live = ready && !!active && displayed === active.id;
   const status = control ? "You have control" : state?.handoff ? "Needs you" : ready ? "First Mate driving" : disconnected ? "Reconnecting" : state?.status === "error" ? "Offline" : "Starting";
   const sends = useRef(Promise.resolve()), waiting = useRef<BrowserInput[]>([]);
-  const send = useCallback((event: BrowserInput) => {
-    const last = waiting.current.at(-1);
-    if (last?.type === "move" && event.type === "move") { Object.assign(last, event); return; }
-    if (last?.type === "wheel" && event.type === "wheel") {
+  const shown = useRef<string | undefined>(undefined);
+  shown.current = live ? active.id : undefined;
+  const send = useCallback((input: Untabbed<BrowserInput>) => {
+    const tab = shown.current;
+    if (!tab) return;
+    const event = { ...input, tab } as BrowserInput, last = waiting.current.at(-1);
+    if (last?.tab === tab && last.type === "move" && event.type === "move") { Object.assign(last, event); return; }
+    if (last?.tab === tab && last.type === "wheel" && event.type === "wheel") {
       last.deltaX = (last.deltaX ?? 0) + (event.deltaX ?? 0); last.deltaY = (last.deltaY ?? 0) + (event.deltaY ?? 0);
       return;
     }
@@ -90,6 +95,7 @@ export default function BrowserView() {
     finally { setBusy(false); }
   };
   const command = (cmd: BrowserCommand) => void run(() => api.browserCommand(cmd));
+  const nav = canDrive && !!active;
   const touch = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const click = useRef({ x: 0, y: 0, ts: 0, count: 0 });
   const pointer = (e: PointerEvent<HTMLCanvasElement>, type: "move" | "down" | "up") => {
@@ -148,15 +154,15 @@ export default function BrowserView() {
       </div>
       <form className="flex items-center gap-0.5 px-2 py-2 md:gap-1 md:px-3" onSubmit={(e) => {
         e.preventDefault();
-        if (draft?.trim()) command({ action: "navigate", url: draft });
+        if (draft?.trim() && active) command({ action: "navigate", tab: active.id, url: draft });
         setDraft(undefined); canvas.current?.focus();
       }}>
-        <button type="button" disabled={!canDrive} className={iconButton} title="Back" onClick={() => command({ action: "back" })}><ArrowLeft size={17} /></button>
-        <button type="button" disabled={!canDrive} className={iconButton} title="Forward" onClick={() => command({ action: "forward" })}><ArrowRight size={17} /></button>
-        <button type="button" disabled={!canDrive} className={iconButton} title="Reload" onClick={() => command({ action: "reload" })}><RotateCw size={15} /></button>
+        <button type="button" disabled={!nav} className={iconButton} title="Back" onClick={() => command({ action: "back", tab: active!.id })}><ArrowLeft size={17} /></button>
+        <button type="button" disabled={!nav} className={iconButton} title="Forward" onClick={() => command({ action: "forward", tab: active!.id })}><ArrowRight size={17} /></button>
+        <button type="button" disabled={!nav} className={iconButton} title="Reload" onClick={() => command({ action: "reload", tab: active!.id })}><RotateCw size={15} /></button>
         <input aria-label="Address" readOnly={!canDrive} className="mx-1 h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[16px] text-[var(--text-secondary)] md:text-[13px]" value={draft ?? (active?.url === "about:blank" ? "" : active?.url ?? "")} onFocus={(e) => e.target.select()} onChange={(e) => setDraft(e.target.value)} onBlur={() => setDraft(undefined)} onKeyDown={(e) => { if (e.key === "Escape") e.currentTarget.blur(); }} inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="Enter a URL" />
         {canDrive && <button type="button" title="Show keyboard" className={`${iconButton} md:hidden`} onClick={() => keyboard.current?.focus()}><Keyboard size={18} /></button>}
-        <button type="button" disabled={!canDrive} className={iconButton} title={state.mobile ? "Desktop viewport" : "Phone viewport"} onClick={() => command({ action: "viewport", mode: state.mobile ? "reset" : "mobile" })}>{state.mobile ? <Monitor size={17} /> : <Smartphone size={17} />}</button>
+        <button type="button" disabled={!nav} className={iconButton} title={state.mobile ? "Desktop viewport" : "Phone viewport"} onClick={() => command({ action: "viewport", tab: active!.id, mode: state.mobile ? "reset" : "mobile" })}>{state.mobile ? <Monitor size={17} /> : <Smartphone size={17} />}</button>
       </form>
     </div>}
     {error && <div role="alert" className="flex items-center gap-2 bg-[var(--danger-soft)] px-4 py-1 text-[13px] text-[var(--danger)]">{error}<button onClick={() => setError(undefined)} className={`${iconButton} ml-auto`} title="Dismiss"><X size={15} /></button></div>}

@@ -69,14 +69,13 @@ export class BrowserService {
 
   private async changeControl(action: z.infer<typeof control>["action"]) {
     const { handoff } = this.session.state;
+    if (action === "done" && handoff) {
+      const { cardId, note } = handoff;
+      this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain", { mate: "firstmate", type: "browser.done", note: `The captain handed back the browser (${cardId}: ${note}). Check the page and resume the task.` });
+    }
     if (action === "take") writeFileSync(this.marker, "captain");
     else rmSync(this.marker, { force: true });
     await this.session.control(action);
-    if (action === "done" && handoff) {
-      const { cardId, note } = handoff;
-      this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain");
-      this.runtime.cards.enqueueSystemWake("firstmate", "browser.done", `The captain handed back the browser (${cardId}: ${note}). Check the page and resume the task.`, { handoffId: cardId }, { terminal: true, coalesce: false });
-    }
     return reply(this.session.state);
   }
 

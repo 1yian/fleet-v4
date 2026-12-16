@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { findChromeBinary } from "./cdp.ts";
+import { installFauxE2eProviders } from "./fauxModels.ts";
+import type { ChatMessage } from "../src/harness/runtime.ts";
 
 assert.equal(hostname().split(".")[0], "p620", "Run this live check on p620 with SSH to maverick");
 const shots = process.argv[2] || "artifacts/browser";
@@ -24,20 +27,42 @@ const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Respon
 <style>*{box-sizing:border-box}body{margin:0;display:grid;place-items:center;height:100vh;background:#edf3ee;color:#17382f;font:16px system-ui}main{width:min(420px,90vw);border-radius:20px;padding:32px;background:white;box-shadow:0 8px 64px #2c564616}h1{margin:0 0 20px;letter-spacing:-1px}input,button{width:100%;font:inherit;border:1px solid #becdc2;border-radius:10px;height:48px;padding:0 14px}button{margin-top:16px;background:#184e3a;color:white;border:0}</style>
 <main><h1>Field Notes</h1><input placeholder="Name your journal" oninput="document.title=this.value"><button onclick="document.title='Saved: '+document.querySelector('input').value;this.textContent='Saved'">Create journal</button></main>`, { headers: { "Content-Type": "text/html" } }) });
 const target = `http://127.0.0.1:${site.port}`;
-const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
+const steps = new Map<string, { command: string; done: ReturnType<typeof Promise.withResolvers<string>> }>();
+const runtime = await createFleetInstance({
+  fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10,
+  beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
+    scenario(text, round, { lastToolResult }) {
+      const step = [...steps].find(([key]) => text.includes(key))?.[1];
+      if (!step) return undefined;
+      if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: step.command })], { stopReason: "toolUse" });
+      step.done.resolve(lastToolResult);
+      return fauxAssistantMessage([fauxText("Done.")]);
+    },
+  }),
+});
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const base = `http://127.0.0.1:${server.port}`;
-const { BU_CDP_URL, BU_NAME } = runtime.browser.env, proxyPort = new URL(BU_CDP_URL).port;
+const { BU_CDP_URL } = runtime.browser.env, proxyPort = new URL(BU_CDP_URL).port;
 const bridge = Bun.spawn(["ssh", "-o", "ExitOnForwardFailure=yes", "-R", `127.0.0.1:${proxyPort}:127.0.0.1:${proxyPort}`, "maverick", "echo ready; exec cat >/dev/null"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+async function mate(command: string) {
+  const key = `browser-step-${steps.size + 1}`, step = { command, done: Promise.withResolvers<string>() };
+  steps.set(key, step);
+  const sent = fetch(`${base}/api/chats/firstmate/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: key }) });
+  const timer = setTimeout(() => step.done.reject(Error(`${key} did not finish`)), 90_000);
+  try {
+    const out = await step.done.promise;
+    assert.equal((await sent).status, 200);
+    return out;
+  } finally { clearTimeout(timer); }
+}
 async function agent(code: string, blocked = false) {
-  const proc = Bun.spawn(["ssh", "maverick", `BU_CDP_URL=${BU_CDP_URL} BU_NAME=${BU_NAME} BROWSER_USE_OFFLINE=1 browser-use <<'PY'\n${code}\nPY`], { timeout: 45_000, stdout: "pipe", stderr: "pipe" });
-  const [out, err, result] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  const out = await mate(`ssh maverick "BU_CDP_URL='$BU_CDP_URL' BU_NAME='$BU_NAME' BROWSER_USE_OFFLINE=1 browser-use" <<'PY' 2>&1\n${code}\nPY\necho "exit=$?"`);
   if (blocked) {
-    assert.notEqual(result, 0);
-    assert.match(err + out, /Captain is currently controlling the browser/);
+    assert.doesNotMatch(out, /exit=0/);
+    assert.match(out, /Captain is currently controlling the browser/);
     console.log("browser-use blocked: Captain is currently controlling the browser");
   } else {
-    assert.equal(result, 0, err);
+    assert.match(out, /exit=0/);
     console.log(out.trim());
   }
   return out;
@@ -91,9 +116,9 @@ try {
   await shoot("phone-view");
   await page.setViewportSize({ width: 1440, height: 900 });
   await button("Home").click();
-  const token = runtime.mintAxiToken({ role: "mate", mateId: "firstmate", convId: "browser-check" });
-  const handoff = await fetch(`${base}/api/browser/handoff`, { method: "POST", headers: { ...headers, Authorization: `Bearer ${token}` }, body: JSON.stringify({ note: "Choose a journal name in Field Notes." }) });
-  assert.equal(handoff.status, 201);
+  const handoff = await mate(`curl -sS -w ' http=%{http_code}' "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Choose a journal name in Field Notes."}'`);
+  assert.match(handoff, /"note":"Choose a journal name in Field Notes\."/);
+  assert.match(handoff, /http=201/);
   await page.getByRole("navigation").getByText("Needs you").waitFor();
   await agent(`goto_url("https://example.org/")`, true);
   await page.getByRole("button", { name: /Inbox 1/ }).click();
@@ -104,6 +129,10 @@ try {
   await button("Take control").click();
   await page.getByText("You have control").waitFor();
   await agent(`goto_url("https://example.org/")`, true);
+  assert.equal((await post("input", { type: "text", text: "stale", tab: "not-the-active-tab" })).status, 502);
+  await page.getByLabel("Address", { exact: true }).fill("no-such-host.invalid");
+  await page.getByLabel("Address", { exact: true }).press("Enter");
+  await page.getByRole("alert").getByText(/Navigation failed/).waitFor();
   await page.getByLabel("Address", { exact: true }).fill(target);
   await page.getByLabel("Address", { exact: true }).press("Enter");
   await page.getByText(/Field Notes/).filter({ visible: true }).first().waitFor();
@@ -142,12 +171,18 @@ try {
   await shoot("phone-control");
   await tap(63);
   await page.getByText(/Saved: North Shore Trail/).first().waitFor();
+  const woke = Promise.withResolvers<void>();
+  const unsubscribe = runtime.bus.subscribe(({ type, data }) => {
+    const row = data.message as ChatMessage | undefined;
+    if (type === "chat.message" && row?.fleetWake && row.text.includes("handed back the browser")) woke.resolve();
+  });
   await button("Done (hand back)").click();
   await page.getByText("First Mate driving").waitFor();
   assert.equal((await state()).activeTabId, tab);
+  await Promise.race([woke.promise, Bun.sleep(20_000).then(() => { throw Error("First Mate was not woken after handback"); })]);
+  unsubscribe();
   assert.match(await agent("print(page_info())"), /Saved: North Shore Trail/);
   assert.equal(runtime.cards.listInbox("active").length, 0);
-  assert.match(runtime.cards.dequeueWakes("firstmate")?.notes.join(" ") ?? "", /handed back the browser/);
   assert.equal(await Bun.spawn([process.execPath, "e2e/screenshot.ts", `${base}/#browser`, join(shots, "page.png"), "[data-ready] canvas.block"], { stdout: "inherit", stderr: "inherit" }).exited, 0);
   await button("Take control").click();
   await page.getByText("You have control").waitFor();

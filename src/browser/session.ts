@@ -4,15 +4,16 @@ import { ChromeHost } from "./host.ts";
 import { startProxy } from "./proxy.ts";
 
 export const Command = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("navigate"), url: z.string().trim().min(1).max(8192) }),
-  z.object({ action: z.enum(["back", "forward", "reload", "restart"]) }),
+  z.object({ action: z.literal("navigate"), tab: z.string(), url: z.string().trim().min(1).max(8192) }),
+  z.object({ action: z.enum(["back", "forward", "reload"]), tab: z.string() }),
+  z.object({ action: z.literal("restart") }),
   z.object({ action: z.literal("tab"), op: z.enum(["new", "close", "activate"]), id: z.string().optional() }),
-  z.object({ action: z.literal("viewport"), mode: z.enum(["mobile", "reset"]) }),
+  z.object({ action: z.literal("viewport"), tab: z.string(), mode: z.enum(["mobile", "reset"]) }),
 ]);
 export const Input = z.discriminatedUnion("type", [
-  z.object({ type: z.enum(["move", "down", "up", "click", "wheel"]), x: z.number(), y: z.number(), button: z.enum(["left", "middle", "right", "none"]).optional(), buttons: z.number().int().optional(), clickCount: z.number().int().optional(), modifiers: z.number().int().optional(), deltaX: z.number().optional(), deltaY: z.number().optional() }),
-  z.object({ type: z.enum(["keyDown", "rawKeyDown", "keyUp"]), key: z.string(), code: z.string().optional(), text: z.string().optional(), windowsVirtualKeyCode: z.number().int().optional(), modifiers: z.number().int().optional(), autoRepeat: z.boolean().optional() }),
-  z.object({ type: z.literal("text"), text: z.string().max(100_000) }),
+  z.object({ type: z.enum(["move", "down", "up", "click", "wheel"]), tab: z.string(), x: z.number(), y: z.number(), button: z.enum(["left", "middle", "right", "none"]).optional(), buttons: z.number().int().optional(), clickCount: z.number().int().optional(), modifiers: z.number().int().optional(), deltaX: z.number().optional(), deltaY: z.number().optional() }),
+  z.object({ type: z.enum(["keyDown", "rawKeyDown", "keyUp"]), tab: z.string(), key: z.string(), code: z.string().optional(), text: z.string().optional(), windowsVirtualKeyCode: z.number().int().optional(), modifiers: z.number().int().optional(), autoRepeat: z.boolean().optional() }),
+  z.object({ type: z.literal("text"), tab: z.string(), text: z.string().max(100_000) }),
 ]);
 export type BrowserCommand = z.infer<typeof Command>;
 export type BrowserInput = z.infer<typeof Input>;
@@ -184,9 +185,7 @@ export class BrowserSession {
       this.select(cmd.id);
       return this.casting;
     }
-    await this.casting;
-    const session = this.session?.id;
-    if (!session) throw Error("No active tab");
+    const session = await this.target(cmd.tab);
     switch (cmd.action) {
       case "viewport":
         await this.viewport(cdp, session, cmd.mode === "mobile");
@@ -195,7 +194,9 @@ export class BrowserSession {
       case "reload": return cdp.send("Page.reload", {}, session);
       case "navigate": {
         const url = new URL(/^https?:\/\//iu.test(cmd.url) ? cmd.url : `https://${cmd.url}`);
-        return cdp.send("Page.navigate", { url: url.href }, session);
+        const { errorText } = await cdp.send<{ errorText?: string }>("Page.navigate", { url: url.href }, session);
+        if (errorText) throw Error(`Navigation failed: ${errorText}`);
+        return;
       }
       case "back": case "forward": {
         const history = await cdp.send<{ currentIndex: number; entries: { id: number }[] }>("Page.getNavigationHistory", {}, session);
@@ -205,18 +206,23 @@ export class BrowserSession {
     }
   }
 
-  async input(input: BrowserInput) {
-    const cdp = await this.ensure();
+  private async target(tab: string) {
     await this.casting;
     const session = this.session;
-    if (!session || session.tab !== this.state.activeTabId) throw Error("Waiting for the active tab");
-    if (input.type === "text") return cdp.send("Input.insertText", { text: input.text }, session.id);
-    if ("key" in input) return cdp.send("Input.dispatchKeyEvent", input, session.id);
-    const mouse = (type: string) => cdp.send("Input.dispatchMouseEvent", { ...input, type }, session.id);
+    if (!session || session.tab !== tab || this.state.activeTabId !== tab) throw Error("The tab changed. Try again.");
+    return session.id;
+  }
+
+  async input({ tab, ...input }: BrowserInput) {
+    const cdp = await this.ensure();
+    const session = await this.target(tab);
+    if (input.type === "text") return cdp.send("Input.insertText", { text: input.text }, session);
+    if ("key" in input) return cdp.send("Input.dispatchKeyEvent", input, session);
+    const mouse = (type: string) => cdp.send("Input.dispatchMouseEvent", { ...input, type }, session);
     if (input.type === "click") {
       const params = { ...input, button: input.button ?? "left", clickCount: input.clickCount ?? 1 };
-      await cdp.send("Input.dispatchMouseEvent", { ...params, type: "mousePressed" }, session.id);
-      return cdp.send("Input.dispatchMouseEvent", { ...params, type: "mouseReleased" }, session.id);
+      await cdp.send("Input.dispatchMouseEvent", { ...params, type: "mousePressed" }, session);
+      return cdp.send("Input.dispatchMouseEvent", { ...params, type: "mouseReleased" }, session);
     }
     return mouse(({ move: "mouseMoved", down: "mousePressed", up: "mouseReleased", wheel: "mouseWheel" })[input.type]);
   }

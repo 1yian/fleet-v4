@@ -15,7 +15,8 @@
     "lint": "bunx oxlint src web/src e2e",
     "e2e": "bun install --frozen-lockfile && bun run build:web && bun e2e/suite.ts",
     "e2e:shots": "bun run e2e --shots",
-    "e2e:live": "bun run e2e --live"
+    "e2e:live": "bun run e2e --live",
+    "e2e:browser": "bun install --frozen-lockfile && bun run build:web && bun e2e/browser.ts"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.40",
