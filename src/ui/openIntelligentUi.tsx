@@ -188,8 +188,16 @@ export function openUiText(code: string, state: Record<string, unknown> = {}): s
     } else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
       const { props, typeName } = value as ElementNode;
       if (typeName === "CardEmbed") { parts.push(String(props.id)); return; }
+      if (typeName === "Table") {
+        const cellText = (cell: unknown) => { const start = parts.length; collect(cell); return parts.splice(start).join(" "); };
+        for (const row of [props.columns, ...(Array.isArray(props.rows) ? props.rows : [])]) {
+          const cells = (Array.isArray(row) ? row : [row]).map(cellText);
+          if (cells.some(Boolean)) parts.push(cells.join(" | "));
+        }
+        return;
+      }
       for (const [key, prop] of Object.entries(props)) {
-        if (/^(children|content|text|title|subtitle|label|caption|alt|headers|columns|rows|items|options|code|hunks|filename)$/u.test(key)) collect(prop);
+        if (/^(children|content|text|title|subtitle|label|caption|alt|src|headers|columns|rows|items|options|code|hunks|filename)$/u.test(key)) collect(prop);
       }
     }
   };

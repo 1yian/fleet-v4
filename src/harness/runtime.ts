@@ -1323,19 +1323,12 @@ export class FleetRuntime {
   }
 
   private buildPlanSnapshot(card: Card): CardPlanSnapshot | null {
-    const ui = card.cardUi;
-    let uiState: Record<string, unknown> = { ...ui?.uiState };
-    if (!Object.keys(uiState).length) {
-      const latestDecision = this.cards.listEntries(card.id, false).findLast((e) => e.by === "captain" && e.kind === "decision");
-      const snap = latestDecision ? this.cards.decisionSnapshot(latestDecision.id).state : undefined;
-      if (snap && Object.keys(snap).length) uiState = { ...snap };
-    }
-    const openui = ui?.openui;
+    const decision = this.cards.listEntries(card.id, false).findLast((e) => e.by === "captain" && e.kind === "decision");
+    const { openui, state } = decision ? this.cards.decisionSnapshot(decision.id) : {};
+    const uiState = { ...state };
     if (!openui && !Object.keys(uiState).length) return null;
-    if (card.plan && card.plan.openui === openui && JSON.stringify(card.plan.uiState) === JSON.stringify(uiState)) {
-      return null;
-    }
-    return { openui, summary: ui?.summary, uiState, approvedAt: Date.now() };
+    if (card.plan && card.plan.openui === openui && JSON.stringify(card.plan.uiState) === JSON.stringify(uiState)) return null;
+    return { openui, uiState, approvedAt: Date.now() };
   }
 
   private validateRepoAccess(targetMate: string, project?: string): string | null {
@@ -2290,24 +2283,26 @@ export class FleetRuntime {
       });
       const planLines: string[] = [];
       if (card.plan && !card.watch) {
-        const { openui, summary, uiState } = card.plan;
-        const text = (openui && openUiText(openui, uiState)) || summary;
+        const { openui, uiState } = card.plan;
+        const text = openui && openUiText(openui, uiState);
         planLines.push(text ? `Approved plan:\n${this.scrub(text)}` : "The captain approved the plan for this card.");
         if (Object.keys(uiState).length) planLines.push(`Approved plan selections: ${this.scrub(JSON.stringify(uiState))}`);
       }
+      const planText = planLines.join("\n\n");
       const readPrompt = () => {
         const handoff = this.workerHandoff(card.id);
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
-        const resume = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
-        if (resume === null) {
-          return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), ...planLines, `Task:\n${card.body}`].join("\n\n"), source };
+        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
+        const approvedReturn = !step && !chat.length && handoff.findLast((entry) => entry.by === card.mate)?.meta?.planApproved === true;
+        const plan = prompt === null || approvedReturn ? planText : "";
+        if (prompt === null) {
+          return { text: [`Card #${card.id}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"), plan, source };
         }
-        const prompt = step ? resume : [resume, ...planLines].join("\n\n");
-        if (source) return { text: prompt, source };
+        if (source) return { text: prompt, plan, source };
         const archive = this.captainArchive();
         const anchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);
-        return { text: anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`, source };
+        return { text: anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`, plan, source };
       };
       while (stillRunning()) {
         const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
@@ -2319,9 +2314,9 @@ export class FleetRuntime {
             const staged = await remoteAttachmentRefs(host, prepared.text).then((content) => ({ content }), (error: unknown) => ({ error }));
             if (!stillRunning()) return;
             current = readPrompt();
-            if (current.text !== prepared.text || current.source !== prepared.source) continue;
+            if (current.text !== prepared.text || current.plan !== prepared.plan || current.source !== prepared.source) continue;
             if ("error" in staged) throw staged.error;
-            content = staged.content;
+            content = [staged.content, prepared.plan].filter(Boolean).join("\n\n");
             source = prepared.source;
             break;
           }

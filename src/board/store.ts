@@ -110,6 +110,7 @@ export class CardStore {
     addCol("entries", "pending_decision_delivery", "INTEGER");
     addCol("entries", "decision_state_json", "TEXT");
     addCol("entries", "decision_question", "TEXT");
+    addCol("entries", "decision_openui", "TEXT");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_pending_decision_delivery ON entries(created_at) WHERE pending_decision_delivery = 1");
     addCol("mate_inbox", "quiet", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "terminal", "INTEGER NOT NULL DEFAULT 0");
@@ -545,14 +546,14 @@ export class CardStore {
       this.updateCardUi(card.id, { uiState: {}, ...(secretSaved ? { secretSaved: true } : {}) });
       this.hold(card.id, "firstmate", { by: "captain", initiatedBy: "firstmate" });
       const entry = this.addEntry(card.id, { by: "captain", kind: "decision", ...input }, null);
-      this.db.query("UPDATE entries SET pending_decision_delivery = 1, decision_state_json = ?, decision_question = ? WHERE id = ?").run(Object.keys(uiState).length ? JSON.stringify(uiState) : null, question || null, entry.id);
+      this.db.query("UPDATE entries SET pending_decision_delivery = 1, decision_state_json = ?, decision_question = ?, decision_openui = ? WHERE id = ?").run(Object.keys(uiState).length ? JSON.stringify(uiState) : null, question || null, card.cardUi?.openui ?? null, entry.id);
       return entry;
     })();
   }
 
-  decisionSnapshot(entryId: string): { readonly state?: Record<string, unknown>; readonly question?: string } {
-    const row = this.db.query("SELECT decision_state_json, decision_question FROM entries WHERE id = ?").get(entryId) as Row | null;
-    return { state: parseJson<Record<string, unknown> | undefined>(row?.decision_state_json, undefined), question: (row?.decision_question as string | null) ?? undefined };
+  decisionSnapshot(entryId: string): { readonly state?: Record<string, unknown>; readonly question?: string; readonly openui?: string } {
+    const row = this.db.query("SELECT decision_state_json, decision_question, decision_openui FROM entries WHERE id = ?").get(entryId) as Row | null;
+    return { state: parseJson<Record<string, unknown> | undefined>(row?.decision_state_json, undefined), question: (row?.decision_question as string | null) ?? undefined, openui: (row?.decision_openui as string | null) ?? undefined };
   }
 
   pendingCaptainDecisions = (): Entry[] => (this.db.query("SELECT * FROM entries WHERE pending_decision_delivery = 1 ORDER BY created_at ASC, rowid ASC").all() as Row[]).map(rowToEntry);
@@ -694,7 +695,7 @@ export class CardStore {
         this.emit("card.watching", id, { card: updated, result: summary });
         return updated;
       }
-      this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
+      this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary, ...(opts?.snapshotPlan && latest === "needs-decision" ? { meta: { planApproved: true } } : {}) }, null);
       if (opts?.snapshotPlan) this.patchCard(id, { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) });
       return this.queue(id, { resetAttempts: true, holder: "worker" })!;
     })();

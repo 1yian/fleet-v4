@@ -48,7 +48,7 @@ export const INBOX_ROW_ICONS = ["approve", "reply", "view", "task"] as const;
 export type InboxRowIcon = (typeof INBOX_ROW_ICONS)[number];
 
 export const CardPlanSnapshotSchema = z.object({
-  openui: z.string().optional(), summary: z.string().optional(),
+  openui: z.string().optional(),
   uiState: z.record(z.string(), z.unknown()).default({}),
   approvedAt: z.number().int(),
 });
