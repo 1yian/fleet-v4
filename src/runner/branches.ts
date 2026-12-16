@@ -38,7 +38,7 @@ export type BranchRule = Awaited<ReturnType<typeof branchRule>>;
 
 export async function suggestBranch(repo: Checkout, title: string, rule: BranchRule, propose: (context: string) => Promise<string | undefined>) {
   const { examples, prefixes } = rule;
-  const words = title.toLowerCase().replaceAll(/fleet(?:-v4)?|(?:\bc-|#)\d+\b/gu, '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 8) ?? [];
+  const words = title.toLowerCase().replaceAll(/fleet(?:-v4)?|\bc-\d+\b/gu, '').match(/[\p{L}\p{N}]+/gu)?.slice(0, 8) ?? [];
   const slugs = [...new Set([words.join('-'), words.join(''), words[0], words.join('-').replaceAll(/[^\p{L}-]/gu, ''), words.join('').replaceAll(/[^\p{L}]/gu, ''), 'update'].filter((w): w is string => !!w).map(w => w.slice(0, 72)))];
   const choose = (dirs: string[]) => dirs.find(p => p && title.toLowerCase().startsWith(leaf(p))) ?? dirs.find(p => leaf(p) === (/\b(fix|bug|repair)\b/iu.test(title) ? 'fix' : 'feat')) ?? dirs[0] ?? '';
   const prefix = choose(prefixes), patternDir = choose(rule.patternDirs);

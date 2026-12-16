@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { decode } from "@toon-format/toon";
 import { chromium, webkit } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
@@ -89,11 +90,14 @@ try {
         await shot("inbox");
         await page.keyboard.press("Control+k");
         const search = page.getByRole("combobox", { name: "Search commands" });
-        if (!baseline) for (const query of ["c-42", "42", "#42"]) {
-          await search.fill(query);
-          await page.getByRole("option", { selected: true, name: /^#42 · Approve/u }).waitFor();
-        }
-        else await search.fill("c-42");
+        if (!baseline) {
+          await search.fill("c-4");
+          await page.getByText("No matching commands", { exact: true }).waitFor();
+          for (const query of ["c-42", "42", "#42"]) {
+            await search.fill(query);
+            await page.getByRole("option", { selected: true, name: /^#42 · Approve/u }).waitFor();
+          }
+        } else await search.fill("c-42");
         await shot("palette");
         await search.press("Enter");
         await page.locator("main header").first().getByText(baseline ? "c-42" : "#42", { exact: true }).waitFor();
@@ -126,6 +130,10 @@ try {
   };
   assert.equal(await linkedProject("Check PR #42, issues #43 and #44, acme/store#42, acme/store #43 and pull request #44"), null);
   assert.equal(await linkedProject("See [#42](https://github.com/acme/store/issues/42), PR: **#43**, repo #44 and chat anchor #42"), null);
+  assert.equal(await linkedProject("Check GitHub issues (#42) and (#43)"), null);
+  assert.equal(await linkedProject("Check acme/store#42 and (#43)"), null);
+  assert.equal(await linkedProject("Check [#42](https://github.com/acme/store/issues/42) and (#43)"), null);
+  assert.equal(await linkedProject("Check GitHub issues (#42) and (#43), then review card #44"), project);
   assert.equal(await linkedProject("Review #42"), project);
   assert.equal(await linkedProject("Review card #43 and PR #42"), project);
   assert.equal(await linkedProject("Review c-42"), project);
@@ -135,18 +143,39 @@ try {
   assert.match(path, /^\/api\/attachments\/c-42\//u);
   assert.equal(await (await fetch(url + path)).text(), "Verified");
   const when = `event:card.done project=${project}`;
-  const command = "Run fleet card get {{event.card.id}} --full";
+  const command = "Run fleet card get \\\n  {{event.card.id}} --full";
+  const renderedCommand = "Run fleet card get \\\n  c-44 --full";
   const dispatch = runtime.cards.triggers.add({ when, note: command, do: "dispatch", project, body: `${command}\nSee card c-42 and [the log](c-42).` });
   runtime.cards.triggers.add({ when, note: "Landing ready {{event.card.id}}" });
   runtime.cards.closeCard(receipt.id, "Card c-44 shipped. See [the log](c-44).\n\n~~~sh\nfleet card get c-44 --full\n~~~");
   runtime.cards.triggers.pollEvents();
   const dispatched = runtime.cards.list().find((card) => card.createdBy === `trigger:${dispatch.id}`);
   assert(dispatched);
-  assert.equal(dispatched.title, "Run fleet card get c-44 --full");
-  assert.equal(dispatched.body, "Run fleet card get c-44 --full\nSee card c-42 and [the log](c-42).");
-  assert(runtime.cards.dequeueWakes(mate)?.notes.includes("Landing ready #44"));
+  assert.equal(dispatched.title, renderedCommand);
+  assert.equal(dispatched.body, `${renderedCommand}\nSee card c-42 and [the log](c-42).`);
+  const reportCard = runtime.cards.create({ id: "c-46", mate, project, title: "Report delivery findings", body: "Inspect delivery", state: "running" });
+  const worker = runtime.mintAxiToken({ role: "worker", mateId: mate, cardId: reportCard.id, epoch: reportCard.epoch });
+  const report = await runtime.executeAxi(worker, ["report", "--status", "blocked", "--summary", "Waiting on card c-42", "--needs", "See card c-42", "--reply-to", "card c-43", "--evidence", "Reviewed card c-44"]);
+  assert.equal(report.exitCode, 0, report.stdout);
+  const recorded = runtime.cards.listEntries(reportCard.id).find((entry) => entry.kind === "report");
+  assert(recorded);
+  assert.equal(recorded.by, "worker:c-46");
+  assert.equal((recorded.meta?.report as { needs: string }).needs, "See card c-42");
+  const full = await runtime.executeAxi(worker, ["card", "--full"]);
+  assert.equal(full.exitCode, 0, full.stdout);
+  const { entries } = decode(full.stdout) as { entries: { by: string; report: { needs: string; replyTo: string; evidence: string } }[] };
+  const shown = entries[0];
+  assert(shown);
+  assert.equal(shown.by, "worker:#46");
+  assert.deepEqual([shown.report.needs, shown.report.replyTo, shown.report.evidence], ["See card #42", "card #43", "Reviewed card #44"]);
+  const reportLine = "[fleet] #46 blocked: Waiting on card #42 (card now held) (needs See card #42) (replies card #43)";
+  assert((await cli(reportCard.id)).includes(reportLine));
+  const notes = runtime.cards.dequeueWakes(mate)?.notes ?? [];
+  assert(notes.includes(reportLine));
+  assert(notes.includes("Landing ready #44"));
+  assert(notes.some((note) => note.startsWith(renderedCommand)));
   const detail = await cli(dispatched.id, "--full");
-  assert.match(detail, /Run fleet card get c-44 --full/u);
+  assert.match(detail, /c-44 --full/u);
   assert.match(detail, /See card #42 and \[the log\]\(c-42\)\./u);
   const closed = await cli(receipt.id, "--full");
   assert.match(closed, /Card #44 shipped\. See \[the log\]\(c-44\)\./u);

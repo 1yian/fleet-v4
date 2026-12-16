@@ -169,7 +169,7 @@ export class CardStore {
         const match = cardId ? "card_id = ?" : "card_id IS NULL";
         this.db.query(`DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND ${match})`).run(...(cardId ? [wake.mate, wake.coalesceKind, cardId] : [wake.mate, wake.coalesceKind]));
       }
-      this.db.query("INSERT INTO mate_inbox(seq, mate, note, quiet, terminal) VALUES (?, ?, ?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.replaceAll(/\s+/gu, " ").slice(0, 1200), wake.quiet ? 1 : 0, wake.terminal ? 1 : 0);
+      this.db.query("INSERT INTO mate_inbox(seq, mate, note, quiet, terminal) VALUES (?, ?, ?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.slice(0, 1200), wake.quiet ? 1 : 0, wake.terminal ? 1 : 0);
     }
     const card = payload.card as Card | undefined;
     this.bus.publish(type, { cardId, ...payload, ...(cardId && !card ? { card: this.get(cardId) } : {}) });

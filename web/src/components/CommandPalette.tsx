@@ -37,7 +37,7 @@ function PaletteDialog({ onClose, repos, cards, theme, onSelect, onToggleTheme }
   for (const c of cards) {
     if (filtered.length >= limit && c.id !== key) continue;
     const status = cardStatus(c), label = `${cardLabel(c.id)} · ${displayCardRefs(c.title)}`, meta = `${CARD_STATUS_LABELS[status]} · ${c.project ?? "No project"}`;
-    if (!c.id.startsWith(key) && !matches(label, meta)) continue;
+    if (c.id !== key && !matches(label, meta)) continue;
     const item = { id: `card:${c.id}`, label, meta, icon: <CardStatusGlyph status={status} decorative />, run: () => onSelect({ kind: "card", cardId: c.id }) };
     if (c.id === key) filtered.unshift(item);
     else filtered.push(item);

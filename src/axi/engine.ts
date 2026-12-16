@@ -2,7 +2,7 @@ import { cardKey, cardLabel, displayCardRefs } from "../board/cardIds.ts";
 import { readFileSync } from "node:fs";
 import { encode as encodeToon } from "@toon-format/toon";
 import {
-  formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema,
+  displayReport, formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema,
   type Card, type Entry, type FleetPulse, type WorkerReport,
 } from "../board/types.ts";
 import { validateOpenUi } from "../ui/openIntelligentUi.tsx";
@@ -147,7 +147,7 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
   const formatted = shown.map((e) => {
     const t = truncate(displayCardRefs(e.text), 600, full), report = readReport(e);
     if (t.truncated) truncated = true;
-    if (report) return { id: e.id, by: displayCardRefs(e.by), kind: e.kind, text: full ? t.text : formatReportLine(card.id, t.text, report), ...(full ? { report } : {}) };
+    if (report) return { id: e.id, by: displayCardRefs(e.by), kind: e.kind, text: full ? t.text : formatReportLine(card.id, t.text, report), ...(full ? { report: displayReport(report) } : {}) };
     return { by: displayCardRefs(e.by), kind: e.kind, text: t.text };
   });
   return {
