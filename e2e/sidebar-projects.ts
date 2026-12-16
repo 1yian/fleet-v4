@@ -15,7 +15,7 @@ try {
     const { configStore, cards } = runtime;
     configStore.upsertHost({ id: "p620", label: "P620", sshTarget: null, fleetHome: "~/.fleet-v4", enabled: true, tags: [], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     for (const [id, name] of [["fleet-v4", "Fleet v4"], ["cleo", "Cleo"], ["docs-site", "Docs Site"]] as const) {
-      configStore.upsertRepo({ id, name, source: `https://github.com/example/${id}`, path: join(configStore.reposDir, id), mergePolicy: id === "cleo" ? "ask_always" : "auto", hostId: id === "cleo" ? "p620" : "", baseBranch: "main", cowPaths: ["node_modules"], startupScript: "" });
+      configStore.upsertRepo({ id, name, source: `https://github.com/example/${id}`, path: join(configStore.reposDir, id), hostId: id === "cleo" ? "p620" : "", baseBranch: "main", cowPaths: ["node_modules"], startupScript: "" });
     }
     const guidance = "**Testing**\n\nUse vendor test environments only. Keep credentials scoped to this project.\n\n**Delivery**\n\nOpen a pull request with evidence. Get captain approval before merging, then watch the deployment.";
     configStore.saveProjectCharter("cleo", guidance);
@@ -66,7 +66,6 @@ try {
         await page.getByRole("button", { name: "Project settings" }).click();
         await page.getByText("Project charter", { exact: true }).waitFor();
         await page.getByText("Use vendor test environments only.", { exact: false }).waitFor();
-        assert(await page.getByText(/Merges require your approval/u).isVisible());
         assert(await page.locator("main").evaluate(root => [...root.querySelectorAll("section")].every(node => node.scrollWidth <= node.clientWidth + 1)));
         await snap("charter");
         await page.getByRole("button", { name: "Edit instructions" }).click();

@@ -128,17 +128,21 @@ export class CardStore {
         this.db.run("DROP INDEX IF EXISTS idx_captain_decisions_time; DROP INDEX IF EXISTS idx_captain_decisions_card; PRAGMA user_version = 3");
       }
       const inherited = this.db.query(`SELECT c.id, c.title FROM cards c
-        WHERE c.state = 'held' AND c.holder NOT IN ('captain', 'worker', 'firstmate')
-          AND c.snooze_until IS NULL AND ${NEEDS_MET}
-          AND NOT EXISTS (SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE e.card_id = c.id AND m.quiet = 0)`).all() as { id: string; title: string }[];
+        WHERE c.state = 'held' AND c.holder NOT IN ('captain', 'firstmate')
+          AND (c.snooze_until IS NULL OR c.snooze_until <= ?) AND ${NEEDS_MET}
+          AND NOT EXISTS (SELECT 1 FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE e.card_id = c.id AND m.quiet = 0 AND e.type != 'worker.no_progress'
+            AND (m.retry = 0 OR (m.card_updated_at = c.updated_at AND m.card_entries = (SELECT COUNT(*) FROM entries x WHERE x.card_id = c.id))))`).all(Date.now()) as { id: string; title: string }[];
       this.db.run(`
-        UPDATE cards SET mate = 'firstmate',
-          holder = CASE WHEN holder IN ('worker', 'captain') THEN holder ELSE 'firstmate' END
-          WHERE state NOT IN ('done', 'canceled') AND (mate != 'firstmate' OR holder NOT IN ('firstmate', 'worker', 'captain'));
+        UPDATE cards SET holder = 'firstmate'
+          WHERE state NOT IN ('done', 'canceled') AND holder NOT IN ('firstmate', 'captain') AND NOT (holder = 'worker' AND state != 'held');
+        UPDATE cards SET mate = 'firstmate' WHERE state NOT IN ('done', 'canceled') AND mate != 'firstmate';
         UPDATE initiatives SET mate = 'firstmate' WHERE mate != 'firstmate';
         UPDATE triggers SET owner = 'firstmate' WHERE owner != 'firstmate';
         UPDATE mate_inbox SET mate = 'firstmate', batch = NULL WHERE mate != 'firstmate';
       `);
+      const retiredRoutines = (this.db.query("SELECT id, spec FROM triggers WHERE state = 'active' AND json_extract(spec, '$.when') LIKE 'event:%'").all() as { id: string; spec: string }[])
+        .filter(t => (JSON.parse(t.spec) as { when: string }).when.split(" ").slice(1).some(f => f.startsWith("mate=") ? f !== "mate=firstmate" : f.startsWith("holder=") && f !== "holder=firstmate" && f !== "holder=captain"));
+      for (const t of retiredRoutines) this.db.query("UPDATE triggers SET state = 'paused', version = version + 1 WHERE id = ?").run(t.id);
       for (const card of inherited) this.enqueueSystemWake("firstmate", "card.reassigned", `${card.id} ${card.title} - inherited hold. Review this card.`, { cardId: card.id }, { terminal: true });
     }).immediate();
     this.counter = (this.db.query("SELECT COUNT(*) as c FROM cards").get() as { c: number } | null)?.c ?? 0;
@@ -675,25 +679,22 @@ export class CardStore {
     })();
   }
 
-  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly requireDecision?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
+  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
     return this.db.transaction(() => {
       const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
       if (approve && resumeWatch) throw Error("Cannot combine --approve and --resume-watch");
       const card = this.get(id);
       if (!card || card.state !== "held" || card.holder !== by || card.mate !== by) throw Error("Not the owning mate's hold");
       if (this.unmetNeeds(card.needs).length) throw new Error("Card still has unmet dependencies.");
-      const entries = this.listEntries(id), latest = latestWorkerReport(entries, card.epoch);
+      const latest = latestWorkerReport(this.listEntries(id), card.epoch)?.report.status;
       if (approve) {
-        if (latest?.report.status !== "ready-to-merge" && latest?.report.status !== "regressed") throw Error("Only a reviewed merge or revert may be approved");
-        if (opts?.requireDecision && !entries.slice(entries.indexOf(latest.entry) + 1).some(entry => entry.by === "captain" && entry.kind === "decision")) {
-          throw Error("This project requires a captain decision on the reviewed PR. Use fleet card ask first.");
-        }
+        if (latest !== "ready-to-merge" && latest !== "regressed") throw Error("Only a reviewed merge or revert may be approved");
         this.patchCard(id, { merge_approval: 1 });
       } else if (this.mergeApproval(id) === 1) {
         this.patchCard(id, { merge_approval: -1 });
       }
       if (resumeWatch) {
-        if (!card.watch || card.watch.reason !== "timeout" || card.watch.endsAt !== null || latest?.report.status !== "blocked") {
+        if (!card.watch || card.watch.reason !== "timeout" || card.watch.endsAt !== null || latest !== "blocked") {
           throw Error("Only a timeout-blocked deployment watch may use --resume-watch");
         }
         const watch: DeployWatch = { ...card.watch, live: null, endsAt: null, reason: "pending", timeoutAt: Date.now() + card.watch.config.timeoutMinutes * 60_000, evidence: "" };
@@ -728,7 +729,7 @@ export class CardStore {
     })();
   }
 
-  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { synthetic?: boolean; requireApproval?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
+  recordWorkerReport(id: string, epoch: number, input: WorkerReport, opts?: { synthetic?: boolean; deploy?: DeployWatch["config"]; verifiedWatch?: { readonly live: string | null; readonly evidence: string } }): { readonly card: Card; readonly unlocked: readonly Card[]; readonly startedDeployWatch: boolean } | null {
     return this.db.transaction(() => {
       const live = this.get(id);
       if (!live || live.state !== "running" || live.epoch !== epoch) return null;
@@ -737,7 +738,7 @@ export class CardStore {
       let startedDeployWatch = false;
       const approval = this.mergeApproval(id);
       if (input.status === "ready-to-merge" && approval !== null) patch.merge_approval = -1;
-      if (input.status === "merged" && (opts?.requireApproval || (approval !== null && (opts?.deploy || approval !== 0 || live.watch)))) {
+      if (input.status === "merged" && approval !== null && (opts?.deploy || approval !== 0 || live.watch)) {
         if (approval !== 1 || !input.commit) throw Error("Report the full merge commit after an explicit mate approval");
         patch.merge_approval = -1;
         const config = opts?.deploy ?? live.watch?.config;

@@ -540,8 +540,7 @@ export class FleetRuntime {
         if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
         const stamped = this.stampAnchor(this.scrub(summary.trim()), anchor());
         const snapshotPlan = buildPlan ? this.buildPlanSnapshot(card) : null;
-        const requireDecision = !!card.project && this.configStore.getRepo(card.project)?.mergePolicy === "ask_always";
-        return this.cards.returnWorker(id, "firstmate", stamped, { approve, resumeWatch, requireDecision, snapshotPlan });
+        return this.cards.returnWorker(id, "firstmate", stamped, { approve, resumeWatch, snapshotPlan });
       },
       closeCard: (p, cardId, result) => {
         const ex = this.cards.get(cardId); if (!ex) return { status: "not_found", message: `Card ${cardId} not found.` };
@@ -608,7 +607,7 @@ export class FleetRuntime {
         }
         let result: ReturnType<CardStore["recordWorkerReport"]>;
         try {
-          result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { deploy: repo?.deploy, requireApproval: repo?.mergePolicy === "ask_always", verifiedWatch });
+          result = this.cards.recordWorkerReport(p.cardId, p.epoch, clean, { deploy: repo?.deploy, verifiedWatch });
         } catch (err) {
           return fail(err instanceof Error ? err.message : String(err));
         }
@@ -726,10 +725,13 @@ export class FleetRuntime {
     }
     if (action === "update_charter") {
       if (!args.charter?.trim()) return fail("Provide charter markdown content.");
-      const target = args.id?.trim() || "firstmate";
-      if (target === "firstmate" || target === "dreamer") this.configStore.saveCharter(target, args.charter);
-      else if (this.configStore.getRepo(target)) this.configStore.saveProjectCharter(target, args.charter);
-      else return fail(`Unknown project: ${target}`);
+      if (args.project && args.id) return fail("Use either --id or --project, not both.");
+      const target = args.project?.trim() || args.id?.trim() || "firstmate";
+      if (args.project) {
+        if (!this.configStore.getRepo(target)) return fail(`Unknown project: ${target}`);
+        this.configStore.saveProjectCharter(target, args.charter);
+      } else if (target === "firstmate" || target === "dreamer") this.configStore.saveCharter(target, args.charter);
+      else return fail(`Unknown charter '${target}'. Use --project for a project charter.`);
       this.bus.publish("config.updated", { kind: "charter", id: target });
       return { status: "ok", id: target, message: `Updated charter for '${target}'.` };
     }

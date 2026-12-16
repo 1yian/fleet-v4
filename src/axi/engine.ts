@@ -14,7 +14,7 @@ export type AxiPrincipal =
   | { readonly role: "dreamer"; readonly convId: string };
 
 export interface AxiSetupInput {
-  readonly action: string; readonly id?: string; readonly name?: string; readonly source?: string; readonly sshTarget?: string;
+  readonly action: string; readonly id?: string; readonly project?: string; readonly name?: string; readonly source?: string; readonly sshTarget?: string;
   readonly hostId?: string; readonly baseBranch?: string; readonly cowPaths?: readonly string[]; readonly startupScript?: string; readonly deploy?: string;
   readonly charter?: string;
   readonly searchPath?: string; readonly maxConcurrentWorkers?: number;
@@ -192,7 +192,7 @@ const SETUP_SPECS: Record<string, readonly [string, FlagMap]> = {
   add_repo: ["Clone and register a project", { source: ["string!", "Git URL or path"], id: ["string", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "base-branch": ["string", "Default base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
   update_repo: ["Update project settings", { deploy: ["string", "JSON: liveVersion, health, smoke, windowMinutes, timeoutMinutes, refreshOnMerge (opt in to fast-forward the managed checkout after approved merges). Use null to disable."], id: ["string!", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "base-branch": ["string", "Base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
   remove_repo: ["Remove a project", { id: ["string!", "Project id"] }],
-  update_charter: ["Update First Mate, Dreamer or a project charter", { id: ["string", "firstmate (default), dreamer, or a project id"], charter: ["string!", "Charter markdown"] }],
+  update_charter: ["Update the First Mate or Dreamer charter, or a project charter", { id: ["string", "firstmate (default) or dreamer"], project: ["string", "Project id whose charter to update instead"], charter: ["string!", "Charter markdown"] }],
 };
 
 async function runWorkerAxi(principal: Extract<AxiPrincipal, { readonly role: "worker" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
@@ -385,7 +385,6 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     return ok(reply, action);
   }
 
-  if (sub === "escalate") return cmdErr("Use fleet card ask <id> to put a decision in the captain's Inbox.");
   if (sub === "return") {
     const p = parseCmd(args, `${bin} card return <card_id> --summary "..." [--approve | --resume-watch | --build-plan]`, "Return a held card to its worker with guidance", {
       approve: ["boolean", "Approve this worker to merge the reviewed PR"],
@@ -460,9 +459,9 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const p = parseCmd(rest.slice(1), `${bin} setup ${rawAction} [flags]`, spec[0], spec[1]);
     if (!p.ok) return p.res;
     const f = p.f;
-    const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
+    const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, project: f.project as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
     const targetId = typeof reply.id === "string" ? reply.id : undefined;
-    const actionChip: StructuredAction = { kind: `setup:${action}`, text: `${rawAction}${targetId ? ` · ${targetId}` : ""}`, settings: action === "update_charter" && targetId && !["firstmate", "dreamer"].includes(targetId) ? "projects" : setupSettingsTab(action), targetId, tone: reply.status === "failed" ? "error" : "neutral" };
+    const actionChip: StructuredAction = { kind: `setup:${action}`, text: `${rawAction}${targetId ? ` · ${targetId}` : ""}`, settings: action === "update_charter" && f.project ? "projects" : setupSettingsTab(action), targetId, tone: reply.status === "failed" ? "error" : "neutral" };
     return reply.status === "failed" ? cmdErr(reply.message, undefined, actionChip) : ok({ ...reply, action }, actionChip);
   }
   return usageErr(`unknown command '${cmd}' (valid: card, trigger, models, accounts, status, skill, setup)`, topHelp);

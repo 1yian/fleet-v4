@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -269,6 +270,9 @@ async function verifyFluidPlacement() {
     await stopping;
     runtime.cards.close();
     await inflightRun;
+    const legacyDb = new Database(runtime.cards.dbPath);
+    legacyDb.query("UPDATE cards SET mate = 'legacy-lane' WHERE id = ?").run(child.id);
+    legacyDb.close();
     restarted = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
     restartedServer = startFleetHttpServer(restarted, { host: "127.0.0.1", port: 0 });
     restarted.configStore.upsertHost({ ...restarted.configStore.getHost("peer"), sshTarget: "offline.test" });
@@ -288,13 +292,13 @@ async function verifyFluidPlacement() {
     await restarted.start();
     await Bun.sleep(150);
     const offlineRestarted = restarted.cards.get(child.id)!;
-    assert(offlineRestarted.state === "queued" && offlineRestarted.host === child.host && offlineRestarted.worktreePath === child.worktreePath && offlineRestarted.conversationId === child.conversationId, "Restart with offline owner must abort and re-queue without losing pin");
+    assert(offlineRestarted.mate === "firstmate" && offlineRestarted.state === "queued" && offlineRestarted.host === child.host && offlineRestarted.worktreePath === child.worktreePath && offlineRestarted.conversationId === child.conversationId, "Restart with offline owner must abort and re-queue without losing pin");
     assert(gateHits === 0 && offlineWorkerCalls === 0, `Offline owner durable submission must not run in background (gateHits=${gateHits}, offlineWorkerCalls=${offlineWorkerCalls})`);
     restarted.configStore.upsertHost({ ...restarted.configStore.getHost("peer"), sshTarget: "peer.test" });
     const returnedAfterRestart = restarted.cards.claimCard(child.id)!;
     await restarted.runWorkerCard(returnedAfterRestart, "Resume after offline owner returns");
     const finalChild = restarted.cards.get(child.id)!;
-    assert(finalChild.state === "held" && finalChild.host === child.host && finalChild.worktreePath === child.worktreePath && finalChild.conversationId === child.conversationId && gateHits === 0 && offlineWorkerCalls === 0, "Worker must resume once on its original host and restore uncommitted edits after offline restart");
+    assert(finalChild.mate === "firstmate" && finalChild.state === "held" && finalChild.host === child.host && finalChild.worktreePath === child.worktreePath && finalChild.conversationId === child.conversationId && gateHits === 0 && offlineWorkerCalls === 0, "Worker must resume once on its original host and restore uncommitted edits after offline restart");
     console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & pinned return after offline retry and restart.");
   } finally { uploadRelease.resolve(); workerRelease.resolve(); handoffGate.stop(true); release.resolve(); gate.stop(true); server.stop(true); restartedServer?.stop(true); process.env["PATH"] = prevPath; await runtime.stop().catch(() => {}); try { runtime.cards.close(); } catch {} await restarted?.stop().catch(() => {}); try { restarted?.cards.close(); } catch {} }
 }
@@ -819,7 +823,7 @@ async function run() {
 
     const repoAndWorkerPromise = (async () => {
       const { managedPath, peersCount, startupPromise } = await repoReadyPromise;
-      const workerCardId = (await apiJson<{ card: { id: string } }>("/api/cards", { method: "POST", body: JSON.stringify({ mate: "firstmate", project: "demo-app", ...multiplyTask }) })).card.id;
+      const workerCardId = (await apiJson<{ card: { id: string } }>("/api/cards", { method: "POST", body: JSON.stringify({ project: "demo-app", ...multiplyTask }) })).card.id;
       let sawInReview = false;
       const workerDonePromise = new Promise<void>((resolveDone, rejectDone) => {
         const timer = setTimeout(() => { unsub(); rejectDone(new Error(`Worker timed out in state=${runtime.cards.get(workerCardId)?.state}`)); }, LIVE ? 180_000 : 15_000);
@@ -861,7 +865,7 @@ async function run() {
       const added = (await addNeedRes.json()) as { card: { needs: string[] } };
       assert(added.card.needs.includes(depA.id) && added.card.needs.includes(depB.id), "Needs merge failed");
       const soloCard = runtime.cards.create({ mate: "firstmate", title: "Update README badge", body: "Fix broken CI status badge link in README.", state: "held", holder: "firstmate" });
-      const clusterRes = await apiJson<{ initiatives: Array<{ id: string; title: string }> }>("/api/dreamer/cluster", { method: "POST", body: JSON.stringify({ mate: "firstmate" }) });
+      const clusterRes = await apiJson<{ initiatives: Array<{ id: string; title: string }> }>("/api/dreamer/cluster", { method: "POST", body: "{}" });
       const oauthInit = clusterRes.initiatives.find((i) => i.title === "OAuth rollout") ?? clusterRes.initiatives[0];
       const groupedCount = oauthInit ? runtime.cards.list({ mate: "firstmate" }).filter((c) => c.initiativeId === oauthInit.id).length : 0;
       assert(oauthInit && groupedCount >= 2, "Dreaming must cluster OAuth cards");

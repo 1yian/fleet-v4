@@ -12,7 +12,7 @@ export const RepoConfigSchema = z.object({
   id: z.string().min(1), name: z.string().min(1), source: z.string().default(""), path: z.string().min(1),
   hostId: z.string().default(""), cloneHostId: z.string().optional(), baseBranch: z.string().default("main"),
   cowPaths: z.array(z.string()).default(["node_modules", ".venv", "target"]),
-  startupScript: z.string().default(""), mergePolicy: z.enum(["ask_always", "auto"]).optional(),
+  startupScript: z.string().default(""),
   deploy: DeploySchema.optional(),
   lastSync: z.object({ at: z.number(), state: z.string() }).optional(),
 });

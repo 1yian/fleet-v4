@@ -49,25 +49,31 @@ export class ConfigStore {
 
   private readonly schema = fleetConfigSchema(hosts => this.voiceHosts(hosts));
 
+  private createProjectCharter(id: string, text: string): boolean {
+    const target = this.projectCharterPath(id), staged = `${target}.${process.pid}.tmp`;
+    try {
+      writeFileSync(staged, text, { mode: 0o600 });
+      linkSync(staged, target);
+      return true;
+    } catch (error) {
+      if (existsSync(target)) return false;
+      throw error;
+    } finally { rmSync(staged, { force: true }); }
+  }
+
   private migrateCharters(lanes: unknown, repos: RepoConfig[]) {
-    const sources = legacyLanes.parse(lanes);
-    for (const repo of repos) {
-      const target = this.projectCharterPath(repo.id);
-      if (existsSync(target)) continue;
-      const texts = sources.filter(l => l.allowedRepos.includes(repo.id)).map(l => this.getCharter(l.id)).filter(Boolean);
-      if (!texts.length) continue;
-      const staged = `${target}.${process.pid}.tmp`;
-      try {
-        writeFileSync(staged, texts.join("\n\n"), { mode: 0o600 });
-        linkSync(staged, target);
-      } catch (error) {
-        if (!existsSync(target)) throw error;
-      } finally { rmSync(staged, { force: true }); }
+    for (const lane of legacyLanes.parse(lanes)) {
+      const text = this.getCharter(lane.id);
+      if (!text.trim()) continue;
+      const [only] = lane.allowedRepos;
+      if (lane.allowedRepos.length === 1 && repos.some(r => r.id === only) && this.createProjectCharter(only!, text)) continue;
+      const marker = `## Legacy lane charter: ${lane.id}`, current = this.getCharter("firstmate");
+      if (!current.includes(marker)) this.saveCharter("firstmate", `${current.trimEnd()}\n\n${marker}\nReview this retired lane guidance and move project-specific rules into project charters.\n\n${text.trim()}\n`.trimStart());
     }
   }
 
-  private parseDisk(path = this.configPath): FleetConfig {
-    const source = readFileSync(path, "utf8"), raw = path === this.configPath ? parseYaml(source) ?? {} : JSON.parse(source);
+  private parseDisk(): FleetConfig {
+    const raw = parseYaml(readFileSync(this.configPath, "utf8")) ?? {};
     const parsed = this.schema.parse(raw), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
     if (raw.lanes) this.migrateCharters(raw.lanes, cfg.repos);
     const upgradeRepos = cfg.repos.some(r => r.cloneHostId === undefined);
@@ -78,14 +84,12 @@ export class ConfigStore {
       this.migratedTiers = { from: folded.legacy };
       console.info(`Fleet moved model tier overrides ${folded.legacy.join(", ")} into the Background tier`);
     }
-    if (raw.lanes || upgradeRepos || folded || path !== this.configPath) this.writeConfig(cfg);
+    if (raw.lanes || upgradeRepos || folded) this.writeConfig(cfg);
     return cfg;
   }
 
   private loadOrInit(): FleetConfig {
     if (existsSync(this.configPath)) { this.lastMtimeMs = statSync(this.configPath).mtimeMs; return this.parseDisk(); }
-    const legacy = join(this.fleetHome, "config.json");
-    if (existsSync(legacy)) return this.parseDisk(legacy);
     const initial = this.schema.parse({ dataDir: this.fleetHome, hosts: [this.defaultLocalHost()], repos: [] });
     this.writeConfig(initial);
     this.ensureCharter("firstmate", "# First Mate Charter\n\nYou are First Mate, the captain's top-level orchestrator across engineering, infrastructure, and personal operations.\n- Keep Fleet healthy: proactively notice unconfigured repos, broken credentials, or unreachable machines, and offer or apply fixes.\n- Handle quick reads, diagnostics, configuration, and small bounded edits inline.\n- Dispatch parallel isolated Workers across local and remote SSH machines for repo changes and heavy verification.\n- Interrupt the captain only for real decisions, irreversible external actions, or milestone proof.\n");
@@ -114,9 +118,8 @@ export class ConfigStore {
   isManagedRepo(repo: RepoConfig): boolean { const expected = this.managedRepoPath(repo.id, repo.cloneHostId ?? repo.hostId); return !this.getHost(repo.cloneHostId ?? repo.hostId).sshTarget ? expandHome(repo.path) === expandHome(expected) : repo.path === expected || (expected.startsWith("~/") && repo.path.endsWith(expected.slice(1))); }
   upsertRepo(repo: RepoConfig): RepoConfig {
     const repos = this.get().repos;
-    const previous = repos.find(r => r.id === repo.id);
-    const deploy = Object.hasOwn(repo, "deploy") ? repo.deploy : previous?.deploy;
-    const normalized: RepoConfig = { ...repo, mergePolicy: repo.mergePolicy ?? previous?.mergePolicy, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path, deploy };
+    const deploy = Object.hasOwn(repo, "deploy") ? repo.deploy : repos.find((prev) => prev.id === repo.id)?.deploy;
+    const normalized: RepoConfig = { ...repo, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path, deploy };
     this.update({ repos: upsertById(repos, normalized) });
     return normalized;
   }
@@ -155,8 +158,7 @@ export class ConfigStore {
   projectGuidance(repos = this.get().repos): string {
     return repos.map(repo => {
       const charter = this.getProjectCharter(repo.id);
-      if (!charter && !repo.mergePolicy) return "";
-      return `Project: ${repo.id}${repo.mergePolicy ? " (mergePolicy=" + repo.mergePolicy + ")" : ""}\n${charter}`;
+      return charter ? `Project: ${repo.id}\n${charter}` : "";
     }).filter(Boolean).join("\n\n");
   }
 
