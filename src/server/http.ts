@@ -78,7 +78,7 @@ function sseStream(runtime: FleetRuntime, cardId: string | null): Response {
   return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "Access-Control-Allow-Origin": "*" } });
 }
 
-export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly host?: string; readonly port?: number; readonly webDistDir?: string; readonly ready?: Promise<boolean> }): ReturnType<typeof Bun.serve> {
+export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly host?: string; readonly port?: number; readonly webDistDir?: string }): ReturnType<typeof Bun.serve> {
   const webDistDir = opts?.webDistDir ?? resolve(import.meta.dirname, "../../web/dist"), cfg = runtime.configStore.get();
   const hostname = opts?.host ?? cfg.host ?? "127.0.0.1", port = opts?.port ?? cfg.port ?? 4100;
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
@@ -387,7 +387,6 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     async fetch(req, listener) {
       const url = new URL(req.url), attachments = /^\/api\/attachments(?:\/([^/]+))?$/u.exec(url.pathname);
       if (url.pathname === "/api/service-check") listener.timeout(req, 0);
-      if (opts?.ready && !(req.method === "GET" && url.pathname === "/api/health") && !await opts.ready) return json({ error: "Fleet could not start" }, 503);
       if (url.pathname.startsWith("/api/browser/")) {
         const path = url.pathname.slice("/api/browser/".length);
         if (path !== "handoff" && path !== "connect") {

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { defineExtension, defineTool, GenerationTask, hook, section } from "@earendil-works/pi-durable";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
@@ -13,13 +13,17 @@ const identity = { REASON_NETWORK_AGENT: agent, REASON_NETWORK_SESSION: session 
 
 export async function connectReasonNetwork(fleetHome: string, deliver: (text: string) => Promise<void>, report: (error: unknown) => void) {
   const cwd = homedir();
-  const binary = Bun.which(process.env["FLEET_REASON_NETWORK_BIN"] ?? (fleetHome === resolveFleetHome() ? join(cwd, ".reason", "bin", server) : ""));
+  const override = process.env["FLEET_REASON_NETWORK_BIN"], binDir = process.env["REASON_NETWORK_BIN_DIR"];
+  const binary = override !== undefined ? Bun.which(override) : fleetHome === resolveFleetHome()
+    ? (binDir ? Bun.which(resolve(cwd, binDir, server)) : null) ?? Bun.which(join(cwd, ".reason", "bin", server)) ?? Bun.which(join(cwd, ".local", "bin", server))
+    : null;
   if (!binary) return;
-  const client = new McpClient({ name: "fleet", version: "4", connectTimeoutMs: 5_000, requestTimeoutMs: 11 * 60_000 });
+  const client = new McpClient({ name: "fleet", version: "4", connectTimeoutMs: 1_000, requestTimeoutMs: 11 * 60_000 });
+  const discovery = AbortSignal.timeout(2_500);
   let tools;
   try {
     await client.connect(new StdioTransport({ command: binary, args: ["mcp"], cwd, env: identity }));
-    tools = await client.listTools({ timeoutMs: 5_000 });
+    tools = await client.listTools({ signal: discovery });
   } catch (error) {
     await client.close().catch(report);
     report(error);
@@ -73,7 +77,6 @@ export async function connectReasonNetwork(fleetHome: string, deliver: (text: st
     extensions: [extension, createToolSearchExtension()],
     start() {
       void event("status", "--state", "idle");
-      void run("status", "--name", session);
       void event("doing", "--doing", "Fleet First Mate");
       timer = setInterval(poll, 5_000);
       void poll();

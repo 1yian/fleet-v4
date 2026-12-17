@@ -1,12 +1,13 @@
 #!/usr/bin/env bun
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const root = dirname(process.argv[1]!);
+const root = process.env["HOME"]!;
+if (process.cwd() !== root) throw Error("Reason fixture must run in its isolated home");
 const args = process.argv.slice(2);
 const agent = process.env["REASON_NETWORK_AGENT"], session = process.env["REASON_NETWORK_SESSION"];
-const record = (event: string) => appendFileSync(join(root, "events"), JSON.stringify({ agent, session, event }) + "\n");
+const record = (event: string) => appendFileSync(join(root, "events"), JSON.stringify({ agent, session, event, binary: process.argv[1] }) + "\n");
 const string = { type: "string" }, boolean = { type: "boolean" }, strings = { type: "array", items: string };
 const schema = (properties: Record<string, object>, required: string[] = []) => ({ type: "object", properties: { session_id: string, ...properties }, required });
 const tools = [
@@ -38,7 +39,7 @@ if (args[0] === "mcp") {
       switch (name) {
         case "list_team": result = resultText("sam/release@laptop  pi  idle"); break;
         case "check_inbox": result = resultText("No messages."); break;
-        case "message_status": result = resultText(JSON.stringify([{ id: input.ids[0], status: "accepted" }])); break;
+        case "message_status": result = resultText(JSON.stringify(input.ids.map((id: string) => ({ id, stage: "unknown" })))); break;
         case "ask_user": result = input.about
           ? resultText(`no message ${input.about} from a teammate to this session`, true)
           : resultText("Sam approved."); break;
