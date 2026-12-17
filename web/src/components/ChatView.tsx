@@ -159,12 +159,11 @@ function ActivityDrawer({ background = [], trace, choiceId, mateName, live, loca
   const lastBlock = trace?.activity?.at(-1);
   useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = Number.MAX_SAFE_INTEGER; }, [live, open, lastBlock?.type === "thinking" ? lastBlock.text : undefined]);
   const wakes = background.filter((m) => m.fleetWake);
-  const tools = visibleTools(trace);
-  const count = background.reduce((n, m) => n + visibleTools(m).length, tools.length);
+  const count = background.reduce((n, m) => n + visibleTools(m).length, visibleTools(trace).length);
   const hasThinking = (t: Trace) => t.thinking?.trim() || t.activity?.some((b) => b.type === "thinking");
   const thought = (trace && hasThinking(trace)) || background.some(hasThinking);
   if (!live && !thought && !count && !wakes.length) return null;
-  const active = tools.find((t) => t.status === "running");
+  const active = trace?.tools?.find((t) => t.status === "running");
   const status = active ? active.summary || active.name : thinkingActive || thought ? "Thinking" : "Working";
   const label = live ? status + (elapsed >= 1000 ? ` · ${fmtDur(elapsed)}` : "")
     : "Thinking" + (count ? ` · ${count} ${count === 1 ? "step" : "steps"}` : "");
@@ -309,7 +308,7 @@ function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince,
       pushMessage(owner, undefined, true);
     }
     if ("msg" in row && row.background) {
-      if (live?.wake && row.msg.fleetWake?.status === "pending") flushBackground();
+      if (live?.wakeId && row.msg.fleetWake?.status === "pending") flushBackground();
       background.push(row.msg);
       continue;
     }
@@ -352,10 +351,10 @@ function MateReply({ live: s, background, thinkingSince, sendId, onSend, worker,
   else if (anchor.current === undefined) anchor.current = s.startedAt;
   if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} mateName={mateName} /> : null;
   const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (own !== undefined && (s.startedAt === undefined || s.startedAt === anchor.current));
-  const key = s?.wake ? "wake" : local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`;
-  const choiceId = s?.wake && s.startedAt !== undefined ? `wake:${s.startedAt}` : s?.startedAt;
+  const wakeChoice = s?.wakeId ? `wake:${s.wakeId}` : undefined;
+  const key = wakeChoice ?? (local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`);
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={key} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt }} choiceId={choiceId} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live mateName={mateName} />
+    <ActivityDrawer key={key} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt }} choiceId={wakeChoice ?? s?.startedAt} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live mateName={mateName} />
     <TurnContent blocks={s?.turnContent} text={s?.partialText} onSend={onSend} worker={worker} live />
   </div>;
 }
@@ -384,7 +383,7 @@ export function ChatView(p: ChatProps) {
     return { delivered, pending, confirmed, replied };
   }, [messages, streamStartedAt, optimistic]);
   const active = live && (p.worker || !messages.some((msg) => msg.role !== "user" && (live.input ? msg.replyTo === live.input : live.startedAt !== undefined && msg.startedAt === live.startedAt)));
-  const busy = Boolean(active && !live.wake);
+  const busy = Boolean(active && !live.wakeId);
   const storedDone = useCallback(({ message }: OptimisticSend) => {
     const saved = confirmed.get(message.clientId);
     return !!saved && !(saved.role === "user" && saved.awaitingReply);

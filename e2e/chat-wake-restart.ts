@@ -87,6 +87,9 @@ if (process.argv[2] === "--server") {
     assert.equal(queued.delivery, "followUp", "A message sent during a live wake queues behind it");
     const running = (await read()).stream;
     assert.equal(running.busy, true);
+    const wakeId = (await read()).messages.find((m) => m.fleetWake?.status === "pending")?.id;
+    assert(wakeId, "The live wake has a durable pending row");
+    assert.equal(running.wakeId, wakeId);
     assert.equal(running.activeTools.at(-1)?.input, `curl -fsS ${wake.url}`);
     assert.equal(running.input, undefined, "The queued captain message does not own the wake");
     fleet.kill("SIGKILL");
@@ -103,13 +106,13 @@ if (process.argv[2] === "--server") {
     const corrected = await post(correction, "steer");
     assert.equal(corrected.delivery, "followUp", "A second captain message cannot steer the resumed wake");
     state = await read();
-    assert.equal(state.stream.wake, true);
+    assert.equal(state.stream.wakeId, wakeId, "The resumed wake keeps its identity");
 
     restartedWake.release();
     await visible.wait();
     state = await read();
     assert.equal(state.stream.busy, true);
-    assert.equal(state.stream.wake, false);
+    assert.equal(state.stream.wakeId, undefined);
     assert.equal(state.stream.input, corrected.clientId, "The captain turn belongs to the latest queued input");
     assert.equal(state.stream.partialText.includes(progress) || JSON.stringify(state.stream).includes(progress), true, "The captain turn streams visibly");
     assert.deepEqual(state.stream.activeTools.map((tool) => tool.name), ["bash"], "Only the captain turn's tool is visible");

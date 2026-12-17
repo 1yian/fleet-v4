@@ -28,12 +28,12 @@ export class CaptainInbox {
   private readonly ready = Promise.withResolvers<Conversation>();
   private readonly pending = new Map<string, Promise<Submission>>();
   private readonly arrivals: Array<{ id: string; handle: Promise<Submission> }> = [];
-  constructor(public wakeActive: boolean) { void this.ready.promise.catch(() => {}); }
+  constructor(public wakeId: string | undefined) { void this.ready.promise.catch(() => {}); }
   open(conv: Conversation) { this.ready.resolve(conv); }
   fail(error: unknown) { this.ready.reject(error); }
   stop = () => this.ready.promise.then((conv) => conv.abort(BACKGROUND_CONTEXT));
   submit(id: string, text: string, whenBusy: BusyMode) {
-    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy: this.wakeActive ? "followUp" : whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
+    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy: this.wakeId ? "followUp" : whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
     this.pending.set(id, handle); this.arrivals.push({ id, handle }); return handle;
   }
   placed = (id: string) => this.pending.delete(id);
