@@ -6,9 +6,9 @@ The watch commands run in the managed checkout on its clone host. Only projects 
 
 ## When Fleet checks
 
-Fleet checks pending deployments as soon as a watch starts or resumes, after a successful managed checkout refresh and at startup. For pending local watches using the bundled Maverick live-version command, changes to `~/.fleet-v4/logs/deploy.log` also request a check when `~/.fleet-v4` is Fleet's home. These are hints only: no checkout, notification or file change can mark a deployment as landed. Fleet still runs the configured live-version, ancestry, health and smoke checks. The 15-second sweep remains in place for missed signals, other deployment agents, ongoing health checks and deadlines.
+Fleet requests a sweep of all pending deployments when a watch starts or resumes, after a successful managed checkout refresh, and at startup. Changes to `~/.fleet-v4/logs/deploy.log` also request a pending sweep if Fleet uses `~/.fleet-v4` as its home and at least one pending watch runs locally with the exact bundled Maverick live-version command. These signals do not prove that a deployment landed: Fleet still verifies the live version and ancestry and uses the configured health and smoke checks. The 15-second sweep covers all watches, including missed signals, other deployment agents, ongoing health checks and deadlines.
 
-Checks for different watches run concurrently up to each host's configured heavy command slots. Checks within a watch stay ordered and stop launching commands if the deployment target changes or becomes unavailable. Signals received during a sweep are combined for the next pass.
+Each sweep uses the host's heavy command slot setting at the start of the sweep to limit concurrent checks for that host. Before starting a queued check, Fleet resolves the deployment target again. Commands within a watch stay ordered; if the target or watch changes during a check, Fleet does not launch further commands or apply a stale result. Signals received during a sweep are combined for the next pass.
 
 ## Pre-landing failures and timeout resume
 
