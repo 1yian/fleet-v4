@@ -18,6 +18,8 @@ Open the activity row to see Thinking and tool steps as they happen, whether Fir
 
 A finished reply with activity has a collapsed **Thinking** row you can open. Its label includes a count when there are tool steps to inspect. A quiet wake folds into a compact activity row without adding an empty reply.
 
+Saved chat can load even when live updates have not connected yet. When live updates reconnect, Fleet refreshes the open conversation to pick up missed messages.
+
 ## Local code review
 
 Put `no-mistakes` and a supported review agent on the worker PATH on each machine. Check `no-mistakes doctor` for a passing gate validation and configure a Git author and committer identity. Fleet does not install credentials or change your model settings.
@@ -98,15 +100,17 @@ See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 The suite requires Chrome or Chromium. On macOS, run `bunx playwright install webkit` for the chat scroll regression, which runs both engines by default. On Linux, the regression defaults to Chromium. To opt in to WebKit on Linux, run `bunx playwright install --with-deps webkit`, then `bun e2e/chat-scroll.ts --webkit` after building the web bundle.
 
 ```bash
-bun run e2e        # builds the web bundle; runs fixture models and browser checks
+bun run e2e        # runs fixture models and browser checks
 bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
 bun run e2e:browser # live takeover check on p620 with SSH to maverick
 bun run e2e:live   # opt in to real model accounts and local discovery
 ```
 
+The suite builds the web bundle once, then runs fixture scripts across three lanes, with a fresh temporary home and Git config for each script. In live mode, the aggregate check runs after the fixture scripts succeed and uses your normal environment.
+
 The suite exercises the HTTP/SSE server, SQLite durable harness, real OptChat folding and `captain_zoom`, Jev wake screening and stale-card resurfacing, Git worktrees and SSH placement with host-pinned resume, `ready-to-merge` mate-authorized landing, secret scrubbing, QuickJS codemode, AXI shims, and the React web UI in real Chrome.
 
-To probe an SSH host in live mode, set `FLEET_E2E_SSH_TARGET` to a target you control. `bun run e2e:live --shots` saves images to a temporary directory; live captures can include personal setup details and should not be committed.
+`bun run e2e:live --shots` also writes to `e2e/screenshots/`; live captures can include personal setup details and should not be committed.
 
 ## License
 

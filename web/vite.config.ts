@@ -6,6 +6,9 @@ import { defineConfig } from "vite";
 export default defineConfig({
   root: resolve(import.meta.dirname),
   plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: [{ find: /^react-syntax-highlighter$/, replacement: resolve(import.meta.dirname, "src/prism.js") }],
+  },
   build: {
     outDir: resolve(import.meta.dirname, "dist"),
     emptyOutDir: true,

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Menu, Search } from "lucide-react";
-import { api } from "./api.ts";
+import { api, HttpError } from "./api.ts";
 import { useMobileDrawer } from "./useMobileDrawer.ts";
 import { DeferringCards } from "./deferralLock.ts";
 import type { BootstrapPayload, Card, ChatMessage, DecisionCard, DiagnosticsCheck, DiagnosticsReport, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
@@ -85,8 +85,18 @@ export function App() {
     const request: ChatRequest = { updates: [] }, gen = generation.current, order = ++requestCount.current;
     chatRequests.current[mateId] = request;
     try {
-      let from, res;
-      do { from = oldest.current[mateId]; res = await api.getChat(mateId, from ? { from } : {}); if (gen === generation.current && request !== chatRequests.current[mateId]) return false; } while (from !== oldest.current[mateId]);
+      let retried = false, res;
+      for (;;) {
+        const from = oldest.current[mateId];
+        try { res = await api.getChat(mateId, from ? { from } : {}); }
+        catch (error) {
+          if (retried || (error instanceof HttpError && error.status < 500) || gen !== generation.current || request !== chatRequests.current[mateId]) throw error;
+          retried = true;
+          continue;
+        }
+        if (gen === generation.current && request !== chatRequests.current[mateId]) return false;
+        if (from === oldest.current[mateId]) break;
+      }
       if (gen !== generation.current) {
         if (snapshotGen.current[mateId] !== undefined) return false;
         if (!oldest.current[mateId]) {
@@ -125,7 +135,14 @@ export function App() {
     setHasEarlier((p) => ({ ...p, [mateId]: res.hasEarlier }));
     setChatHistory((p) => ({ ...p, [mateId]: { messages: [...res.messages.filter((m) => !p[mateId]?.messages.some((row) => row.id === m.id)), ...(p[mateId]?.messages ?? [])] } }));
   }, [loadMateChat]);
-  useEffect(() => { if (view.kind === "chat") void loadMateChat(view.mateId); }, [view, loadMateChat]);
+  useEffect(() => {
+    if (view.kind !== "chat") return;
+    if (generation.current) { void loadMateChat(view.mateId); return; }
+    const fallback = window.setTimeout(() => {
+      if (!generation.current && !chatRequests.current[view.mateId] && snapshotGen.current[view.mateId] === undefined) void loadMateChat(view.mateId);
+    }, 500);
+    return () => window.clearTimeout(fallback);
+  }, [view, loadMateChat]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
