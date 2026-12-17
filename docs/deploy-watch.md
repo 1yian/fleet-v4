@@ -18,7 +18,7 @@ Once the underlying deployment issue is resolved, First Mate can explicitly re-p
 
 ## Post-landing health alarms and recovery
 
-After the target lands, a health, smoke, or version failure wakes the same worker with `unhealthy` while keeping the original `endsAt` and waking evidence across restarts. If checks still fail, the worker opens a revert PR and reports `regressed --pr <url> --evidence "..."` for mate review. If the alarm was transient and checks pass again, reporting `watching` with evidence triggers fresh live-version ancestry, health, and smoke verification before re-parking and persists the verified evidence without extending `endsAt`. If the window has already elapsed, `done` is accepted only after the same fresh checks pass; if any check still fails, Fleet rejects `watching` and `done` and prompts for `regressed` with a revert PR.
+After the target lands, a health, smoke, or version failure wakes the same worker with `unhealthy` while keeping the original `endsAt` and waking evidence across restarts. If checks still fail, the worker opens a revert PR and reports `regressed --pr <url> --evidence "..."` for mate review. If the alarm was transient, reporting `watching` with evidence triggers fresh live-version ancestry, health, and smoke checks before re-parking. The verified evidence is saved without extending `endsAt`. Once the window ends, `done` requires the same fresh checks. A failed check prompts the worker to report `regressed`; a target or watch change during verification invalidates the result and prompts the worker to retry the original report.
 
 ## Merge approval rules
 
