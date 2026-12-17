@@ -1,4 +1,4 @@
-import type { BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
+import type { AccountStatus, BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
 
 class HttpError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -55,6 +55,7 @@ export const api = {
   routing: () => req<RoutingStatus>("/api/models"),
   saveRoute: (tier: string, route: { chain?: string[] | null; useTypeSafe?: boolean }) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
+  accounts: () => req<{ accounts: AccountStatus[] }>("/api/accounts"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
   getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; hasEarlier: boolean; reset?: boolean; serverTime: number; seq: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
   stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),
@@ -62,6 +63,7 @@ export const api = {
   sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[], clientId?: string) => sendChatMessage<{ message: ChatMessage }>(`/api/chats/${enc(mateId)}/messages`, { text, whenBusy, attachments }, clientId),
   patchChatUiState: (mateId: string, messageId: string, patch: Record<string, unknown>) => send<{ message: ChatMessage }>("PATCH", `/api/chats/${enc(mateId)}/messages/${enc(messageId)}/ui-state`, { patch }),
   getCardDetail: (cardId: string) => req<{ card: Card; entries: EntryRecord[]; initiative: Initiative | null; needsCards: Card[]; unblocksCards: Card[] }>(`/api/cards/${enc(cardId)}/summary`),
+  getCardReview: (cardId: string, signal: AbortSignal) => req<{ promptId?: string; openui?: string; submittedState?: Record<string, unknown> }>(`/api/cards/${enc(cardId)}/summary?review=1`, { signal }),
   getWorkerLogs: (cardId: string) => req<{ workerLogs: ChatMessage[] }>(`/api/cards/${enc(cardId)}/worker-logs`),
   getCardDiff: (cardId: string) => req<{ diff: { stat: string; diff: string; files: string[]; dirty: boolean } | null }>(`/api/cards/${enc(cardId)}/diff`),
   getWorkerTrace: (cardId: string, through: number) => req<{ cardId: string; conversationId: string; messages: ChatMessage[]; earlier: number | null }>(`/api/cards/${enc(cardId)}/trace?through=${through}`),

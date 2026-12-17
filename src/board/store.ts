@@ -401,13 +401,6 @@ export class CardStore {
     return updated;
   }
 
-  withoutConsumedForm(card: Card): Card {
-    if (!card.cardUi || !Object.keys(card.cardUi.uiState).length) return card;
-    const live = this.get(card.id);
-    if (live?.state === "held" && live.holder === "captain" && live.cardUi?.promptId === card.cardUi.promptId) return card;
-    return { ...card, cardUi: { ...card.cardUi, uiState: {} } };
-  }
-
   updateCardUi(id: string, patch: Partial<CardUiPayload>): Card | null {
     const card = this.get(id);
     if (!card) return null;

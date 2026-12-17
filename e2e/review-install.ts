@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { maverickWatchFixture } from "../test-support/maverickWatchFixture.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { installReviewFixture, installServiceManagerShims } from "../test-support/reviewFixture.ts";
@@ -10,6 +11,7 @@ const tools = join(root, "bin"), home = join(root, "home"), store = new ConfigSt
 const review = join(home, "review-fixture"), project = store.managedRepoPath("app"), personal = join(root, "personal");
 const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), servicePort = probe.port;
 probe.stop(true);
+assert.ok(servicePort);
 const servicePid = join(home, "service.pid");
 try {
   mkdirSync(tools); mkdirSync(home); mkdirSync(personal);
@@ -48,22 +50,27 @@ try {
     const result = await install();
     assert.equal(result.code, 0, result.output);
     assert.equal(JSON.parse(result.output).healthy, true);
-    const bootstrap = await (await fetch(`http://127.0.0.1:${servicePort}/api/bootstrap`)).json() as { diagnostics: { hosts: { hostId: string; reachable: boolean; error?: string }[] } };
-    const local = bootstrap.diagnostics.hosts.find((h) => h.hostId === store.getLocalHost().id);
+    const report = await (await fetch(`http://127.0.0.1:${servicePort}/api/diagnostics`)).json() as { diagnostics: { hosts: { hostId: string; reachable: boolean; error?: string }[] } };
+    const local = report.diagnostics.hosts.find((h) => h.hostId === store.getLocalHost().id);
     assert.ok(local?.reachable && !local.error, `Installed Fleet service reports local review as unavailable: ${local?.error}`);
   }
   assert.ok(existsSync(servicePid));
-  const localId = store.getLocalHost().id, localProbe = async () => ((await (await fetch(`http://127.0.0.1:${servicePort}/api/bootstrap`)).json()) as { diagnostics: { hosts: { hostId: string; error?: string }[] } }).diagnostics.hosts.find((h) => h.hostId === localId);
+  const localId = store.getLocalHost().id, localProbe = async (query = "") => ((await (await fetch(`http://127.0.0.1:${servicePort}/api/diagnostics${query}`)).json()) as { diagnostics: { hosts: { hostId: string; error?: string }[] } }).diagnostics.hosts.find((h) => h.hostId === localId);
   rmSync(join(review, "running"));
   await Bun.sleep(31_000);
   writeFileSync(join(review, "slow"), "");
-  const expired = localProbe();
+  const expired = Promise.all([localProbe(), localProbe()]);
   await Bun.sleep(500);
+  const watch = maverickWatchFixture(store.getLocalHost(), servicePort, home);
+  assert.equal(await Promise.race([watch().then((check) => check.ok), expired.then(() => false)]), true, "The board watch must pass before the slow review finishes");
   const liveness = await cli("daemon", "status");
   assert.equal(JSON.parse(liveness.output).healthy, true, "A slow review check made the running service look down");
-  assert.match((await expired)?.error ?? "", /daemon/, "Settings data kept reporting stale review readiness after the reviewer stopped");
+  for (const host of await expired) assert.match(host?.error ?? "", /daemon/, "Settings data kept reporting stale review readiness after the reviewer stopped");
+  assert.equal(readFileSync(join(review, "slow"), "utf8"), "check\n", "Concurrent readers share the expired check");
   rmSync(join(review, "slow"));
   writeFileSync(join(review, "running"), "start\n");
+  const fresh = await localProbe("?probe=true");
+  assert(fresh && !fresh.error, "Re-check must bypass the cached warning after recovery");
   const spare = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), otherPort = spare.port;
   spare.stop(true);
   writeFileSync(join(home, "shim-fail"), "restart bootstrap");

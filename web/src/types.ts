@@ -9,22 +9,23 @@ export type { DreamerCheckpoint, MemorySnapshot as MemoryScope } from "../../src
 export type { AccountStatus, ModelRouter } from "../../src/router/modelRouter.ts";
 export type { DiscoveredPeer, DiscoveredRepo, HostProbeResult } from "../../src/runner/hosts.ts";
 export type { SecretMeta } from "../../src/security/secretStore.ts";
+export type DiagnosticsCheck = "checking" | "failed" | "current";
 export type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
-import type { VisualAnnotation, Card, FleetPulse, Initiative, LiveBusEvent } from "../../src/board/types.ts";
+import type { Card, VisualAnnotation, FleetPulse, Initiative } from "../../src/board/types.ts";
+import type { CardSnapshot as BoardSnapshot, DecisionCard as BoardDecisionCard } from "../../src/board/snapshot.ts";
+export type DecisionCard = BoardDecisionCard | Card;
+export type CardSnapshot = BoardSnapshot | Card;
 import type { FleetConfig } from "../../src/config/schema.ts";
 import type { DecisionStats } from "../../src/decisions/decide.ts";
-import type { AccountStatus } from "../../src/router/modelRouter.ts";
 import type { SecretMeta } from "../../src/security/secretStore.ts";
-import type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
 import type { TriggerSummary } from "../../src/server/http.ts";
 export type { TriggerSummary };
 export interface BootstrapPayload {
   triggers: TriggerSummary[];
-  config: FleetConfig; pulse: FleetPulse; cards: Card[]; initiatives: Initiative[]; inbox: Card[]; snoozed: Card[];
-  accounts: AccountStatus[]; jev: DecisionStats;
-  scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; sourceSecrets: SecretMeta[]; voiceRevision: number; diagnostics: DiagnosticsReport; recentEvents: LiveBusEvent[];
+  config: FleetConfig; pulse: FleetPulse; cards: CardSnapshot[]; initiatives: Initiative[]; inboxNow: number;
+  jev: DecisionStats; scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; sourceSecrets: SecretMeta[]; voiceRevision: number;
 }
 
 export interface CaptainAnswer { promptId?: string; clientId?: string; context?: unknown; reply?: string; attachments?: string[]; uiState?: Record<string, unknown>; annotations?: VisualAnnotation[]; mode?: "iterate" | "resolve"; }

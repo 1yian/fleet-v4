@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Check, Ellipsis, Globe, House, Inbox, Moon, Repeat, Search, Settings, Sun, X } from "lucide-react";
 import { cardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
-import type { Card, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig } from "../types.ts";
+import type { CardSnapshot, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
@@ -12,10 +12,10 @@ export type NavView =
   | { kind: "chat"; mateId: "firstmate" } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
 
 interface Props {
-  view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: Card[];
+  view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: CardSnapshot[];
   repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
-  diagnostics?: DiagnosticsReport; theme: "dark" | "light";
+  diagnostics?: DiagnosticsReport; diagnosticsStale?: boolean; theme: "dark" | "light";
   onToggleTheme: () => void; onOpenPalette: () => void;
   onCollapse?: () => void; mobile?: boolean;
 }
@@ -92,7 +92,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
   return null;
 }
 
-export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigationPrefs, diagnostics, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
+export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigationPrefs, diagnostics, diagnosticsStale, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
   const sidebarToggle = useSidebarToggleContext();
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox";
@@ -141,7 +141,7 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
         </button>
         <button type="button" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn(view.kind === "browser")}>
           <span className="flex items-center gap-2.5"><Globe aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Browser</span>
-          {cards.some((c) => c.state === "held" && c.cardUi?.browserHandoff) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
+          {cards.some((c) => c.state === "held" && ("body" in c ? c.cardUi?.browserHandoff : c.browserHandoff)) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
         </button>
       </nav>
 
@@ -156,9 +156,9 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
       </div>
 
       <div className="shrink-0 p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
-        <button type="button" onClick={() => onSelect({ kind: "settings", tab: "general" })} className={`flex-1 ${navBtn(view.kind === "settings")}`}>
+        <button type="button" aria-label="Settings" onClick={() => onSelect({ kind: "settings", tab: "general" })} className={`flex-1 ${navBtn(view.kind === "settings")}`}>
           <span className="flex items-center gap-2.5"><Settings className="h-4 w-4 text-[var(--text-muted)]" /> Settings</span>
-          {issues.length > 0 && <StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} />}
+          {issues.length > 0 && <span role="img" aria-label={diagnosticsStale ? "Last known health issues" : "Health issues"} title={diagnosticsStale ? "Last known health issues" : "Health issues"}><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /></span>}
         </button>
         <button type="button" onClick={onToggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} className="fleet-theme fleet-press rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">{theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</button>
       </div>

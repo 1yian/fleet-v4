@@ -32,4 +32,4 @@ After the new server is live, apply the checked-in project settings to opt in:
 fleet setup update-repo --id fleet-v4 --deploy "$(cat docs/fleet-v4-maverick-deploy.json)"
 ```
 
-This reads the last successful restart SHA, checks Fleet's own bootstrap endpoint and the web shell, and surfaces errors or rollbacks since the last restart. The watch checks do not pull, build, restart or revert Fleet. The existing deploy agent handles deployment when the managed checkout advances. No change is needed for Cleo.
+This reads the last successful restart SHA, checks the web shell, and surfaces errors or rollbacks since the last restart. The health command checks `/api/bootstrap` to verify the board snapshot is served, not just that the process responds. Machine and model diagnostics are not part of that check. The watch checks do not pull, build, restart or revert Fleet. The existing deploy agent handles deployment when the managed checkout advances. No change is needed for Cleo.

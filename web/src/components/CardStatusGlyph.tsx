@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { cardStatus, CARD_STATUS_LABELS, type CardStatus } from "../cardStatus.ts";
-import type { Card } from "../types.ts";
+import type { CardSnapshot } from "../types.ts";
 
 const ring = <circle cx="7" cy="7" r="5" />;
 const working = <>{ring}<path d="M7 2a5 5 0 0 0 0 10Z" fill="currentColor" stroke="none" /></>;
@@ -31,7 +31,7 @@ export function CardStatusGlyph({ status, decorative }: { status: CardStatus; de
   );
 }
 
-export function WatchLabel({ card }: { card: Pick<Card, "watch"> }) {
+export function WatchLabel({ card }: { card: Pick<CardSnapshot, "watch"> }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const clock = setInterval(() => setNow(Date.now()), 10_000); return () => clearInterval(clock); }, []);
   const w = card.watch;
@@ -40,7 +40,7 @@ export function WatchLabel({ card }: { card: Pick<Card, "watch"> }) {
   return <>Watching · {w.endsAt && w.live ? w.live.slice(0, 7) : "Awaiting deploy"} · {minutes}m left</>;
 }
 
-export function CardStatusLabel({ card, pill }: { card: Card; pill?: boolean }) {
+export function CardStatusLabel({ card, pill }: { card: CardSnapshot; pill?: boolean }) {
   const status = cardStatus(card), label = CARD_STATUS_LABELS[status];
   const style = labelStyles[status];
   const color = style?.color ?? "var(--text-secondary)";

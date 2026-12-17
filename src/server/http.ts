@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
-import type { Card } from "../board/types.ts";
+import { createCardSnapshotter } from "../board/snapshot.ts";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../config/schema.ts";
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
@@ -84,10 +84,12 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
   const sourceChanged = (id: string) => runtime.bus.publish("config.updated", { kind: "source", id });
   const signIn = new AccountSignIn(runtime.router, runtime.scrubber.scrubText);
+  const snapshotCard = createCardSnapshotter();
 
   const voice = voiceService(runtime);
   const trustedVoiceOrigin = (() => { try { const parsed = new URL(process.env.FLEET_VOICE_ORIGIN ?? ""); return parsed.protocol === "https:" || (parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)) ? parsed.origin : undefined; } catch { return undefined; } })();
-  type Ctx = { req: Request; url: URL; m: RegExpExecArray };
+  const cardDetailPath = /^\/api\/cards\/([^/]+)(?:\/(summary|diff|worker-logs))?$/u;
+  type Ctx = { req: Request; url: URL; m: RegExpExecArray; cardReview: boolean };
   const routes: Array<[string, RegExp, (ctx: Ctx) => Response | Promise<Response>]> = [
     ["POST", /^\/api\/axi$/u, async ({ req }) => {
       const auth = req.headers.get("authorization") ?? "", token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : null;
@@ -145,12 +147,16 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
     ["GET", /^\/api\/health$/u, () => json({ ok: true })],
     ["GET", /^\/api\/service-check$/u, async () => json(await runtime.checkLocalService())],
-    ["GET", /^\/api\/bootstrap$/u, async () => {
-      const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.current()]);
-      const inboxNow = Date.now(), cards = runtime.cards.list();
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), sourceSecrets: runtime.secretStore.listSourceMeta(runtime.configStore.get().sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
+    ["GET", /^\/api\/bootstrap$/u, () => {
+      const config = runtime.configStore.get();
+      return json({
+        config, inboxNow: Date.now(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
+        triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), jev: runtime.decisions.getStats(),
+        scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(),
+        sourceSecrets: runtime.secretStore.listSourceMeta(config.sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(),
+      });
     }],
-    ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
+    ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.diagnostics.current(url.searchParams.get("probe") === "true") })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
     ["GET", /^\/api\/hosts$/u, () => json({ hosts: runtime.configStore.get().hosts, probes: runtime.diagnostics.getCachedHostProbes(), discoveredPeers: runtime.discoverPeers() })],
     ["GET", /^\/api\/hosts\/discover$/u, () => json({ peers: runtime.discoverPeers() })],
@@ -204,9 +210,16 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["DELETE", /^\/api\/initiatives\/([^/]+)$/u, ({ m }) => (runtime.cards.deleteInitiative(dec(m)) ? json({ ok: true }) : notFound("Initiative not found"))],
     ["POST", /^\/api\/cards\/([^/]+)\/needs$/u, async ({ req, m }) => { try { return json({ card: runtime.cards.addNeeds(dec(m), (await readJson<{ needs?: string[] }>(req)).needs ?? []) }); } catch (e) { return json({ error: e instanceof Error ? e.message : String(e) }, 400); } }],
     ["PATCH", /^\/api\/cards\/([^/]+)\/initiative$/u, async ({ req, m }) => { try { const c = runtime.cards.assignCardInitiative(dec(m), (await readJson<{ initiativeId: string | null }>(req)).initiativeId ?? null); return c ? json({ card: c }) : notFound("Card not found"); } catch (e) { return json({ error: e instanceof Error ? e.message : String(e) }, 400); } }],
-    ["GET", /^\/api\/cards\/([^/]+)(?:\/(summary|diff|worker-logs))?$/u, async ({ m }) => {
+    ["GET", cardDetailPath, async ({ m, cardReview }) => {
       const id = dec(m), card = runtime.cards.get(id); if (!card) return notFound("Card not found");
       if (m[2] === "worker-logs") return json({ workerLogs: runtime.getWorkerLogs(id) });
+      if (cardReview) {
+        const { promptId, openui } = card.cardUi ?? {};
+        const decision = promptId && openui && runtime.cards.listEntries(id, true).findLast((e) => e.by === "captain" && e.kind === "decision" && e.meta?.promptId === promptId);
+        const snapshot = decision ? runtime.cards.decisionSnapshot(decision.id) : undefined;
+        const submittedState = snapshot && snapshot.openui === openui ? snapshot.state ?? {} : undefined;
+        return Response.json({ promptId, openui, submittedState }, { headers: { "Cache-Control": "no-store" } });
+      }
       const sum = () => ({ card, entries: runtime.cards.listEntries(id, true), initiative: card.initiativeId ? runtime.cards.getInitiative(card.initiativeId) : null, needsCards: card.needs.map((n) => runtime.cards.get(n)).filter((c): c is NonNullable<typeof c> => Boolean(c)), unblocksCards: runtime.cards.listDependents(id) });
       if (m[2] === "summary") return json(sum());
       const repo = card.project ? runtime.configStore.getRepo(card.project) : undefined;
@@ -405,7 +418,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (origin === null) try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch {}
         if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
       }
-      const privateRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
+      const accountRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
+      const cardReview = url.searchParams.get("review") === "1" && cardDetailPath.exec(url.pathname)?.[2] === "summary";
+      const privateRoute = accountRoute || cardReview;
       const routeMethod = req.method === "HEAD" && url.pathname.startsWith("/api/attachments/") ? "GET" : req.method;
       if (privateRoute || attachments) {
         let origin = req.headers.get("origin");
@@ -413,7 +428,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (req.method === "OPTIONS") return new Response(null, { status: 204 });
         if (attachments) return attachmentRoute(req, attachments[1]);
-        if (req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
+        if (accountRoute && req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
       }
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
       try {
@@ -421,7 +436,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           if (routeMethod !== method) continue;
           const m = re.exec(url.pathname);
           if (m) {
-            const response = await handler({ req, url, m });
+            const response = await handler({ req, url, m, cardReview });
             if (privateRoute || voiceRoute || openLinkRoute) for (const k of Object.keys(CORS)) response.headers.delete(k);
             return response;
           }
@@ -437,7 +452,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         return notFound();
       } catch (err) {
         if (voiceRoute) return Response.json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, { status: 422 });
-        if (privateRoute) return Response.json({ error: "Account request failed" }, { status: 500 });
+        if (privateRoute) return Response.json({ error: cardReview ? "Card review failed" : "Account request failed" }, { status: 500 });
         if (err instanceof InvalidAttachment || err instanceof InvalidCardAction) return json({ error: err.message }, 400);
         return json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, 500);
       }
