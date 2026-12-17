@@ -9,7 +9,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { copyDependency } from "./dependencies.ts";
 import type { DependencySlots } from "./slots.ts";
-import { buildHostShellInvocation, type HostProbeResult, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
+import { pipeOnHosts, type HostProbeResult, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
 
 export interface ProvisionResult { readonly worktreePath: string; readonly branchName: string; readonly cowCloned: readonly string[]; readonly startupOk: boolean; readonly startupLog: string; readonly startupDurationMs: number; }
 export type HostRepo = { readonly host: HostConfig; readonly path: string };
@@ -96,18 +96,13 @@ for tip in ${candidates.join(" ")}; do
   break
 done
 printf '%s\\n' "$@" | git pack-objects --stdout --revs`;
-      const inv = buildHostShellInvocation(from.host, make, { cwd: srcPath });
-      const pack = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 120_000 });
-      const [staged, code, stderr] = await Promise.all([
-        runOnHost(to.host, `set -e
-index=$(git index-pack --stdin --strict) || exit 42
+      const stage = `set -e
+index=$(git index-pack --stdin) || exit 42
 idx=$(git rev-parse --git-path "objects/pack/pack-\${index##*[[:space:]]}.idx")
 git show-index --object-format="$(git rev-parse --show-object-format)" < "$idx" | awk '$2 == "${sha}" { found = 1 } END { exit !found }' || { echo 'Pack tip mismatch' >&2; exit 1; }
-git cat-file -e '${sha}^{commit}'`, { cwd: dstPath, stdin: pack.stdout, timeoutMs: 120_000 }),
-        pack.exited,
-        new Response(pack.stderr).text(),
-      ]);
-      if (code !== 0) throw Error(`Pack creation failed on ${from.host.id}: ${stderr}`);
+git cat-file -e '${sha}^{commit}'
+git rev-list --objects --quiet ${sha} --not --all || exit 42`;
+      const staged = await pipeOnHosts({ host: from.host, path: srcPath }, make, { host: to.host, path: dstPath }, stage, 120_000);
       if (staged.ok) break;
       if (!candidates.length || staged.exitCode !== 42) throw Error(`Pack staging failed on ${to.host.id}: ${staged.stderr}`);
     }

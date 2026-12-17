@@ -85,6 +85,10 @@ export function buildHostShellInvocation(host: HostConfig, command: string, opts
   return { argv: ["/bin/sh", "-lc", command], cwd: opts?.cwd ? expandHome(opts.cwd) : undefined, env: { ...process.env, ...opts?.env } };
 }
 
+function stopGroup(proc: Bun.Subprocess) {
+  try { process.kill(-proc.pid, "SIGKILL"); } catch { proc.kill("SIGKILL"); }
+}
+
 export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob | ReadableStream<Uint8Array>; readonly plain?: boolean; readonly signal?: AbortSignal }): Promise<HostCommandResult> {
   const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
   const inv = buildHostShellInvocation(host, command, opts);
@@ -99,18 +103,43 @@ export async function runOnHost(host: HostConfig, command: string, opts?: { read
         }))
         : new Blob(stdin ? [prefix, stdin] : [prefix]);
     }
-    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", detached: !!opts?.signal, timeout: timeoutMs });
     const controller = new AbortController();
-    const abort = () => { controller.abort(); proc.kill("SIGKILL"); };
+    const abort = () => { controller.abort(); stopGroup(proc); };
     opts?.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const [stdout, stderr, exitCode] = await Promise.all([proc.stdout instanceof ReadableStream ? collect(proc.stdout, controller.signal) : "", collect(proc.stderr, controller.signal), proc.exited]);
+      const [stdout, stderr, exitCode] = await Promise.all([collect(proc.stdout, controller.signal), collect(proc.stderr, controller.signal), proc.exited]);
       return { ok: exitCode === 0 && !controller.signal.aborted, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };
     } finally { clearTimeout(timer); opts?.signal?.removeEventListener("abort", abort); }
   } catch (error) {
     return { ok: false, exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error), durationMs: Date.now() - startedAt };
   }
+}
+
+export async function pipeOnHosts(from: { host: HostConfig; path: string }, produce: string, to: { host: HostConfig; path: string }, consume: string, timeoutMs: number) {
+  const inv = buildHostShellInvocation(from.host, produce, { cwd: from.path });
+  const source = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+  const controller = new AbortController(), { signal } = controller;
+  signal.addEventListener("abort", () => stopGroup(source), { once: true });
+  const timer = setTimeout(() => controller.abort("timeout"), timeoutMs);
+  try {
+    const stdin = source.stdout.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal });
+    const [result, code, stderr] = await Promise.all([
+      runOnHost(to.host, consume, { cwd: to.path, stdin, timeoutMs, signal }).then(res => {
+        if (!res.ok) controller.abort("destination");
+        return res;
+      }),
+      source.exited.then(code => { if (code) controller.abort("source"); return code; }),
+      collect(source.stderr, signal),
+    ]);
+    if (signal.reason === "timeout") throw Error(`Stream from ${from.host.id} to ${to.host.id} timed out`);
+    if (signal.reason === "source") throw Error(`Stream failed on ${from.host.id} (${code}): ${stderr}`);
+    return result;
+  } catch (error) {
+    controller.abort();
+    throw error;
+  } finally { clearTimeout(timer); }
 }
 
 async function query(host: HostConfig, op: RemoteOp, path: string, fallback: string, timeout: number, signal?: AbortSignal) {
