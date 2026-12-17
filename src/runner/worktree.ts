@@ -9,7 +9,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { copyDependency } from "./dependencies.ts";
 import type { DependencySlots } from "./slots.ts";
-import { probeHost, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
+import { type HostProbeResult, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
 
 export interface ProvisionResult { readonly worktreePath: string; readonly branchName: string; readonly cowCloned: readonly string[]; readonly startupOk: boolean; readonly startupLog: string; readonly startupDurationMs: number; }
 export type HostRepo = { readonly host: HostConfig; readonly path: string };
@@ -144,9 +144,7 @@ export function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
   });
 }
 
-export async function choosePlacement(card: Card, repo: RepoConfig, hosts: readonly HostConfig[], load: () => { active: readonly Pick<Card, "id" | "project" | "host">[]; queued: readonly Pick<Card, "host">[] }, decisions: DecisionLayer): Promise<readonly { readonly host: string; readonly reason: string }[]> {
-  const enabled = hosts.filter((h) => h.enabled);
-  const probes = await Promise.all(enabled.map(async (host) => ({ host, probe: await probeHost(host) })));
+export async function choosePlacement(card: Card, repo: RepoConfig, probes: readonly { host: HostConfig; probe: HostProbeResult }[], load: () => { active: readonly Pick<Card, "id" | "project" | "host">[]; queued: readonly Pick<Card, "host">[] }, decisions: DecisionLayer): Promise<readonly { readonly host: string; readonly reason: string }[]> {
   const { active, queued } = load();
   const machines = probes.map(({ host, probe }) => ({
     id: host.id, online: probe.reachable, platform: probe.platform, cpus: probe.cpus, load: probe.loadAvg1m ?? null, freeMemoryGb: probe.freeMemoryGb ?? null,

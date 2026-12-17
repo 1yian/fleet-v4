@@ -9,6 +9,7 @@ import type { Skill } from "../axi/skills.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import { attachmentRoot, lookupAttachment } from "../server/attachments.ts";
+import { sshCommand, sshScope } from "./ssh.ts";
 
 export interface HostCommandResult { readonly signalCode?: NodeJS.Signals | number | null; readonly ok: boolean; readonly exitCode: number; readonly stdout: string; readonly stderr: string; readonly durationMs: number; }
 export interface HostToolPresence { readonly git: string | null; readonly bun: string | null; readonly node: string | null; readonly gh: string | null; }
@@ -26,7 +27,6 @@ export type PeerDiscovery = () => readonly Omit<DiscoveredPeer, "alreadyConfigur
 
 export const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
 export const resolveRemotePathExpr = (raw: string) => (raw === "~" ? '"$HOME"' : raw.startsWith("~/") ? `"$HOME"/${shellQuote(raw.slice(2))}` : shellQuote(raw));
-const SSH_ARGS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
 const tailscaleBins = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
 
 function parseKeyValues(text: string): Record<string, string> {
@@ -35,27 +35,38 @@ function parseKeyValues(text: string): Record<string, string> {
   return out;
 }
 
+async function collect(stream: ReadableStream<Uint8Array>, signal: AbortSignal, overflow?: () => void) {
+  const reader = stream.getReader(), chunks: Uint8Array[] = [];
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  let size = 0;
+  try {
+    while (!signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (overflow && size > 1024 * 1024) { overflow(); break; }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks).toString();
+  } finally { signal.removeEventListener("abort", cancel); }
+}
+
 export async function runHostCheck(host: HostConfig, command: string, timeout: number): Promise<HostCommandResult> {
   const started = Date.now();
   const clean = 'cd "$HOME" && exec env -i HOME="$HOME" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" /bin/sh -c ' + shellQuote(command);
 
 
   const watchdog = 'my ($sec,$cmd)=@ARGV; my $pid=fork(); defined $pid or exit 125; if (!$pid) { POSIX::setsid(); exec "/bin/sh","-c",$cmd; exit 125 } $SIG{ALRM}=sub { kill 9,-$pid; exit 124 }; alarm $sec; waitpid $pid,0; exit (($? & 127) ? 128+($? & 127) : $? >> 8)';
-  const argv = host.sshTarget ? ['ssh', ...SSH_ARGS, host.sshTarget, `exec perl -MPOSIX -e ${shellQuote(watchdog)} ${Math.ceil(timeout/1000)} ${shellQuote(clean)}`] : ['/bin/sh','-c',clean];
+  const argv = host.sshTarget ? sshCommand(host, `exec perl -MPOSIX -e ${shellQuote(watchdog)} ${Math.ceil(timeout/1000)} ${shellQuote(clean)}`) : ['/bin/sh','-c',clean];
   const proc = Bun.spawn(argv,{stdin:'ignore',stdout:'pipe',stderr:'pipe',detached:true});
   let failure = '';
-  const abort = (why:string) => { failure=why; try { process.kill(-proc.pid,'SIGKILL'); } catch { proc.kill('SIGKILL'); } };
+  const controller = new AbortController();
+  const abort = (why:string) => { failure=why; controller.abort(); try { process.kill(-proc.pid,'SIGKILL'); } catch { proc.kill('SIGKILL'); } };
   const timer=setTimeout(()=>abort('Check timed out'),timeout);
-  async function collect(stream:ReadableStream<Uint8Array>) {
-    const chunks:Uint8Array[]=[]; let size=0;
-    const reader=stream.getReader();
-    for (;;) { const {value,done}=await reader.read(); if(done) break; size+=value.length;
-      if(size>1024*1024) {abort('Check output exceeds 1 MiB'); await reader.cancel(); break;} chunks.push(value);
-    }
-    return Buffer.concat(chunks).toString();
-  }
+  const overflow = () => abort('Check output exceeds 1 MiB');
   try {
-    const [stdout,stderr,code]=await Promise.all([collect(proc.stdout),collect(proc.stderr),proc.exited]);
+    const [stdout,stderr,code]=await Promise.all([collect(proc.stdout, controller.signal, overflow),collect(proc.stderr, controller.signal, overflow),proc.exited]);
     return {ok:!failure && code===0,exitCode:failure?-1:code,stdout:failure?'':stdout,stderr:failure||stderr,durationMs:Date.now()-started};
   } finally {clearTimeout(timer);}
 }
@@ -69,7 +80,7 @@ export function buildHostShellInvocation(host: HostConfig, command: string, opts
     const envLoad = stdin ? `IFS= read -r ${scratch} && ${scratch}=$(printf %s "$${scratch}" | base64 -d) && eval "$${scratch}" && unset ${scratch} || exit 125; ` : "";
     const cd = opts?.cwd ? `cd ${resolveRemotePathExpr(opts.cwd)} && ` : "";
     const fullCmd = cd ? `${cd}{ ${envLoad}${command}\n}` : `${envLoad}${command}`;
-    return { argv: ["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -lc ${shellQuote(fullCmd)}`], cwd: undefined, env: process.env, stdin };
+    return { argv: sshCommand(host, `/bin/sh -lc ${shellQuote(fullCmd)}`), cwd: undefined, env: process.env, stdin };
   }
   return { argv: ["/bin/sh", "-lc", command], cwd: opts?.cwd ? expandHome(opts.cwd) : undefined, env: { ...process.env, ...opts?.env } };
 }
@@ -79,14 +90,29 @@ export async function runOnHost(host: HostConfig, command: string, opts?: { read
   const inv = buildHostShellInvocation(host, command, opts);
   try {
     const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin, opts?.stdin ?? ""]) : opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
-    const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    return { ok: exitCode === 0, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const [stdout, stderr, exitCode] = await Promise.all([collect(proc.stdout, controller.signal), collect(proc.stderr, controller.signal), proc.exited]);
+      return { ok: exitCode === 0 && !controller.signal.aborted, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };
+    } finally { clearTimeout(timer); }
   } catch (error) {
     return { ok: false, exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error), durationMs: Date.now() - startedAt };
   }
 }
 
-export async function probeHost(host: HostConfig): Promise<HostProbeResult> {
+const probes = new Map<string, Promise<HostProbeResult>>();
+
+export function probeHost(host: HostConfig): Promise<HostProbeResult> {
+  const key = JSON.stringify([sshScope(host), host.label]);
+  const pending = probes.get(key);
+  if (pending) return pending;
+  const probe = inspectHost(host).finally(() => probes.delete(key));
+  probes.set(key, probe);
+  return probe;
+}
+
+async function inspectHost(host: HostConfig): Promise<HostProbeResult> {
   const startedAt = Date.now();
   if (!host.sshTarget) {
     const bin = (n: string) => Bun.which(n) ?? null;
@@ -126,7 +152,7 @@ export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeRe
   const b64 = Buffer.from(FLEET_WORKER_SHIM, "utf8").toString("base64");
   const cmd = `set -eu; FH=${resolveRemotePathExpr(host.fleetHome)}; mkdir -p "$FH/shims/worker" "$FH/repos" "$FH/workspaces"; printf %s ${shellQuote(b64)} | base64 -d > "$FH/shims/worker/fleet-worker"; chmod +x "$FH/shims/worker/fleet-worker"`;
   const res = await runOnHost(host, cmd, { timeoutMs: 25_000 });
-  const probe = await probeHost(host);
+  const probe = await inspectHost(host);
   return res.ok ? probe : { ...probe, shimsInstalled: false, error: (res.stderr || res.stdout || "Bootstrap failed").trim().slice(0, 300) };
 }
 
@@ -247,7 +273,7 @@ export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
   const target = host.sshTarget;
   if (!target || !prompt.includes(`${attachmentRoot}/`)) return prompt;
   return rewriteAttachmentRefs(prompt, async (source, name) => {
-    const proc = Bun.spawn(["ssh", ...SSH_ARGS, "--", target, `/bin/sh -c ${shellQuote(remoteUploadScript(name))}`], { env: process.env, stdin: Bun.file(source), stdout: "pipe", stderr: "ignore", timeout: 120_000 });
+    const proc = Bun.spawn(sshCommand(host, `/bin/sh -c ${shellQuote(remoteUploadScript(name))}`), { env: process.env, stdin: Bun.file(source), stdout: "pipe", stderr: "ignore", timeout: 120_000 });
     const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
     if (code !== 0 || !out.trim()) throw new Error(`Failed uploading attachment ${name} to ${host.id}`);
     return out.trim();
@@ -256,12 +282,12 @@ export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
 
 export const remoteSkillsRoot = (worktreePath: string) => posix.join(posix.dirname(worktreePath), ".fleet-skills", posix.basename(worktreePath));
 
-async function provisionSkills(sshTarget: string, worktreePath: string, skills: readonly Skill[]): Promise<Skill[]> {
+async function provisionSkills(host: HostConfig, worktreePath: string, skills: readonly Skill[]): Promise<Skill[]> {
   if (!skills.length) return [];
   const root = remoteSkillsRoot(worktreePath);
   const tar = Bun.spawn(["tar", "-cf", "-", ...skills.flatMap((s) => ["-C", join(s.dir, ".."), posix.basename(s.dir)])], { stdout: "pipe", stderr: "ignore" });
   const extract = `set -eu; rm -rf ${shellQuote(root)}; mkdir -p ${shellQuote(root)}; tar -xf - -C ${shellQuote(root)}`;
-  const ssh = Bun.spawn(["ssh", ...SSH_ARGS, "--", sshTarget, `/bin/sh -c ${shellQuote(extract)}`], { stdin: tar.stdout, stdout: "ignore", stderr: "ignore", timeout: 30_000 });
+  const ssh = Bun.spawn(sshCommand(host, `/bin/sh -c ${shellQuote(extract)}`), { stdin: tar.stdout, stdout: "ignore", stderr: "ignore", timeout: 30_000 });
   const [c1, c2] = await Promise.all([tar.exited, ssh.exited]);
   return c1 || c2 ? [...skills] : skills.map((s) => ({ ...s, dir: posix.join(root, s.name) }));
 }
@@ -270,7 +296,7 @@ export async function provisionWorker(host: HostConfig, worktreePath: string, sk
   if (!host.sshTarget) return { skills, browserError: localBrowserError };
   const install = `set -eu; dir=${resolveRemotePathExpr(host.fleetHome)}/shims/worker; mkdir -p "$dir"; file=$(mktemp "$dir/browser-use.XXXXXXXX"); printf %s ${shellQuote(BROWSER_SHIM)} > "$file"; chmod +x "$file"; mv -f "$file" "$dir/browser-use"; test -x "$dir/browser-use"; command -v python3 >/dev/null`;
   const [staged, browser] = await Promise.all([
-    provisionSkills(host.sshTarget, worktreePath, skills).catch(() => [...skills]),
+    provisionSkills(host, worktreePath, skills).catch(() => [...skills]),
     runOnHost(host, install, { timeoutMs: 30_000 }),
   ]);
   return { skills: staged, browserError: browser.ok ? undefined : `Fleet browser unavailable on ${host.label}: check Python 3 and write/execute permissions for ${host.fleetHome}/shims/worker/browser-use.` };
@@ -311,12 +337,16 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
       const timeoutSec = options?.timeout ?? 120;
       const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin]) : "ignore", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
       let timedOut = false, aborted = false;
-      const killTree = () => { try { process.kill(-proc.pid, "SIGKILL"); } catch { try { proc.kill("SIGKILL"); } catch {} } };
+      const readers = [proc.stdout.getReader(), proc.stderr.getReader()] as const;
+      const killTree = () => {
+        for (const reader of readers) void reader.cancel().catch(() => {});
+        try { process.kill(-proc.pid, "SIGKILL"); } catch { try { proc.kill("SIGKILL"); } catch {} }
+      };
       const timer = setTimeout(() => { timedOut = true; killTree(); }, Math.max(1, Math.round(timeoutSec * 1000)));
       const onAbort = () => { aborted = true; killTree(); };
       context.abortSignal?.addEventListener("abort", onAbort, { once: true });
-      const pump = async (stream: ReadableStream<Uint8Array>, kind: "stdout" | "stderr") => {
-        const reader = stream.getReader(), dec = new TextDecoder();
+      const pump = async (reader: ReadableStreamDefaultReader<Uint8Array>, kind: "stdout" | "stderr") => {
+        const dec = new TextDecoder();
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -327,7 +357,7 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
         if (tail) options?.onOutput?.(tail, context, { stream: kind });
       };
       try {
-        const [, , exitCode] = await Promise.all([pump(proc.stdout, "stdout"), pump(proc.stderr, "stderr"), proc.exited]);
+        const [, , exitCode] = await Promise.all([pump(readers[0], "stdout"), pump(readers[1], "stderr"), proc.exited]);
         if (timedOut) return err(new ExecutionError("timeout", `timeout:${timeoutSec}`));
         if (aborted || context.abortSignal?.aborted) return err(new ExecutionError("aborted", "aborted"));
         return ok({ exitCode });

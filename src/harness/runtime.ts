@@ -2187,26 +2187,30 @@ export class FleetRuntime {
     return repo && host ? { host, home: this.homeHost(repo), repoId: repo.id, key: this.reviewKey(repo, host) } : null;
   }
 
-  private async readyHosts(repo: RepoConfig): Promise<Map<string, string>> {
-    const checked = this.configStore.get().hosts.filter((h) => h.enabled).map((h) => ({ host: h, key: this.reviewKey(repo, h) }));
-    const ready = await Promise.all(checked.map(({ host, key }) => prepareHostForProject(this.configStore, repo, host, () => this.liveReviewKey(repo.id, host.id) === key).then(() => true, () => false)));
-    return new Map(checked.flatMap(({ host, key }, i) => ready[i] && key ? [[host.id, key] as const] : []));
+  private async readyHosts(repo: RepoConfig) {
+    const checks = await Promise.all(this.configStore.get().hosts.filter(h => h.enabled).map(async host => {
+      const key = this.reviewKey(repo, host);
+      const ready = await prepareHostForProject(this.configStore, repo, host, () => this.liveReviewKey(repo.id, host.id) === key).then(() => true, () => false);
+      return ready ? [host.id, { key, probe: await probeHost(host) }] as const : null;
+    }));
+    return new Map(checks.filter(check => check !== null));
   }
 
   private async placeWorker(card: Card, repo: RepoConfig, restored: boolean) {
-    const readyKeys = this.cards.get(card.id)?.worktreePath ? new Map<string, string>() : await this.readyHosts(repo);
-    const run = this.placementLock.then(async (): Promise<{ readonly card: Card; readonly target: ExecutionTarget } | null> => {
+    const hasSlot = (host: HostConfig, occupied = this.occupiedSlots(card.id)) => [...occupied.values()].filter(slot => slot.host === host.id).length < host.maxConcurrentWorkers;
+    const initial = this.cards.get(card.id);
+    if (initial?.worktreePath) {
+      const bound = this.executionTarget(initial);
+      if (!bound || !bound.host.enabled || !(await probeHost(bound.host)).reachable || this.targetStale(bound)) return null;
+      const current = this.cards.get(card.id), host = this.configStore.get().hosts.find(h => h.id === bound.host.id);
+      return !this.stopped && current?.state === card.state && current.epoch === card.epoch && current.host === initial.host && current.worktreePath === initial.worktreePath && host?.enabled && (restored || hasSlot(host)) ? { card: current, target: bound } : null;
+    }
+    const ready = await this.readyHosts(repo);
+    const run = this.placementLock.then(async () => {
       const live = this.cards.get(card.id);
-      if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
-      const hasSlot = (host: HostConfig, occupied = this.occupiedSlots(card.id)) => [...occupied.values()].filter(slot => slot.host === host.id).length < host.maxConcurrentWorkers;
-      if (live.worktreePath) {
-        const bound = this.executionTarget(live);
-        if (!bound || !bound.host.enabled || !(await probeHost(bound.host)).reachable || this.targetStale(bound)) return null;
-        const current = this.cards.get(card.id), host = this.configStore.get().hosts.find(h => h.id === bound.host.id);
-        return !this.stopped && current?.state === live.state && current.epoch === live.epoch && current.host === live.host && current.worktreePath === live.worktreePath && host?.enabled && (restored || hasSlot(host)) ? { card: current, target: bound } : null;
-      }
-      const stillReady = (h: HostConfig) => h.enabled && readyKeys.get(h.id) === this.liveReviewKey(repo.id, h.id);
-      const eligible = this.configStore.get().hosts.filter(stillReady);
+      if (!live || live.worktreePath || live.state !== card.state || live.epoch !== card.epoch) return null;
+      const stillReady = (h: HostConfig) => h.enabled && ready.get(h.id)?.key === this.liveReviewKey(repo.id, h.id);
+      const eligible = this.configStore.get().hosts.filter(stillReady).map(host => ({ host, probe: ready.get(host.id)!.probe }));
       const choices = await choosePlacement(live, repo, eligible, () => {
         const active = this.occupiedSlots(live.id);
         return { active: [...active.values()], queued: this.cards.list({ state: "queued" }).filter(c => c.id !== live.id && !active.has(c.id)) };
@@ -2215,7 +2219,7 @@ export class FleetRuntime {
       if (this.stopped || current?.state !== card.state || current.epoch !== card.epoch || current.worktreePath) return null;
       const hosts = this.configStore.get().hosts, occupied = this.occupiedSlots(card.id);
       for (const choice of choices) {
-        const key = readyKeys.get(choice.host), chosen = hosts.find(h => h.id === choice.host);
+        const key = ready.get(choice.host)?.key, chosen = hosts.find(h => h.id === choice.host);
         if (!key || !chosen || !stillReady(chosen) || !hasSlot(chosen, occupied)) continue;
         const target: ExecutionTarget = { host: chosen, home: this.homeHost(repo), repoId: repo.id, key };
         if (choice.host === current.host) return { card: current, target };
