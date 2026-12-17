@@ -59,7 +59,7 @@ export default function BrowserView() {
   const resetZoom = () => { setZoom(false); setPan({ x: 0, y: 0 }); };
   const active = state?.tabs.find((t) => t.id === state.activeTabId), control = state?.controller === "captain";
   const ready = !disconnected && state?.status === "ready", canDrive = ready && control, live = ready && displayed === state.surface;
-  const status = control ? "You have control" : state?.handoff ? "Needs you" : ready ? "First Mate driving" : disconnected ? "Reconnecting" : state?.status === "error" ? "Offline" : "Starting";
+  const status = control ? "You have control" : state?.handoff ? "Needs you" : ready ? (state.worker ? `Card ${state.worker} driving` : "First Mate driving") : disconnected ? "Reconnecting" : state?.status === "error" ? "Offline" : "Starting";
   const sends = useRef(Promise.resolve()), waiting = useRef<BrowserInput[]>([]);
   const shown = useRef<string>(undefined);
   shown.current = canDrive && live ? displayed : undefined;

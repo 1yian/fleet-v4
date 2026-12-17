@@ -1,0 +1,34 @@
+import { readFileSync } from "node:fs";
+import { shellQuote } from "../runner/hosts.ts";
+
+const script = readFileSync(new URL("./worker.py", import.meta.url), "utf8");
+
+export function startWorkerBrowser(sshTarget: string | undefined, sharedPort?: number) {
+  const port = String(sharedPort ?? 0);
+  const forward = sharedPort ? ["-R", `127.0.0.1:${port}:127.0.0.1:${port}`] : [];
+  const proc = Bun.spawn(sshTarget ? [
+    "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", ...forward,
+    "--", sshTarget, `exec python3 -c ${shellQuote(script)} ${port}`,
+  ] : ["python3", "-c", script, port], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const ready = async () => {
+    const timer = setTimeout(() => proc.kill(), 25_000);
+    try {
+      const reader = proc.stdout.getReader();
+      let line = "";
+      while (!line.includes("\n")) {
+        const { value, done } = await reader.read();
+        if (done) throw Error((await new Response(proc.stderr).text()).trim().slice(0, 300) || "Could not start worker browser");
+        line += new TextDecoder().decode(value);
+      }
+      return JSON.parse(line) as Record<string, string>;
+    } finally { clearTimeout(timer); }
+  };
+  return {
+    env: ready(), exited: proc.exited,
+    async stop() {
+      proc.stdin.end();
+      const timer = setTimeout(() => proc.kill(), 8_000);
+      try { await proc.exited; } finally { clearTimeout(timer); }
+    },
+  };
+}

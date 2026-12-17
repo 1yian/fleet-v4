@@ -67,6 +67,7 @@ export interface DeployWatch {
   reason: "pending" | "landed" | "ended" | "unhealthy" | "timeout"; evidence: string;
 }
 export interface Card {
+  readonly sharedBrowser?: boolean;
   readonly watch?: DeployWatch | null;
   readonly id: string; readonly initiativeId: string | null; readonly initiativeSource: "auto" | "manual";
   readonly branchFrom: string | null; readonly mate: string; readonly title: string; readonly searchDescription: string; readonly body: string;

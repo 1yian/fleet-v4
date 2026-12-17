@@ -32,7 +32,7 @@ import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, InitiativeGrouping, type Drea
 import type { ModelRouter } from "../router/modelRouter.ts";
 import {
   bootstrapRemoteHost, createLocalWorkerExecutionEnv, createRemoteWorkerExecutionEnv, discoverGitReposOnHost,
-  inspectRepoOnHost, probeHost, provisionSkills, remoteAttachmentRefs, remoteCleanupScript, runHostCheck, runOnHost, shellQuote,
+  inspectRepoOnHost, probeHost, provisionWorker, remoteAttachmentRefs, remoteCleanupScript, runHostCheck, runOnHost, shellQuote,
   type DiscoveredPeer, type DiscoveredRepo, type HostProbeResult, type PeerDiscovery,
 } from "../runner/hosts.ts";
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
@@ -293,10 +293,17 @@ export class FleetRuntime {
     if (this.stopped) throw Error("Fleet stopped");
     return this.browserService ??= new BrowserService(this);
   }
-  isFirstMateToken(token: string) {
+  browserPrincipal(token: string) {
     const principal = this.axiTokens.get(token);
-    return principal?.role === "mate" && principal.mateId === "firstmate";
+    if (principal?.role === "mate") return principal;
+    if (principal?.role !== "worker") return;
+    const card = this.cards.get(principal.cardId);
+    if (card?.state !== "running" || card.epoch !== principal.epoch || card.conversationId !== principal.convId) return;
+    const meta = this.conversationMeta.get(principal.convId);
+    if (meta?.role === "worker" && meta.cardId === card.id) return { ...principal, card, host: this.workerHost(meta) };
   }
+
+  pauseBrowserWorker(convId: string) { this.terminateConvs.add(convId); }
 
   private sourceEnv = () => this.secretStore.getSourceEnv(this.configStore.get().sources.flatMap((s) => s.secrets));
 
@@ -308,6 +315,8 @@ export class FleetRuntime {
   private workerEnv(m: ConversationMeta, host: HostConfig, axiToken: string, secrets: Record<string, string>) {
     return {
       ...secrets,
+      BU_CDP_URL: "http://127.0.0.1:0", BU_CDP_WS: "", BU_NAME: `worker-${m.cardId}`,
+      FLEET_BROWSER_HOST: "", FLEET_BROWSER_PORT: "", FLEET_BROWSER_PROFILE: "",
       FLEET_CARD: m.cardId ?? "", FLEET_WORKTREE: m.worktreePath ?? "", FLEET_BRANCH: m.branchName ?? "",
       FLEET_API_URL: host.sshTarget ? this.diagnostics.getRemoteApiUrl() : this.diagnostics.getLocalApiUrl(), FLEET_AXI_TOKEN: axiToken,
     };
@@ -413,6 +422,7 @@ export class FleetRuntime {
     const firstMate = this.mateConversations.get("firstmate");
     if (firstMate !== undefined) this.bindMate(String(firstMate));
     beforeResume?.();
+    if (this.cards.browserLease()) void this.browser;
     await this.resumeWorkers();
     const retiredMates = [...this.mateConversations].filter(([mate]) => mate !== "firstmate");
     for (const [mate, id] of retiredMates) {
@@ -522,7 +532,7 @@ export class FleetRuntime {
         if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
         const stamped = this.stampAnchor(this.scrub(summary.trim()), anchor());
         const snapshotPlan = buildPlan ? this.buildPlanSnapshot(card) : null;
-        return this.cards.returnWorker(id, "firstmate", stamped, { approve, resumeWatch, snapshotPlan });
+        return this.cards.returnWorker(id, "firstmate", stamped, { approve, resumeWatch, snapshotPlan, sharedBrowser: opts?.sharedBrowser });
       },
       closeCard: (p, cardId, result) => {
         const ex = this.cards.get(cardId); if (!ex) return { status: "not_found", message: `Card ${cardLabel(cardId)} not found.` };
@@ -645,7 +655,7 @@ export class FleetRuntime {
     if (this.stopped) return;
     this.stopped = true;
     this.shutdown.abort();
-    this.browserService?.stop();
+    await this.browserService?.stop();
     for (const [mateId, history] of this.chatMessages) {
       const tools = this.getLiveStream(mateId).activeTools.filter((t) => t.status === "running").map((t) => t.summary);
       for (const saved of history.filter((m) => m.awaitingReply)) {
@@ -1177,6 +1187,7 @@ export class FleetRuntime {
     } finally {
       this.captainInboxes.delete(mateId); detachActivity?.(); this.activeTurnTools.delete(convKey);
       await watch.stop().catch(() => {});
+      if (mateId === "firstmate") this.browserService?.finishMateTurn();
       this.setLiveStream({ mateId, busy: false, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     }
   }
@@ -1378,6 +1389,7 @@ export class FleetRuntime {
       state,
       holder,
       project,
+      sharedBrowser: args.sharedBrowser,
       host: null,
       initiativeId,
       branchFrom: args.branchFrom ?? null,
@@ -1460,6 +1472,7 @@ export class FleetRuntime {
     const snapshotPlan = this.buildPlanSnapshot(existing);
     try {
       const updated = this.cards.dispatchExisting(existing.id, {
+        sharedBrowser: args.sharedBrowser,
         body: args.body !== undefined ? this.scrub(args.body) : undefined,
         title: args.title !== undefined ? this.scrub(args.title.trim()) : undefined,
         project: targetProject ?? null,
@@ -1813,7 +1826,7 @@ export class FleetRuntime {
     }
     for (const { settled, repo, owner, conversationId, branchName, worktreePath, key } of resumable) {
       if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath, branchName, key)) { await this.abortWorkerConversation(conversationId); continue; }
-      const skills = await provisionSkills(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
+      const skills = await provisionWorker(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
       const live = this.cards.get(settled.id);
       if (!live || live.state !== "running" || live.epoch !== settled.epoch || live.conversationId !== conversationId || live.branchName !== branchName || live.host !== settled.host || live.worktreePath !== worktreePath || this.liveReviewKey(repo.id, settled.host ?? "") !== key) {
         await this.abortWorkerConversation(conversationId);
@@ -1837,7 +1850,7 @@ export class FleetRuntime {
     for (let i = Math.min(card.captainMsgId ?? -1, archive.length - 1); i >= 0; i--) {
       if (archive[i]?.kind === "user") { dispatchCaptainMsgId = i; break; }
     }
-    this.conversationMeta.set(convKey, { role: "worker", skills, mateId: card.mate, charter: this.configStore.projectGuidance([repo]), memorySummary: "", cardId: card.id, repoId: repo.id, worktreePath, branchName, reviewKey, dispatchCaptainMsgId });
+    this.conversationMeta.set(convKey, { role: "worker", skills, mateId: card.mate, charter: this.configStore.projectGuidance([repo]), memorySummary: "", sharedBrowser: card.sharedBrowser, cardId: card.id, repoId: repo.id, worktreePath, branchName, reviewKey, dispatchCaptainMsgId });
     this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
     return dispatchCaptainMsgId;
   }
@@ -2196,7 +2209,7 @@ export class FleetRuntime {
       if (!unchanged()) { requeue(); return; }
       if (!verified && !await this.ensureWorkerReview(card, canonical, host, worktreePath, branchName, reviewed)) return;
       const title = displayCardRefs(card.title), brief = displayCardRefs(card.body);
-      const skills = await provisionSkills(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
+      const skills = await provisionWorker(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
       const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
@@ -2264,7 +2277,8 @@ export class FleetRuntime {
         const handoff = this.workerHandoff(card.id);
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
-        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
+        const handback = !step && card.sharedBrowser && handoff.findLast(e => e.by === "system:browser" && e.meta?.epoch === card.epoch);
+        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : handback ? [handback.text, ...chat.map(entry => entry.text)].join("\n\n") : buildPrompt(handoff, chat);
         const plan = step ? "" : planText;
         if (prompt === null) {
           return { text: [`Card ${cardLabel(card.id)}: ${title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${brief}`].join("\n\n"), plan, source };

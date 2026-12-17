@@ -24,6 +24,7 @@ export const DEFAULT_WAKE_GAP_MS = 15_000;
 export const WORKER_ACTIVE_LEASE_MS = 3 * 60_000, WORKER_TOOL_LEASE_MS = 15 * 60_000, MAX_WORKER_ATTEMPTS = 3;
 
 interface CreateCardInput {
+  readonly sharedBrowser?: boolean;
   readonly initiativeSource?: Card["initiativeSource"]; readonly id?: string; readonly initiativeId?: string | null;
   readonly branchFrom?: string | null; readonly mate: string; readonly title: string; readonly searchDescription?: string; readonly body: string;
   readonly state?: CardState; readonly holder?: string; readonly project?: string | null; readonly host?: string | null;
@@ -99,6 +100,8 @@ export class CardStore {
     addCol("cards", "running_since", "INTEGER");
     addCol("cards", "kind_source", "TEXT");
     addCol("cards", "worker_status", "TEXT");
+    addCol("cards", "shared_browser", "INTEGER NOT NULL DEFAULT 0");
+    addCol("cards", "browser_tabs_json", "TEXT");
     addCol("cards", "branch_rename_available", "INTEGER NOT NULL DEFAULT 0");
     addCol("cards", "pending_branch_name", "TEXT");
     addCol("cards", "watch_json", "TEXT");
@@ -156,6 +159,7 @@ export class CardStore {
   private nextId() { const c = `c-${++this.counter}`; return this.db.query("SELECT 1 FROM cards WHERE id = ?").get(c) ? `c-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}` : c; }
 
   private patchCard(id: string, cols: Record<string, string | number | null>): Card | null {
+    if (cols.state === "done" || cols.state === "held" || cols.state === "canceled" || cols.state === "watching") cols.shared_browser = 0;
     const entries = Object.entries(cols);
     this.db.query(`UPDATE cards SET ${[...entries.map(([k]) => `${k} = ?`), "updated_at = MAX(?, updated_at + 1)"].join(", ")} WHERE id = ?`).run(...entries.map(([, v]) => v), Date.now(), id);
     return this.get(id);
@@ -366,8 +370,8 @@ export class CardStore {
       const by = input.createdBy ?? input.mate;
       if (state === "held" && holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain.");
       const title = input.title.trim() || "Untitled card", searchDescription = (input.searchDescription ?? input.body.slice(0, 140)).trim().slice(0, 140);
-      this.db.query(`INSERT INTO cards (merge_approval, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
-        .run(id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.cardUi || (state === "held" && holder === "captain") ? uiJson(input.cardUi ?? undefined) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
+      this.db.query(`INSERT INTO cards (merge_approval, shared_browser, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
+        .run(input.sharedBrowser ? 1 : 0, id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.cardUi || (state === "held" && holder === "captain") ? uiJson(input.cardUi ?? undefined) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
       const card = this.get(id)!;
       this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${cardLabel(card.id)} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
       return card;
@@ -436,7 +440,7 @@ export class CardStore {
     })();
   }
 
-  dispatchExisting(id: string, opts: { readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
+  dispatchExisting(id: string, opts: { readonly sharedBrowser?: boolean; readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
     return this.db.transaction(() => {
       const card = this.get(id);
       if (!card) throw new Error(`Card ${cardLabel(id)} not found.`);
@@ -456,6 +460,7 @@ export class CardStore {
         search_description: nextSearch,
         body: nextBody,
         project: nextProject,
+        shared_browser: opts.sharedBrowser ? 1 : 0,
         needs_json: JSON.stringify(mergedNeeds),
         state: nextState,
         holder: nextHolder,
@@ -677,7 +682,7 @@ export class CardStore {
     })();
   }
 
-  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
+  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly sharedBrowser?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
     return this.db.transaction(() => {
       const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
       if (approve && resumeWatch) throw Error("Cannot combine --approve and --resume-watch");
@@ -702,7 +707,7 @@ export class CardStore {
         return updated;
       }
       this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
-      if (opts?.snapshotPlan) this.patchCard(id, { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) });
+      this.patchCard(id, { shared_browser: opts?.sharedBrowser ? 1 : 0, ...(opts?.snapshotPlan ? { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) } : {}) });
       return this.queue(id, { resetAttempts: true, holder: "worker" })!;
     })();
   }
@@ -817,6 +822,32 @@ export class CardStore {
 
   resurfaceExpiredSnoozes = (): Card[] => (this.db.query("SELECT id FROM cards WHERE state = 'held' AND snooze_until IS NOT NULL AND snooze_until <= ?").all(Date.now()) as Array<{ id: string }>).map((r) => this.unsnooze(r.id)).filter((c): c is Card => c !== null);
 
+  browserLease() {
+    const row = this.db.query("SELECT id, browser_tabs_json FROM cards WHERE browser_tabs_json IS NOT NULL").get() as { id: string; browser_tabs_json: string } | null;
+    if (row) return { cardId: row.id, tabs: new Set<string>(JSON.parse(row.browser_tabs_json)) };
+  }
+
+  saveBrowserTabs(id: string, tabs?: Set<string>) {
+    this.db.query("UPDATE cards SET browser_tabs_json = ? WHERE id = ?").run(tabs ? JSON.stringify([...tabs]) : null, id);
+  }
+
+  pauseForBrowser(worker: Card, inbox: CreateCardInput) {
+    return this.db.transaction(() => {
+      const handoff = this.create(inbox);
+      this.addNeeds(worker.id, [handoff.id]);
+      this.queue(worker.id, { resetAttempts: true });
+      return handoff;
+    })();
+  }
+
+  handBackBrowser(id: string, workerId: string, note: string) {
+    this.db.transaction(() => {
+      const closed = this.closeCard(id, `Browser handed back to card ${cardLabel(workerId)}.`, "captain");
+      const worker = closed?.unlocked.find(card => card.id === workerId);
+      if (worker) this.addEntry(workerId, { by: "system:browser", kind: "status", text: note, meta: { epoch: worker.epoch + 1 } });
+    })();
+  }
+
   private unlockDependents(id: string): Card[] {
     const unlocked: Card[] = [];
     for (const dep of this.listDependents(id)) {
@@ -887,6 +918,7 @@ export class CardStore {
     const workerStatus: WorkerStatus = rawWs === "working" || rawWs === "in-review" || rawWs === "ready-to-merge" ? rawWs : null;
     return {
       id: r.id as string, initiativeId: (r.initiative_id as string | null) ?? null, initiativeSource: r.initiative_source === "manual" ? "manual" : "auto",
+      sharedBrowser: Boolean(r.shared_browser),
       branchFrom: (r.branch_from as string | null) ?? null, mate: r.mate as string, title: r.title as string, searchDescription: (r.search_description as string) ?? "",
       body: (r.body as string) ?? "", state: r.state as CardState, holder: r.holder as string, project: (r.project as string | null) ?? null,
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,

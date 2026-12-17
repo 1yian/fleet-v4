@@ -389,10 +389,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (url.pathname === "/api/service-check") listener.timeout(req, 0);
       if (url.pathname.startsWith("/api/browser/")) {
         const path = url.pathname.slice("/api/browser/".length);
-        if (path === "handoff") {
-          const token = /^Bearer (.+)$/iu.exec(req.headers.get("authorization") ?? "")?.[1];
-          if (!token || !runtime.isFirstMateToken(token)) return Response.json({ error: "First Mate required" }, { status: 403 });
-        } else {
+        if (path !== "handoff" && path !== "connect") {
           let origin = req.headers.get("origin");
           if (!origin && req.method === "GET") try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch {}
           if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });

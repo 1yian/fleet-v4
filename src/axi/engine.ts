@@ -26,13 +26,14 @@ export interface CreateCardAxiArgs {
   readonly title?: string; readonly body?: string; readonly project?: string;
   readonly branchFrom?: string; readonly needs?: readonly string[]; readonly blocks?: readonly string[]; readonly initiativeId?: string;
   readonly summary?: string; readonly openui?: string;
-  readonly ask?: boolean; readonly dispatch?: boolean; readonly forceAsk?: boolean;
+  readonly ask?: boolean; readonly dispatch?: boolean; readonly sharedBrowser?: boolean; readonly forceAsk?: boolean;
 }
 export interface UpdateCardAxiArgs {
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
   readonly summary?: string; readonly openui?: string;
 }
 export interface DispatchCardAxiArgs {
+  readonly sharedBrowser?: boolean;
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
   readonly branchFrom?: string; readonly needs?: readonly string[];
 }
@@ -53,7 +54,7 @@ export interface AxiBackend {
   readonly askCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AskCardAxiArgs) => Promise<ActionReply>;
   readonly assignInitiative: (cardId: string, initiativeId: string | null) => Card | null;
   readonly addNeeds: (cardId: string, needs: readonly string[]) => ActionReply;
-  readonly returnWorker: (id: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly buildPlan?: boolean }) => Promise<Card> | Card;
+  readonly returnWorker: (id: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly buildPlan?: boolean; readonly sharedBrowser?: boolean }) => Promise<Card> | Card;
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
@@ -152,7 +153,7 @@ function renderCardDetail(detail: NonNullable<ReturnType<AxiBackend["getCardDeta
   });
   return {
     card: {
-      id: cardLabel(card.id), title: displayCardRefs(card.title), state: card.state, ...(card.workerStatus ? { worker_status: card.workerStatus } : {}), holder: card.holder,
+      id: cardLabel(card.id), title: displayCardRefs(card.title), state: card.state, ...(card.workerStatus ? { worker_status: card.workerStatus } : {}), holder: card.holder, ...(card.sharedBrowser ? { browser: "shared" } : {}),
       project: card.project ?? "none", branch: card.branchName ?? "none", ...(card.prUrl ? { pr: card.prUrl } : {}),
       ...(card.captainMsgId !== null && card.captainMsgId >= 0 ? { captain_msg_id: card.captainMsgId } : {}),
       ...(card.watch ? { deployment: card.watch } : {}),
@@ -260,6 +261,7 @@ async function runDreamerAxi(principal: Extract<AxiPrincipal, { readonly role: "
   return usageErr(`unknown command '${cmd}' (valid: cards, card, status, alert)`, topHelp);
 }
 
+const sharedBrowserFlag = ["boolean", "Let this dispatch lease Fleet's signed-in Chrome instead of isolated Chrome"] as const;
 const CARD_VISUAL_FLAGS: FlagMap = {
   summary: ["string", "Plain text summary, wrapped in OpenUI if no program is given"],
   openui: ["string", "OpenUI Lang program for the card body"],
@@ -285,10 +287,12 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       initiative: ["string", "Initiative id"],
       ask: ["boolean", "Put the card in the captain's Inbox (holder=captain)"],
       dispatch: ["boolean", "Immediately dispatch a worker on this card"],
+      "shared-browser": sharedBrowserFlag,
       "force-ask": ["boolean", "Bypass repeat-decision gate when --ask is used"],
       ...CARD_VISUAL_FLAGS,
     }, { repo: "project", need: "needs" });
     if (!p.ok) return p.res;
+    if (p.f["shared-browser"] && !p.f.dispatch) return usageErr("--shared-browser requires --dispatch.", p.help);
     if (p.f.ask && p.f.dispatch) return usageErr("Use either --ask or --dispatch, not both.", p.help);
     const blocks = p.f.blocks as string[] | undefined;
     if (blocks?.length && p.f.dispatch) return usageErr("Cannot combine --blocks with --dispatch.", p.help);
@@ -314,6 +318,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       openui: visualParsed.value,
       ask: Boolean(p.f.ask),
       dispatch: Boolean(p.f.dispatch),
+      sharedBrowser: Boolean(p.f["shared-browser"]),
       forceAsk: Boolean(p.f["force-ask"]),
     });
     return reply.status === "failed" && !p.f.ask ? cmdErr(displayCardRefs(reply.message), `Run \`${bin} status\` to list configured projects`) : cardResult(reply);
@@ -346,6 +351,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   if (sub === "dispatch") {
     const p = parseCardCmd(args, `${bin} card dispatch <card_id> [--body "..."] [--project <id>] [flags]`, "Dispatch a worker on an existing card (snapshots its approved visual plan and selections).", {
       body: ["string", "Short worker brief: locked decisions, review overrides and ## Out of scope"],
+      "shared-browser": sharedBrowserFlag,
       title: ["string", "Updated short title"],
       project: ["string", "Project id"],
       "branch-from": ["string", "Card id to branch from"],
@@ -354,6 +360,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
     const reply = await backend.dispatchCard(principal, {
+      sharedBrowser: Boolean(p.f["shared-browser"]),
       cardId: p.pos[0],
       body: p.f.body as string | undefined,
       title: p.f.title as string | undefined,
@@ -389,6 +396,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   if (sub === "return") {
     const p = parseCardCmd(args, `${bin} card return <card_id> --summary "..." [--approve | --resume-watch | --build-plan]`, "Return a held card to its worker with guidance", {
       approve: ["boolean", "Approve this worker to merge the reviewed PR"],
+      "shared-browser": sharedBrowserFlag,
       "resume-watch": ["boolean", "Re-park a timeout-blocked deployment watch with a fresh deploy timeout"],
       "build-plan": ["boolean", "Resume the investigating worker to build the plan the captain just approved on this card"],
       summary: ["string!", "Decision, answer, or guidance"],
@@ -396,7 +404,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
     try {
-      const card = await backend.returnWorker(p.pos[0], p.f.summary as string, { approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true, buildPlan: p.f["build-plan"] === true });
+      const card = await backend.returnWorker(p.pos[0], p.f.summary as string, { sharedBrowser: Boolean(p.f["shared-browser"]), approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true, buildPlan: p.f["build-plan"] === true });
       return ok({ status: "returned", card: cardLabel(card.id), state: card.state, holder: card.holder });
     } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
   }
