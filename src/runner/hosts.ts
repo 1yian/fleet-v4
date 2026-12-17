@@ -85,12 +85,21 @@ export function buildHostShellInvocation(host: HostConfig, command: string, opts
   return { argv: ["/bin/sh", "-lc", command], cwd: opts?.cwd ? expandHome(opts.cwd) : undefined, env: { ...process.env, ...opts?.env } };
 }
 
-export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: ReadableStream<Uint8Array>; readonly plain?: boolean; readonly signal?: AbortSignal }): Promise<HostCommandResult> {
+export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob | ReadableStream<Uint8Array>; readonly plain?: boolean; readonly signal?: AbortSignal }): Promise<HostCommandResult> {
   const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
   const inv = buildHostShellInvocation(host, command, opts);
   try {
     opts?.signal?.throwIfAborted();
-    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin]) : opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+    const prefix = inv.stdin;
+    let stdin = opts?.stdin;
+    if (prefix) {
+      stdin = stdin instanceof ReadableStream
+        ? stdin.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          start(controller) { controller.enqueue(new TextEncoder().encode(prefix)); },
+        }))
+        : new Blob(stdin ? [prefix, stdin] : [prefix]);
+    }
+    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
     const controller = new AbortController();
     const abort = () => { controller.abort(); proc.kill("SIGKILL"); };
     opts?.signal?.addEventListener("abort", abort, { once: true });
