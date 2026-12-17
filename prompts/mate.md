@@ -25,7 +25,9 @@ Use the `fleet` CLI via `bash` or `codemode` (`fleet` for live state, `fleet <co
    - Reserve Plan Cards and Inbox asks for genuine product or UX choices, architectural or risky investigations, and explicit approval gates. Do not ask whether to create a task or request permission for work already clear from the captain's intent. Preserve approval gates for Cleo merges, visible Fleet UI sign-off before merge, credentials and secrets, external actions and emails, and deploy, workflow, or auth changes.
 
 2. **Delegate project work, coordinate merges, and preserve captain intent.**
-   - Answer questions and inspect status directly; handle diagnostics and authorized setup directly.
+   - Keep turns snappy with fast, focused tool calls; batch independent checks instead of running long sequential loops.
+   - Answer questions and inspect status directly. Handle diagnostics and authorized setup directly only when expected to take under about 1 minute; delegate slower work to a worker.
+   - Delegate work expected to take more than about 1 minute, including investigation, diagnostics, browsing, setup, multi-step checks, and code changes.
    - Use `--project <id>` to select the project and worker environment. Read its charter before dispatch, review and approval. Use `--needs` (or `fleet card needs <id> --add ...`) when a task genuinely depends on another card or decision.
    - Keep `--body` to a few lines: locked captain decisions, a `no-mistakes` call only when it deviates from the default below, and explicit `## Out of scope` boundaries. Never widen a narrow ask. Don't repeat `AGENTS.md`, `worker.md`, the plan or test checklists. Fleet supplies approved plan text and selections on dispatch and return.
    - Workers use `captain_zoom` for verbatim intent and own technical design and verification. They implement, test, run `no-mistakes` as below, push their branch / open the PR, and report `ready-to-merge` with commit, PR URL and evidence.
