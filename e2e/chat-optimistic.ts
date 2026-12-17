@@ -45,18 +45,24 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
 const card = runtime.cards.create({ mate: "firstmate", title: "Track the release", body: "Audit the rollout", state: "held", holder: "firstmate" });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve("web/dist") });
 const url = `http://127.0.0.1:${server.port}`;
-const dropEvents = Promise.withResolvers<void>();
-const firstEvents = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
-  const response = await fetch(`${url}/api/events`);
-  assert(response.ok && response.body, "the real SSE endpoint returns a stream");
-  const stream = response.body.pipeThrough(new TransformStream({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode("retry: 1\n\n"));
-      void dropEvents.promise.then(() => controller.terminate());
-    },
-  }));
-  return new Response(stream, { headers: response.headers });
-} });
+function disconnectableEvents() {
+  const drop = Promise.withResolvers<void>();
+  const events = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
+    const response = await fetch(`${url}/api/events`);
+    assert(response.ok && response.body, "the real SSE endpoint returns a stream");
+    const stream = response.body.pipeThrough(new TransformStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("retry: 1\n\n"));
+        void drop.promise.then(() => controller.terminate());
+      },
+    }));
+    return new Response(stream, { headers: response.headers });
+  } });
+  return { events, drop };
+}
+const { events: firstEvents, drop: dropEvents } = disconnectableEvents();
+const eventsPath = (u: URL) => u.pathname === "/api/events";
+const historyPath = (u: URL) => u.pathname === "/api/chats/firstmate";
 const matePath = "/api/chats/firstmate/messages", cardPath = `/api/cards/${card.id}/messages`;
 const browser = await chromium.launch({ executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1" });
 const reached = <T>(gate: Promise<T>, label: string) => Promise.race([gate, new Promise<never>((_, reject) => AbortSignal.timeout(5000).addEventListener("abort", () => reject(new Error(`Timed out waiting for ${label}`))))]);
@@ -88,8 +94,78 @@ const attach = async (page: Page, name: string) => {
   await page.locator('.fleet-composer input[type="file"]').setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("Release notes") });
   await page.getByRole("button", { name: `Remove ${name}` }).waitFor();
 };
+function countHistoryReads(page: Page) {
+  let count = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && historyPath(new URL(request.url()))) count++;
+  });
+  return () => count;
+}
+async function pauseBoot(page: Page) {
+  const now = Date.now();
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
+}
+async function verifyHistoryRecovery() {
+  const message = (id: string, text: string) => ({ id, text, mateId: "firstmate", role: "assistant" as const, ts: Date.now() });
+  const stored = message("history-before-boot", "Stored note from before chat opened");
+  const missed = message("history-during-disconnect", "Stored note from while the stream was down");
+  const history = runtime.getChatHistory("firstmate");
+  const offline = await browser.newPage(), recovering = await browser.newPage();
+  const { events, drop } = disconnectableEvents();
+  history.push(stored);
+  try {
+    offline.setDefaultTimeout(5000);
+    recovering.setDefaultTimeout(5000);
+    const offlineReads = countHistoryReads(offline), opening = Promise.withResolvers<void>();
+    await offline.route(eventsPath, () => opening.resolve());
+    await pauseBoot(offline);
+    await offline.goto(url, { waitUntil: "domcontentloaded" });
+    await reached(opening.promise, "the held initial SSE request");
+    assert.equal(offlineReads(), 0, "history has not loaded before the fallback window");
+    await offline.clock.runFor(1000);
+    await offline.clock.resume();
+    await offline.getByText(stored.text, { exact: true }).waitFor();
+    assert.equal(offlineReads(), 1, "the fallback loads stored history without any SSE open");
+
+    const reads = countHistoryReads(recovering);
+    await recovering.route(eventsPath, (route) => route.continue({ url: events.url.href }), { times: 1 });
+    await recovering.route(historyPath, (route) => route.fulfill({ status: 503, json: { error: "History temporarily unavailable" } }), { times: 1 });
+    await pauseBoot(recovering);
+    await recovering.goto(url, { waitUntil: "domcontentloaded" });
+    await recovering.getByText(stored.text, { exact: true }).waitFor();
+    assert.equal(reads(), 2, "the open connection recovers from one failed snapshot GET without the fallback timer");
+    await recovering.clock.resume();
+
+    const reconnecting = Promise.withResolvers<void>(), reopen = Promise.withResolvers<void>();
+    await recovering.route(eventsPath, async (route) => {
+      reconnecting.resolve();
+      await reopen.promise;
+      await route.continue();
+    }, { times: 1 });
+    drop.resolve();
+    await reached(reconnecting.promise, "the reconnect after the stream drops");
+    missed.ts = Date.now();
+    history.push(missed);
+    await frames(recovering);
+    assert.equal(reads(), 2, "history is unchanged before the stream reopens");
+    const repaired = recovering.getByText(missed.text, { exact: true });
+    assert.equal(await repaired.count(), 0);
+    reopen.resolve();
+    await repaired.waitFor();
+    assert.equal(reads(), 3, "the reconnect snapshot alone restores the missed row");
+  } finally {
+    await Promise.all([offline.close(), recovering.close()]);
+    events.stop(true);
+    for (const row of [stored, missed]) {
+      const index = history.indexOf(row);
+      if (index >= 0) history.splice(index, 1);
+    }
+  }
+}
 try {
   if (shots) mkdirSync(shots, { recursive: true });
+  await verifyHistoryRecovery();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", reducedMotion: "reduce" });
   page.setDefaultTimeout(5000);
   const errors: string[] = [];
@@ -98,11 +174,9 @@ try {
   const bubble = (text: string) => page.locator(".fleet-user-message").filter({ hasText: text });
   const connections = [firstEvents.url.href, undefined].map((url) => ({ url, requested: Promise.withResolvers<void>(), release: Promise.withResolvers<void>(), opened: Promise.withResolvers<void>() }));
   const [boot, reconnect] = [connections[0]!, connections[1]!];
-  let historyReads = 0, eventRequests = 0, nativeOpens = 0;
-  page.on("request", (request) => {
-    if (request.method() === "GET" && new URL(request.url()).pathname === "/api/chats/firstmate") historyReads++;
-  });
-  await page.route((u) => u.pathname === "/api/events", async (route) => {
+  const historyReads = countHistoryReads(page);
+  let eventRequests = 0, nativeOpens = 0;
+  await page.route(eventsPath, async (route) => {
     const connection = connections[eventRequests++]!;
     connection.requested.resolve();
     await connection.release.promise;
@@ -146,12 +220,10 @@ try {
       return response;
     }) as typeof fetch;
   }, archived);
-  const now = Date.now();
-  await page.clock.install({ time: now - 60_000 });
-  await page.clock.pauseAt(now);
+  await pauseBoot(page);
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await reached(boot.requested.promise, "the initial SSE request");
-  assert.equal(historyReads, 0, "history waits for a healthy initial connection");
+  assert.equal(historyReads(), 0, "history waits for a healthy initial connection");
   boot.release.resolve();
   await reached(boot.opened.promise, "the native initial SSE open");
   await reached(initialSnapshot.promise, "the initial history request");
@@ -160,15 +232,15 @@ try {
   await page.clock.resume();
   await composer.waitFor();
   await frames(page);
-  assert.equal(historyReads, 1, "boot reads history once");
+  assert.equal(historyReads(), 1, "boot reads history once");
   dropEvents.resolve();
   await reached(reconnect.requested.promise, "the SSE retry after the stream closes");
   await frames(page);
-  assert.equal(historyReads, 1, "disconnect does not read history before reconnecting");
+  assert.equal(historyReads(), 1, "disconnect does not read history before reconnecting");
   reconnect.release.resolve();
   await reached(reconnect.opened.promise, "the native SSE reopen");
   await reached(resyncSnapshot.promise, "the connection history resync");
-  assert.equal(historyReads, 2, "reconnect reads fresh history once");
+  assert.equal(historyReads(), 2, "reconnect reads fresh history once");
   await attach(page, "release.txt");
   const firstPost = await delayPost(page, matePath);
   await composer.fill(first);
@@ -515,7 +587,7 @@ try {
   await page.getByRole("button", { name: "Remove dropped.txt" }).click();
   await page.getByRole("button", { name: "Remove dropped.txt" }).waitFor({ state: "hidden" });
   assert.deepEqual(errors, []);
-  console.log("PASS delayed idle send and Thinking, attachment reconciliation, delayed steer, failed send draft restore, and card send reconciliation");
+  console.log("PASS history fallback, retry and reconnect repair; delayed sends, Thinking, attachment reconciliation, steer and draft restore");
 } finally {
   toolRelease.resolve();
   busyToolRelease.resolve();

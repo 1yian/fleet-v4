@@ -1,6 +1,6 @@
 import type { AccountStatus, BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
 
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 

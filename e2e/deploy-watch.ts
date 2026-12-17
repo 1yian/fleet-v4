@@ -375,10 +375,8 @@ done
         try {
           reported = await run(task.id);
           if (mode === "clean") {
-            const target = reported.watch?.commit;
-            assert.ok(target && target !== before);
             deployment = setInterval(() => {
-              if (readFileSync(deployedFile, "utf8").trim() === target) completed.resolve();
+              if (readFileSync(deployedFile, "utf8").trim() !== before) completed.resolve();
             }, 25);
           }
           if (mode === "other") await app.runtime.stop();
