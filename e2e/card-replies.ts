@@ -667,7 +667,9 @@ try {
   await waitUntil(() => optchatVerbatimEntries(fixture!.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${expectedCardLabel(detailCard.id)} · ${detailTitle}\n${detailAnswer}`)), "archive contains only the submitted reply");
   assert(!optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.includes(formDraft)), "Draft-only state does not reach the archive");
   assert.equal(fixture.runtime.getChatHistory("firstmate").find((msg) => msg.cardReply?.id === detailCard.id)?.text, detailAnswer);
-  const pinCard = fixture.runtime.cards.create({ mate: "firstmate", title: pinTitle, body: pinSummary, state: "held", holder: "captain", cardUi: { summary: pinSummary, uiState: {} } });
+  const pinCard = fixture.runtime.cards.create({ mate: "firstmate", title: pinTitle, body: pinSummary, state: "held", holder: "captain", cardUi: {
+    summary: pinSummary, uiState: {}, openui: `$owner = "Dana"\nroot = Col([Markdown(${JSON.stringify(pinSummary)}), SegmentedControl($owner, ["Dana", "Sam"], true)])`,
+  } });
   await page.clickText(nav, "Inbox");
   await page.clickText("main article h3", pinTitle);
   await page.clickText('[role=dialog] button[role="switch"]', "Annotate");
@@ -677,12 +679,36 @@ try {
   await page.clickText("button", "Add pin");
   await page.waitForText(pinComment);
   await page.clickText("[role=dialog] button", "Inspect");
+  await page.waitForText("1 pending pin");
+  assert.equal(await page.eval<boolean>(`document.querySelector('main').innerText.includes(${JSON.stringify(pinComment)})`), false, "Only the pin count appears in the transcript");
+  await page.clickText('main article button[aria-haspopup="dialog"]', "1 pending pin");
   await page.waitForText(pinComment);
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
+  const pinFile = "rollback-notes.txt";
+  await page.eval(`(() => {
+    const input = document.querySelector('main .fleet-composer input[type=file]');
+    const data = new DataTransfer();
+    data.items.add(new File(["Backup owner notes"], ${JSON.stringify(pinFile)}, { type: "text/plain" }));
+    input.files = data.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await page.waitForText(pinFile);
+  await page.clickText('main button[aria-label="Send message"]', "");
+  await page.waitForSelector(`[role=dialog] button[aria-label="Remove ${pinFile}"]`);
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
   await page.fill('textarea[aria-label="Send decision to First Mate"]', pinNote);
   await page.clickText('main button[aria-label="Send message"]', "");
-  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(pinCard.id)} `) && text.includes(pinComment) && text.endsWith(pinNote)), "First Mate receives the pins with the detail composer reply");
-  assert.equal((fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.by === "captain" && entry.kind === "reply")?.meta?.annotations as unknown[] | undefined)?.length, 1, "A pin added in the Inbox survives into the detail composer feedback");
-  assert.equal(fixture.runtime.cards.get(pinCard.id)?.holder, "captain", "Annotated feedback from the detail composer keeps the card open like the card form");
+  await page.waitFor(`document.querySelector('[role=dialog] [aria-label="Decision reply"]')?.value === ${JSON.stringify(pinNote)}`, "Send opens the decision with the typed reply");
+  assert.equal(await page.eval<boolean>(`Array.from(document.querySelectorAll('main .fleet-user-message')).some(el => el.innerText.includes(${JSON.stringify(pinNote)}))`), false, "Opening review does not post a transcript bubble");
+  assert.equal(fixture.runtime.cards.listEntries(pinCard.id).filter((entry) => entry.by === "captain").length, 0, "Reviewing files, text, and pins does not send them");
+  await page.waitForSelector(`[role=dialog] button[aria-label="Remove ${pinFile}"]`);
+  await page.waitForText(pinComment);
+  await page.clickText('[role=dialog] button[type=submit]', "Send");
+  await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(pinCard.id)} `) && text.includes(pinComment) && text.includes(pinNote)), "First Mate receives the pins with the reviewed reply");
+  const pinEntry = fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.by === "captain" && entry.kind === "reply");
+  assert.deepEqual((pinEntry?.meta?.attachments as { name: string }[] | undefined)?.map(({ name }) => name), [pinFile]);
+  assert.equal((pinEntry?.meta?.annotations as unknown[] | undefined)?.length, 1, "A pin added in the Inbox survives review and submission");
+  assert.equal(fixture.runtime.cards.get(pinCard.id)?.holder, "captain", "Annotated feedback keeps the card open");
   const writeWithoutSse = (write: (cards: CardStore) => Card | null) => {
     const writer = new CardStore(home, new EventBus(), () => {}, (text) => text);
     try { assert(write(writer)); } finally { writer.close(); }
@@ -709,16 +735,48 @@ try {
     };
   })()`);
   const deliveredState = (cardId: string, state: string) => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(cardId)} `) && text.includes(`Interactive state: {"$target":"${state}"}`));
-  const frozenTitle = "Confirm the lagging target", frozenLabel = "Confirm lagging";
-  const frozenCard = fixture.runtime.cards.create({ mate: "firstmate", title: frozenTitle, body: "Confirm the lagging target.", state: "held", holder: "captain", cardUi: targetUi(frozenLabel) });
-  await openDetail(frozenTitle, frozenLabel);
+  const refreshedTitle = "Review the updated target", refreshedLabel = "Confirm updated target", reviewText = "Go with the reviewed target";
+  const refreshedCard = fixture.runtime.cards.create({ mate: "firstmate", title: refreshedTitle, body: "Confirm the updated target.", state: "held", holder: "captain", cardUi: targetUi(refreshedLabel) });
+  const activeTarget = (label: string) => `Array.from(document.querySelectorAll('[role=dialog] button[aria-checked="true"]')).some(b => b.innerText.trim() === ${JSON.stringify(label)})`;
+  await openDetail(refreshedTitle, refreshedLabel);
+  await page.waitFor(activeTarget("staging"), "The original staging selection is visible");
   await page.clickSelector('[role=dialog] button[aria-label="Close"]');
-  await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; window.fetch = (url, init) => /\\/api\\/(bootstrap|cards\\/[^/]+\\/summary)/.test(String(url)) ? new Promise(() => {}) : send(url, init); })()`);
-  writeWithoutSse((cards) => cards.updateUiState(frozenCard.id, { $target: "production" }));
-  await page.fill('textarea[aria-label="Send decision to First Mate"]', "Go with what I see");
-  await page.clickText('main button[aria-label="Send message"]', "");
-  await waitUntil(() => deliveredState(frozenCard.id, "staging"), "The detail composer records the state the captain saw, not a newer value from another tab");
-  await page.eval("window.fetch = window.nativeFetch");
+  const refreshedPreview = "The release target changed in another session.";
+  const updatedTarget = fixture.runtime.cards.updateCardUi(refreshedCard.id, { uiState: { $target: "production" }, summary: refreshedPreview });
+  assert.equal(updatedTarget?.cardUi?.promptId, refreshedCard.cardUi?.promptId, "The refresh updates the same prompt");
+  await page.waitForText(refreshedPreview);
+  const detailComposer = 'textarea[aria-label="Send decision to First Mate"]';
+  await page.fill(detailComposer, reviewText);
+  await page.pressEnter(detailComposer);
+  await page.waitFor(activeTarget("production"), "Enter opens review with the refreshed production selection");
+  assert.equal(await page.eval(`document.querySelector('[role=dialog] [aria-label="Decision reply"]').value`), reviewText);
+  assert.equal(fixture.runtime.cards.listEntries(refreshedCard.id).filter((entry) => entry.by === "captain").length, 0, "Production is not approved until reviewed");
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
+  const dictatedText = "after the backup";
+  await page.eval(`(() => {
+    window.nativeFetch ??= window.fetch;
+    const send = window.nativeFetch;
+    window.fetch = (url, init) => url === "/api/voice/route" ? Promise.resolve(Response.json({ route: "test" }))
+      : url === "/api/voice/transcribe" ? Promise.resolve(Response.json({ text: ${JSON.stringify(dictatedText)} })) : send(url, init);
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext(), source = audio.createOscillator(), output = audio.createMediaStreamDestination();
+      source.connect(output);
+      source.start();
+      const track = output.stream.getAudioTracks()[0], stop = track.stop.bind(track);
+      track.stop = () => { stop(); void audio.close(); };
+      return output.stream;
+    };
+  })()`);
+  await page.clickSelector('main button[aria-label="Dictate message"]');
+  await page.waitForSelector('main button[aria-label="Send dictated message"]');
+  await page.clickSelector('main button[aria-label="Send dictated message"]');
+  const reviewedReply = `${reviewText} ${dictatedText}`;
+  await page.waitFor(`document.querySelector('[role=dialog] [aria-label="Decision reply"]')?.value === ${JSON.stringify(reviewedReply)}`, "Dictated send opens review and preserves the existing reply");
+  await page.eval("window.fetch = window.nativeFetch; delete navigator.mediaDevices.getUserMedia;");
+  assert.equal(fixture.runtime.cards.listEntries(refreshedCard.id).filter((entry) => entry.by === "captain").length, 0, "Dictating does not bypass review");
+  await page.clickText('[role=dialog] button[type=submit]', "Send");
+  await waitUntil(() => deliveredState(refreshedCard.id, "production"), "Only the dialog sends the reviewed production selection");
+  assert.deepEqual(fixture.runtime.cards.listEntries(refreshedCard.id).filter((entry) => entry.by === "captain").map(({ kind, text }) => ({ kind, text })), [{ kind: "decision", text: reviewedReply }]);
   const quotedTitle = "Held worker card with a quoted program", quotedProgram = 'root = Col([Title("Quoted worker program")])';
   const quotedCard = fixture.runtime.cards.create({ mate: "firstmate", title: quotedTitle, body: "A worker quoted a program.", state: "held", holder: "captain", cardUi: { uiState: {} } });
   fixture.runtime.cards.addEntry(quotedCard.id, { by: "worker", kind: "reply", text: quotedProgram });

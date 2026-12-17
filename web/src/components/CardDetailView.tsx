@@ -9,7 +9,6 @@ import { retryClientId, submissionKey, submitOnce } from "../promptSubmissions.t
 import { syncServerClock } from "../liveStream.ts";
 import { unsubmittedPinsAndEdits } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
-import { AnnotationsTray, useReview } from "./annotationSurface.tsx";
 import { CardDialog } from "./CardDialog.tsx";
 import { ChatCard, ChatCardPreview, ChatView } from "./ChatView.tsx";
 import { CardRefreshNotice, DecisionCardSurface, decisionDraftKey, submittedCardState, useDecisionDraft } from "./DecisionCardSurface.tsx";
@@ -214,7 +213,6 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
   const draftKey = decisionDraftKey(cardId, promptId);
   const decisionDraft = useDecisionDraft(draftKey, isCaptainHeld && !readOnly), clearDecisionDraft = decisionDraft.patch;
-  const review = useReview(decisionDraft.annotations);
   const [open, setOpen] = useState<"decision" | "plan">(), planHeading = useId();
   const submissionFor = (text: string, attachments?: string[]) => {
     const pins = decisionDraft.getSnapshot().pins ?? [];
@@ -258,7 +256,9 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <p key="transcript-status" role="status" className="text-center text-[13px] text-[var(--text-muted)]">{notice}</p> });
   }
   const { plan } = card;
+  const openDecision = () => setOpen("decision");
   const dismiss = () => setOpen(undefined);
+  const reviewRequired = Boolean(isCaptainHeld && card.cardUi?.openui && Object.keys(submittedCardState(card, decisionDraft.draft)).length);
   const notice = readOnly && <CardRefreshNotice retry={failed ? retry : undefined} />;
   let dialog: ReactElement | undefined;
   if (plan?.openui) {
@@ -281,8 +281,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     </CardDialog>;
   }
   if (isCaptainHeld || card.cardUi?.openui) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <ChatCard key={card.id} card={card} onOpen={() => setOpen("decision")} /> });
-    if (!readOnly && review.pins.length) inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <AnnotationsTray key="pending-annotations" review={review} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <ChatCard key={card.id} card={card} onOpen={openDecision} pendingPins={readOnly ? 0 : decisionDraft.annotations.pins.length} /> });
     if (open === "decision") dialog = <DecisionCardSurface card={card} onDismiss={dismiss} readOnly={readOnly} notice={notice} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} />;
   }
 
@@ -300,7 +299,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       hasEarlier={Boolean(conversationId && earlier !== null)}
       onEarlier={loadEarlier}
       historyHead={rows[0]?.id}
-      onSend={readOnly ? undefined : handleSend}
+      onSend={readOnly || reviewRequired ? undefined : handleSend}
+      onReviewDraft={!readOnly && reviewRequired ? openDecision : undefined}
       retryClientId={retryId}
       onStop={readOnly ? undefined : handleStop}
       onOpenCard={onOpenCard}
