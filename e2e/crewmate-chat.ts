@@ -1,3 +1,4 @@
+import { expectedCardLabel } from "./expectedCardLabel.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -195,7 +196,7 @@ try {
 
   await page.clickSelector(`aside [data-card-id="${runningCard.id}"] button[title]`);
   await page.waitFor(`document.querySelector("main header h1")?.textContent === ${JSON.stringify(runningCard.title)}`, "Running crewmate header");
-  await page.waitForSelector(`textarea[placeholder="Message ${runningCard.id}..."]`);
+  await page.waitForSelector(`textarea[placeholder="Message ${expectedCardLabel(runningCard.id)}..."]`);
   await page.waitForSelector('button[aria-label="Stop"]');
   const runningText = await page.eval<string>('document.querySelector("main").innerText');
   for (const banned of ["Worker trace", "Summary", "Read only", "Loaded activity", "Load earlier activity"]) {
@@ -203,7 +204,7 @@ try {
   }
   await page.waitFor('document.querySelector("main").innerText.includes("$ curl")', "Running crewmate live tool row");
 
-  const workerPath = `/api/cards/${runningCard.id}/messages`, workerPrompt = "Also check Safari dark mode", workerDraft = `textarea[placeholder="Message ${runningCard.id}..."]`;
+  const workerPath = `/api/cards/${runningCard.id}/messages`, workerPrompt = "Also check Safari dark mode", workerDraft = `textarea[placeholder="Message ${expectedCardLabel(runningCard.id)}..."]`;
   await interruptNextSend(workerPath, false);
   await page.fill(workerDraft, workerPrompt);
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
@@ -235,7 +236,7 @@ try {
   await page.clickSelector(`aside [data-card-id="${stoppedCard.id}"] button[title]`);
   await page.waitForSelector('button[aria-label="Stop"]');
   const withdrawnText = "Only apply this if the guard finishes";
-  await page.fill(`textarea[placeholder="Message ${stoppedCard.id}..."]`, withdrawnText);
+  await page.fill(`textarea[placeholder="Message ${expectedCardLabel(stoppedCard.id)}..."]`, withdrawnText);
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
   await page.waitFor(`performance.getEntriesByName(location.origin + ${JSON.stringify(`/api/cards/${stoppedCard.id}/messages`)}).some(entry => entry.responseStatus === 200)`, "second worker admitted the steer while its guard was blocked");
   await page.clickSelector('button[aria-label="Stop"]');
@@ -247,7 +248,7 @@ try {
   await page.waitFor(`document.querySelector("main header h1")?.textContent === ${JSON.stringify(finishedCard.title)}`, "Finished crewmate header");
   await page.waitForText("README headings look clean.");
   await page.waitForSelector(`main a[href="${auditPr}"]`);
-  await page.waitForSelector(`textarea[placeholder="Message ${finishedCard.id}..."]`);
+  await page.waitForSelector(`textarea[placeholder="Message ${expectedCardLabel(finishedCard.id)}..."]`);
   await page.clickText("main [data-activity-drawer] > button", "2 steps");
   await page.waitForText("$ fleet-worker report");
   assert.match(await page.eval<string>("document.querySelector('[data-activity-drawer]').innerText"), /Inspecting README\.md\.[\s\S]+Read \.\/[\s\S]+Reporting done\.[\s\S]+\$ fleet-worker report --status done/u);
@@ -260,7 +261,7 @@ try {
   }
   assert.equal(await page.eval('document.querySelector("main header button[aria-label=\\"Card actions\\"]")'), null, "Closed card hides Card actions menu");
 
-  await page.fill(`textarea[placeholder="Message ${finishedCard.id}..."]`, "Which file did you audit?");
+  await page.fill(`textarea[placeholder="Message ${expectedCardLabel(finishedCard.id)}..."]`, "Which file did you audit?");
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
   await page.waitForText("I audited README.md in the demo-app repository.");
   assert.equal(runtime.cards.get(finishedCard.id)?.state, "done", "Chatting with finished crewmate keeps card state done");

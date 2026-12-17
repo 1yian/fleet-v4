@@ -1,3 +1,4 @@
+import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Hourglass } from "lucide-react";
 import type { Card, HostConfig, RepoConfig } from "../types.ts";
@@ -40,10 +41,10 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
   const blocked = needs.some((n) => n.problem);
   return (
     <div className={`mb-1.5 ml-6 mr-2 flex w-fit max-w-[calc(100%-2rem)] flex-wrap items-center gap-x-1 rounded px-1.5 py-0.5 text-[11px] leading-tight font-normal ${blocked ? "bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] text-[var(--danger)]" : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"}`}>
-      <Hourglass size={11} className="shrink-0" aria-hidden /><span>{blocked ? "Blocked by" : "After"}</span>
+      <Hourglass size={11} className="shrink-0" aria-hidden /><span>{blocked ? "Blocked by" : "Needs"}</span>
       {needs.map(({ id, title, exists, problem }, i) => {
-        const label = `${title}${problem ? ` (${problem})` : exists ? "" : " (not on board)"}`;
-        return <span key={id} className="whitespace-nowrap" title={label}>{exists ? <button type="button" aria-label={`Open prerequisite ${id}: ${label}`} onClick={() => onSelect({ kind: "card", cardId: id })} className="cursor-pointer underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:decoration-current">{id}</button> : id}{i < needs.length - 1 ? "," : ""}</span>;
+        const label = `${displayCardRefs(title)}${problem ? ` (${problem})` : exists ? "" : " (not on board)"}`;
+        return <span key={id} className="whitespace-nowrap" title={label}>{exists ? <button type="button" aria-label={`Open prerequisite ${cardLabel(id)}: ${label}`} onClick={() => onSelect({ kind: "card", cardId: id })} className="cursor-pointer underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:decoration-current">{cardLabel(id)}</button> : cardLabel(id)}{i < needs.length - 1 ? "," : ""}</span>;
       })}
     </div>
   );
@@ -103,16 +104,16 @@ export const MateTree = memo(function MateTree({ cards, repos, hosts, view, onSe
     if (card) {
       const active = view.kind === "card" && view.cardId === card.id, status = n.status!, needs = n.prerequisites ?? [];
       const prerequisite = rail?.incoming ? needs[0]! : undefined;
-      const waiting = prerequisite ? (prerequisite.problem ? `Blocked by ${prerequisite.title} (${prerequisite.problem})` : `Starts after ${prerequisite.title}`) : null;
+      const waiting = prerequisite ? (prerequisite.problem ? `Blocked by ${displayCardRefs(prerequisite.title)} (${prerequisite.problem})` : `Starts after ${displayCardRefs(prerequisite.title)}`) : null;
       const detail = prerequisite?.problem ? waiting : null;
-      const tooltip = [card.id, n.title, CARD_STATUS_LABELS[status], card.host ? hostLabel(card.host) : null, waiting].filter(Boolean).join(" · ");
+      const tooltip = [cardLabel(card.id), displayCardRefs(n.title), CARD_STATUS_LABELS[status], card.host ? hostLabel(card.host) : null, waiting].filter(Boolean).join(" · ");
       return (
         <li key={n.key} data-card-id={card.id} className={`relative flex flex-col ${isClosed(card) ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}>
           <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : ""}`}>
             <button type="button" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} style={{ paddingLeft: dotInset(rail?.depth ?? 0), paddingTop: ROW_PADDING_TOP }} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 pb-1.5 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg">
               <span style={{ marginTop: DOT_MARGIN_TOP }} className="flex shrink-0"><CardStatusGlyph status={status} /></span>
               <span className="min-w-0 flex-1">
-                <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{n.title}</span>{(status === "running" || status === "in-review") && <CardTime since={card.createdAt} tooltip={tooltip} text={status === "in-review" ? "In review" : undefined} />}</span>
+                <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{displayCardRefs(n.title)}</span>{(status === "running" || status === "in-review") && <CardTime since={card.createdAt} tooltip={tooltip} text={status === "in-review" ? "In review" : undefined} />}</span>
                 {status === "watching" && <span className="block text-[11px] text-[var(--text-muted)]"><WatchLabel card={card} /></span>}
                 {status === "ready-to-merge" && <span className="block text-[11px] text-[var(--ok)]">Ready to merge</span>}
                 {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}

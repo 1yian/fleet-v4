@@ -1,3 +1,4 @@
+import { cardLabel } from "../board/cardIds.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -116,7 +117,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       section("tools", (i) => ROLE_TOOLS[metaOf(i)?.role ?? "mate"]),
       section("rules", (i) => (metaOf(i)?.role === "dreamer" ? READONLY_RULES : FULL_RULES)),
       section("cwd", (i) => (metaOf(i)?.worktreePath ?? homedir()).replaceAll("\\", "/")),
-      section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_CARD", m.cardId ?? "").replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt; }),
+      section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_CARD", cardLabel(m.cardId ?? "")).replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt; }),
       section("browser", (i) => { const m = metaOf(i); return m?.role === "mate" && m.mateId === "firstmate" ? opts.browserPrompt : undefined; }),
       section("sources", () => {
         const sources = callbacks.getSources();

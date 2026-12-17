@@ -1,3 +1,4 @@
+import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
 import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState } from "../types.ts";
@@ -247,7 +248,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
 
   const messages = useMemo(() => card ? mergeCardMessages(card, entries, conversationId ? rows : [], workerChat?.messages ?? []) : [], [card, entries, conversationId, rows, workerChat]);
 
-  if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardId}...</div>;
+  if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardLabel(cardId)}...</div>;
 
   const isOpen = card.state !== "done" && card.state !== "canceled";
   const inlineItems: Array<{ ts: number; element: ReactElement }> = [];
@@ -290,7 +291,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
   return (
     <ChatView
       mateId={card.id}
-      mateName={card.id}
+      mateName={cardLabel(card.id)}
       streamKey={streamKey}
       liveStream={liveStream}
       composerKey={isCaptainHeld ? decisionDraftKey(card.id, promptId) : `card:${card.id}`}
@@ -305,7 +306,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       retryClientId={retryId}
       onStop={handleStop}
       onOpenCard={onOpenCard}
-      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h2><p className="text-[14.5px] text-[var(--text-muted)]">{isCaptainHeld ? "Send your decision to First Mate." : `Send a message to ${card.id}.`}</p></div>}
+      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{displayCardRefs(card.title)}</h2><p className="text-[14.5px] text-[var(--text-muted)]">{isCaptainHeld ? "Send your decision to First Mate." : `Send a message to ${cardLabel(card.id)}.`}</p></div>}
       header={(scrolled) => (
         <>
           <header className={`min-h-14 sm:h-14 shrink-0 px-4 sm:px-7 py-2 sm:py-0 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
@@ -314,8 +315,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
               <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] sm:size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
               <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="font-mono text-[12px] text-[var(--text-muted)] shrink-0">{card.id}</span>
-                  <h1 className="min-w-0 truncate text-[14.5px] sm:text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">{card.title}</h1>
+                  <span className="font-mono text-[12px] text-[var(--text-muted)] shrink-0">{cardLabel(card.id)}</span>
+                  <h1 className="min-w-0 truncate text-[14.5px] sm:text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">{displayCardRefs(card.title)}</h1>
                 </div>
                 <div className="mt-0.5 sm:mt-0 shrink-0"><CardStatusLabel card={card} pill /></div>
               </div>

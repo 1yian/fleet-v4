@@ -1,3 +1,4 @@
+import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Check,
@@ -178,11 +179,14 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
           }}
           className="min-w-0 flex-1 text-left cursor-pointer rounded-md focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
         >
-          <h3 id={headingId} className="m-0 text-[14.5px] sm:text-[15px] font-semibold leading-[1.38] tracking-[-0.01em] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-            <TitleWithDot title={card.title} showDot={!snoozedTab} />
-          </h3>
+          <div className="flex items-baseline gap-2">
+            <h3 id={headingId} className="m-0 min-w-0 text-[14.5px] sm:text-[15px] font-semibold leading-[1.38] tracking-[-0.01em] text-[var(--text-primary)] [overflow-wrap:anywhere]">
+              <TitleWithDot title={displayCardRefs(card.title)} showDot={!snoozedTab} />
+            </h3>
+            <span className="shrink-0 font-mono text-xs text-[var(--text-muted)]">{cardLabel(card.id)}</span>
+          </div>
           {summary && (
-            <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">{summary}</p>
+            <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">{displayCardRefs(summary)}</p>
           )}
           {chipCount > 0 && (
             <div className="mt-1.5">
