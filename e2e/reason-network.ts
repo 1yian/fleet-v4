@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { fauxAssistantMessage, fauxText, fauxToolCall, getCurrentSystemPrompt, getCurrentTools, type Tool } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall, getCurrentSystemPrompt, getCurrentTools, type JsonObject, type Tool } from "@earendil-works/pi-ai";
 import { Harness } from "@earendil-works/pi-durable";
 import { createFleetInstance } from "../src/cli.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -33,7 +33,7 @@ const install = (binary: string) => {
 const events = () => readFileSync(eventLog, "utf8").trim().split("\n").map(line => JSON.parse(line) as { agent: string; session: string; event: string; binary: string });
 const prefix = "mcp__reason_network__";
 const contract = "https://github.com/reason-machines/reason-network/tree/71dde96c3add4e4156ba2c0bb3c0b6db99b5aaf6/src";
-const calls = [
+const calls: { name: string; required: string[]; input: JsonObject; expected: RegExp }[] = [
   { name: "list_team", required: [], input: {}, expected: /sam\/release@laptop/u },
   { name: "send_message", required: ["message", "to"], input: { to: "sam/release@laptop", message: "release" }, expected: /→ sam\/release@laptop: queued\nmessage id msg-1/u },
   { name: "check_inbox", required: [], input: {}, expected: /^No messages\.$/u },
