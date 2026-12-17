@@ -27,10 +27,6 @@ bun run src/cli.ts status
 bun run src/cli.ts lock --slots 2 -- <heavy command>
 ```
 
-### Card IDs
-
-Fleet displays numeric card IDs as `#42`. Card CLI arguments and command palette searches accept `#42`, `42`, or the legacy `c-42`. In a shell, quote the hash form (`fleet card get '#42'`) or use the bare number (`fleet card get 42`). In chat and card briefs, write `card #42` for a Fleet card and `PR #42` or `issue #42` for a GitHub reference.
-
 ## Bundled skills
 
 Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `worker`, and `reviewer`. The bundled `principles` skill is available to First Mate and workers, who can read it via `fleet skill principles [file]`. SSH hosts use rsync to make the bundled files available to remote worker tools.

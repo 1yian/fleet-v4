@@ -1,4 +1,3 @@
-import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { Fragment, memo, createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAui, useExternalStoreRuntime, type AppendMessage, type QueueItemState, type ThreadMessageLike } from "@assistant-ui/react";
 import { Streamdown, type StreamdownProps } from "streamdown/core";
@@ -51,7 +50,7 @@ function ChatCard({ card, onOpen }: { card: Card; onOpen: (id: string) => void }
   }} className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] sm:gap-5 sm:px-5">
     <div className="min-w-0 flex-1">
       <CardHeading card={card} headingId={heading} preview />
-      {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{displayCardRefs(summary)}</p>}
+      {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
     </div>
     <button type="button" aria-haspopup="dialog" onClick={() => onOpen(card.id)} className="cursor-pointer rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</button>
   </article>;
@@ -86,7 +85,7 @@ const provisionalComponents: StreamdownProps["components"] = {
 };
 
 const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, provisional = false }: { text: string; streaming?: boolean; provisional?: boolean }) {
-  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} parseIncompleteMarkdown={streaming}>{displayCardRefs(text)}</Streamdown>;
+  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} parseIncompleteMarkdown={streaming}>{text}</Streamdown>;
 });
 
 function ToolDetails({ tool }: { tool: ChatToolTrace }) {
@@ -226,17 +225,17 @@ function FleetWakeRow({ msg, wake, mateName }: { msg: ChatMessage; wake: NonNull
       <span className="shrink-0">Fleet wake</span>
       <span className="min-w-0 truncate before:mr-1 before:content-['·'] before:opacity-60">{status}</span>
       <time className="ml-auto shrink-0 pl-1.5 text-[11.5px] tabular-nums @min-[32rem]:order-last" dateTime={new Date(msg.ts).toISOString()}>{fmtTime(msg.ts)}</time>
-      {firstNote && <span className="min-w-0 basis-full truncate pl-[18px] text-[var(--text-secondary)] group-open/wake:hidden @min-[32rem]:flex-1 @min-[32rem]:pl-0 @min-[32rem]:before:mr-1 @min-[32rem]:before:content-['·'] @min-[32rem]:before:opacity-60">{displayCardRefs(firstNote)}</span>}
+      {firstNote && <span className="min-w-0 basis-full truncate pl-[18px] text-[var(--text-secondary)] group-open/wake:hidden @min-[32rem]:flex-1 @min-[32rem]:pl-0 @min-[32rem]:before:mr-1 @min-[32rem]:before:content-['·'] @min-[32rem]:before:opacity-60">{firstNote}</span>}
     </summary>
     <div className="mt-1.5 ml-1.5 space-y-1.5 border-l border-[var(--border-hairline)] py-0.5 pl-3 leading-relaxed [overflow-wrap:anywhere]">
-      {wake.status === "skipped" && <p><strong className="font-medium text-[var(--text-secondary)]">Skip reason:</strong> {displayCardRefs(wake.reason ?? "")}</p>}
-      <p className="whitespace-pre-wrap text-[var(--text-secondary)]">{displayCardRefs(msg.text)}</p>
+      {wake.status === "skipped" && <p><strong className="font-medium text-[var(--text-secondary)]">Skip reason:</strong> {wake.reason}</p>}
+      <p className="whitespace-pre-wrap text-[var(--text-secondary)]">{msg.text}</p>
     </div>
   </details>;
 }
 
 const isHiddenMessage = (m: ChatMessage) => !m.fleetWake && (m.role === "system"
-  ? (m.id.endsWith("-card") && !!m.cardId && displayCardRefs(m.text).startsWith(`Dispatched ${cardLabel(m.cardId)}: `)) || m.text.startsWith("Background board update for ")
+  ? (m.id.endsWith("-card") && !!m.cardId && m.text.startsWith(`Dispatched ${m.cardId}: `)) || m.text.startsWith("Background board update for ")
   : m.role === "assistant" && !msgCopyText(m) && !m.tools?.length && !m.thinking && !m.activity?.length && !m.ui && !!m.turnContent?.length && m.turnContent.every((b) => b.type === "card"));
 const isPendingDelivery = (m: ChatMessage) => m.delivery === "steer" || m.delivery === "followUp";
 const messageKey = (m: ChatMessage) => m.clientId ?? m.id;
@@ -249,22 +248,22 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
   const enter = animate ? "fleet-msg-enter" : "";
   const drawer = (worker || msg.role === "system") && <ActivityDrawer background={background} trace={msg} mateName={mateName} />;
   if (msg.role === "system") {
-    return <>{drawer}<div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{displayCardRefs(msg.text)}</span></button></div></>;
+    return <>{drawer}<div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{msg.text}</span></button></div></>;
   }
   if (msg.role === "user") {
     const reply = msg.cardReply;
     const sent = msg.attachments?.length ? undefined : sentFiles?.get(msg.clientId ?? ""), files = msg.attachments?.length ? msg.attachments : sent;
     const lines = msg.text.split("\n"), footer = sent ? lines.length - sent.length - 1 : -1;
-    const body = displayCardRefs(footer >= 0 && lines[footer] === "Attached files:" && lines.slice(footer + 1).every((line) => line.startsWith("- ")) ? lines.slice(0, footer).join("\n").trimEnd() : displayText(msg.text, files ?? []));
+    const body = footer >= 0 && lines[footer] === "Attached files:" && lines.slice(footer + 1).every((line) => line.startsWith("- ")) ? lines.slice(0, footer).join("\n").trimEnd() : displayText(msg.text, files ?? []);
     return <div className={`group flex flex-col items-end ${enter}`}>
       <div className="fleet-user-message max-w-[88%] sm:max-w-[72%] whitespace-pre-wrap break-words">
-        {reply && !reply.kind && <div className="mb-1 text-[11.5px] font-medium leading-snug text-[var(--text-secondary)]">From card {cardLabel(reply.id)} · {displayCardRefs(reply.title)}</div>}
+        {reply && !reply.kind && <div className="mb-1 text-[11.5px] font-medium leading-snug text-[var(--text-secondary)]">From card {reply.id} · {reply.title}</div>}
         {reply?.kind
           ? <div><span className="font-medium text-[var(--text-secondary)]">{reply.kind === "picked" ? "You picked:" : "You decided:"}</span>{body ? ` ${body}` : ""}</div>
           : body}
         <AttachmentChips files={files} />
         {reply?.kind && <div className="mt-1 whitespace-normal text-[11.5px] leading-snug text-[var(--text-muted)] [overflow-wrap:anywhere]">
-          <span className="font-mono">{cardLabel(reply.id)}</span> · {displayCardRefs(reply.title)}
+          <span className="font-mono">{reply.id}</span> · {reply.title}
         </div>}
       </div>
       {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{isPendingDelivery(msg) && <WithdrawButton id={msg.id} />}</small>}
@@ -276,7 +275,7 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
   return <div className={`group space-y-3 ${enter}`}>
     <div>{drawer}<TurnContent blocks={msg.turnContent} state={msg.ui?.uiState} patch={patch} text={msg.turnContent ? undefined : msg.text} onSend={onSend} worker={worker || msg.role !== "assistant"} /></div>
     {!worker && msg.ui?.openui && <OpenUiSurface response={msg.ui.openui} uiState={msg.ui.uiState} onStateChange={patch} onReply={sendOpenUiReply(onSend)} />}
-    {copy && <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}><CopyButton text={displayCardRefs(copy)} label="Copy response" compact />{time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}</div>}
+    {copy && <div className={`flex items-center gap-2 pt-0.5 -ml-1.5 transition-opacity duration-150 ${last ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}><CopyButton text={copy} label="Copy response" compact />{time && <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">{time}</span>}</div>}
   </div>;
 });
 

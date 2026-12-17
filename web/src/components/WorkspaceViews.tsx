@@ -1,4 +1,3 @@
-import { displayCardRefs } from "../../../src/board/cardIds.ts";
 import { memo, useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -14,7 +13,7 @@ interface NavProps { onSelect: (view: NavView) => void; }
 const WorkspaceCards = ({ title, empty, cards, onSelect }: { title: string; empty: string; cards: Card[]; onSelect: NavProps["onSelect"] }) => (
   <SettingSection title={`${title} · ${cards.length}`}>
     {cards.length === 0 && <p className="p-4 text-[var(--text-muted)]">{empty}</p>}
-    {cards.map((c) => <button key={c.id} type="button" className="w-full px-4 py-2.5 flex justify-between gap-3 text-left hover:bg-[var(--bg-hover)] cursor-pointer transition-colors" onClick={() => onSelect({ kind: "card", cardId: c.id })}><span className="text-[var(--text-primary)]">{displayCardRefs(c.title)}</span><CardStatusLabel card={c} /></button>)}
+    {cards.map((c) => <button key={c.id} type="button" className="w-full px-4 py-2.5 flex justify-between gap-3 text-left hover:bg-[var(--bg-hover)] cursor-pointer transition-colors" onClick={() => onSelect({ kind: "card", cardId: c.id })}><span className="text-[var(--text-primary)]">{c.title}</span><CardStatusLabel card={c} /></button>)}
   </SettingSection>
 );
 

@@ -1,4 +1,3 @@
-import { cardLabel } from "./cardIds.ts";
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -139,7 +138,7 @@ export class TriggerStore {
   manage(id: string, op: string) {
     const t = this.get(id);
     if (op === "resume" && retiredSelector(t.spec.when)) throw Error("This routine filters a retired mate. Remove it and add a project routine.");
-    if (op === "show") return { trigger: t, log: this.log(id).map((run) => ({ ...run, result: cardLabel(run.result) })) };
+    if (op === "show") return { trigger: t, log: this.log(id) };
     if (op === "rm") this.db.query("DELETE FROM triggers WHERE id=?").run(id);
     else if ((op === "pause" && t.state === "active") || (op === "resume" && t.state === "paused"))
       this.db

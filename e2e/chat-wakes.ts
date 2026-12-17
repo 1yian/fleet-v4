@@ -144,7 +144,6 @@ try {
   await page.clickText(`${expanded} button`, `$ fleet card ${cardId}`);
   await page.waitFor(`Array.from(document.querySelectorAll('main pre')).some(el => !el.closest('[inert]') && el.innerText === 'fleet card ${cardId}')`, "raw Fleet command");
   await page.waitForText("Verify the release checks");
-  await page.waitForText(`id: "#${cardId.slice(2)}"`);
   await page.clickText(`${expanded} button`, "$ fleet models");
   await page.waitForText("classifier:");
   await fixture.close();

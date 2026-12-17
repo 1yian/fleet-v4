@@ -6,7 +6,7 @@ import {
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const extractUserText = (msg?: Message) => !msg || msg.role !== "user" ? "" : typeof msg.content === "string" ? msg.content : msg.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n");
 type Scenario = (userText: string, toolResults: number, context: { systemText: string; lastToolResult: string; provider: string; messages: readonly Message[] }) => AssistantMessage | undefined;
-export const isMultiplyTask = (userText: string) => /^Card #\d+: Add multiply helper with test\n/u.test(userText);
+export const isMultiplyTask = (userText: string) => /^Card #c-\d+: Add multiply helper with test\n/u.test(userText);
 
 function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, workerCommit: string, scenario?: Scenario): AssistantMessage {
   const sysText = context.messages.filter((m) => m.role === "system").map(getSystemMessageText).join("\n");
@@ -50,7 +50,7 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
       try {
         const p = JSON.parse(userText) as { cards?: Array<{ id?: string; title?: string }>; ungrouped_cards?: Array<{ id?: string; title?: string }> };
         ids = (p.cards ?? p.ungrouped_cards ?? []).filter((c) => (c.title ?? "").toLowerCase().includes("oauth") && c.id).map((c) => c.id!);
-      } catch { ids = [...userText.matchAll(/(#\d+)\b[^\n]*OAuth/giu)].map((m) => m[1]!); }
+      } catch { ids = [...userText.matchAll(/\b(c-\d+)\b[^\n]*OAuth/giu)].map((m) => m[1]!); }
       msg = fauxAssistantMessage(JSON.stringify({ assign: [], create: [{ title: "OAuth rollout", summary: "OAuth token rotation, middleware, and end-to-end verification.", cardIds: ids }], rename: [], retire: [] }));
     } else if (sysText.includes("Memory Extraction (Phase 1)")) {
       msg = fauxAssistantMessage(JSON.stringify({ rollout_summary: "Captain prefers simple, E2E-verified code without unit tests.", items: [{ category: "preference", fact: "Prefer E2E tests over unit tests and avoid hard guards.", evidence: "chat" }] }));

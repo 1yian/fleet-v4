@@ -1,4 +1,3 @@
-import { expectedCardLabel } from "./expectedCardLabel.ts";
 import { markdownOpenUi } from "../src/ui/openIntelligentUi.tsx";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -31,10 +30,6 @@ const runtime = await createFleetInstance({ fleetHome: home, startScheduler: fal
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const url = `http://127.0.0.1:${server.port}`;
 const mate = "firstmate", token = runtime.mintAxiToken({ role: "mate", mateId: mate });
-const emittedCard = (output: string) => {
-  const number = /^card: "#(\d+)"$/mu.exec(output)?.[1];
-  return number && `c-${number}`;
-};
 const cli = async (...args: string[]) => {
   const cmd = Bun.spawn([process.execPath, "src/cli.ts", ...args], {
     env: { ...process.env, FLEET_API_URL: url, FLEET_AXI_TOKEN: token }, stdout: "pipe", stderr: "inherit",
@@ -89,10 +84,10 @@ try {
     }
   } finally { await browser.close(); }
 
-  assert.match(await cli(...firstEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${expectedCardLabel(first.id)}`, "u"));
+  assert.match(await cli(...firstEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${first.id}`, "u"));
   await approve(second.id);
   assert.match(await cli("card", "close", second.id, "--result", "Captain approved live dictation."), /status: done/u);
-  assert.match(await cli(...secondEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${expectedCardLabel(second.id)}`, "u"));
+  assert.match(await cli(...secondEmit), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${second.id}`, "u"));
   type Target = { cardId: string; prUrl: string | null; branch: string | null };
   type Request = {
     newCard: Target & { visualText: string; visualHash: string | null; summaryHash: string; blockedTargets: Target[] };
@@ -104,13 +99,13 @@ try {
     [batchRequest!, first, replacementPr, "held", firstSummary, "Transcribes only after the recording ends."],
     [openuiRequest!, second, second.prUrl, "done", secondSummary, "Streams words during recording."],
   ] as const) {
-    assert.equal(request.newCard.cardId, expectedCardLabel(card.id));
+    assert.equal(request.newCard.cardId, card.id);
     assert.equal(request.newCard.prUrl, pr);
     assert.equal(request.newCard.branch, card.branchName);
     assert(request.newCard.visualText.includes(visible));
     assert.match(request.newCard.visualHash ?? "", /^[a-f0-9]{64}$/u);
     assert.equal(request.previousDecisions[0]?.visualHash, request.newCard.visualHash);
-    assert.deepEqual(request.previousDecisions.map(({ cardId, state, summary }) => ({ cardId, state, summary })), [{ cardId: expectedCardLabel(card.id), state, summary }]);
+    assert.deepEqual(request.previousDecisions.map(({ cardId, state, summary }) => ({ cardId, state, summary })), [{ cardId: card.id, state, summary }]);
     assert(request.previousDecisions[0]!.visualText!.includes(visible));
   }
 
@@ -119,13 +114,13 @@ try {
   assert.equal(requests.length, 2);
 
   await approve(first.id);
-  assert.match(await cli("card", "create", "--ask", "--blocks", first.id, ...firstEmit.slice(3)), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${expectedCardLabel(first.id)}`, "u"));
+  assert.match(await cli("card", "create", "--ask", "--blocks", first.id, ...firstEmit.slice(3)), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${first.id}`, "u"));
   const linked = (requests as Request[]).at(-1)!;
-  assert.equal(linked.newCard.cardId, expectedCardLabel(first.id));
+  assert.equal(linked.newCard.cardId, first.id);
   assert.equal(linked.newCard.prUrl, "https://github.com/example/fleet/pull/85");
   assert.equal(linked.newCard.branch, first.branchName);
   assert(linked.newCard.visualText.includes("Transcribes only after the recording ends."));
-  assert.deepEqual(linked.previousDecisions.map(({ cardId, summary }) => ({ cardId, summary })), [{ cardId: expectedCardLabel(first.id), summary: firstSummary }]);
+  assert.deepEqual(linked.previousDecisions.map(({ cardId, summary }) => ({ cardId, summary })), [{ cardId: first.id, summary: firstSummary }]);
 
   const checklistPrefix = "Confirm that production remains healthy. ".repeat(120);
   const emit = ["card", "ask", first.id, "--title", firstTitle, "--summary", firstSummary, "--openui"];
@@ -178,7 +173,7 @@ try {
   runtime.cards.addEntry(plan.id, { by: "captain", kind: "answer", text: "All teams should use the shared workflow." });
   assert.match(await cli("card", "ask", plan.id, ...policy), /Bounced by repeat-decision gate/u, "A same-card legacy workflow answer remains eligible");
   const legacy = (requests as Request[]).at(-1)!;
-  assert.deepEqual(legacy.previousDecisions.map(({ cardId, prUrl, branch, summary }) => ({ cardId, prUrl, branch, summary })), [{ cardId: expectedCardLabel(plan.id), prUrl: null, branch: null, summary: null }]);
+  assert.deepEqual(legacy.previousDecisions.map(({ cardId, prUrl, branch, summary }) => ({ cardId, prUrl, branch, summary })), [{ cardId: plan.id, prUrl: null, branch: null, summary: null }]);
   const legacyVisual = ["card", "ask", plan.id, ...policy, "--openui", markdownOpenUi("All teams should use the shared workflow.")];
   assert.match(await cli(...legacyVisual), /Bounced by repeat-decision gate/u, "A specific legacy answer can match a PR-less visual ask");
   const legacyVisualRequest = (requests as Request[]).at(-1)!;
@@ -191,7 +186,7 @@ try {
   const pairAsk = ["--title", "Approve the coordinated release?", "--summary", "Both deployments must ship together.", "--openui", program("Deploy API and dashboard together.")];
   const pairSource = await cli("card", "create", "--ask", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk);
   assert.match(pairSource, /status: surfaced/u);
-  const pairId = emittedCard(pairSource);
+  const pairId = pairSource.match(/^card: (\S+)$/mu)?.[1];
   assert(pairId, pairSource);
   runtime.cards.updateExecution(secondBlocked.id, { prUrl: "https://github.com/example/fleet/pull/94" });
   await approve(pairId, longApproval);
@@ -200,12 +195,12 @@ try {
   runtime.cards.updateExecution(secondBlocked.id, { prUrl: secondBlocked.prUrl });
   assert.match(await cli("card", "create", "--ask", "--blocks", `${firstBlocked.id},${secondBlocked.id}`, ...pairAsk.slice(0, -1), program("Deploy API and dashboard together. Requires a two-hour outage.")), /status: surfaced/u, "A changed consequence must also surface for a linked ask");
   const pairBounce = await cli("card", "create", "--ask", "--blocks", secondBlocked.id, "--blocks", firstBlocked.id, ...pairAsk);
-  assert.match(pairBounce, new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${expectedCardLabel(pairId)}`, "u"));
+  assert.match(pairBounce, new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${pairId}`, "u"));
   assert(pairBounce.includes(longApproval), "A linked bounce must also preserve the full captain decision");
   const pair = (requests as Request[]).at(-1)!;
-  const expectedTargets = [firstBlocked, secondBlocked].map(({ id, prUrl, branchName }) => ({ cardId: expectedCardLabel(id), prUrl, branch: branchName }));
+  const expectedTargets = [firstBlocked, secondBlocked].map(({ id, prUrl, branchName }) => ({ cardId: id, prUrl, branch: branchName }));
   assert.deepEqual(pair.newCard.blockedTargets, expectedTargets);
-  assert.deepEqual(pair.previousDecisions.map(({ cardId, state, blockedTargets }) => ({ cardId, state, blockedTargets })), [{ cardId: expectedCardLabel(pairId), state: "done", blockedTargets: expectedTargets }]);
+  assert.deepEqual(pair.previousDecisions.map(({ cardId, state, blockedTargets }) => ({ cardId, state, blockedTargets })), [{ cardId: pairId, state: "done", blockedTargets: expectedTargets }]);
   assert.match(await cli("card", "create", "--ask", "--blocks", firstBlocked.id, ...pairAsk), /status: surfaced/u, "A subset must not reuse the pair’s approval");
   assert.match(await cli("card", "ask", plan.id, ...policy, "--force-ask"), /status: surfaced/u);
   await approve(plan.id);
@@ -218,13 +213,13 @@ try {
   const sourceOutput = await cli("card", "create", "--ask", "--blocks", dependent.id, "--initiative", initiative.id, ...policy);
   assert.match(sourceOutput, /status: surfaced/u, "An identical question for a different card must surface");
   assert.equal(requests.length, ownDecisionCount);
-  const source = emittedCard(sourceOutput);
+  const source = sourceOutput.match(/^card: (\S+)$/mu)?.[1];
   assert(source, sourceOutput);
   await approve(source);
   assert.match(await cli("card", "close", source, "--result", "Captain chose the shared workflow."), /status: done/u);
-  assert.match(await cli("card", "create", "--ask", "--blocks", dependent.id, "--initiative", initiative.id, ...policy), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${expectedCardLabel(source)}`, "u"));
+  assert.match(await cli("card", "create", "--ask", "--blocks", dependent.id, "--initiative", initiative.id, ...policy), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${source}`, "u"));
   const linkedRequestCount = requests.length;
-  assert.deepEqual((requests as Request[]).at(-1)!.previousDecisions.map(({ cardId }) => cardId), [expectedCardLabel(source)]);
+  assert.deepEqual((requests as Request[]).at(-1)!.previousDecisions.map(({ cardId }) => cardId), [source]);
   for (const id of [first.id, second.id, source, dependent.id]) {
     const response = await fetch(`${url}/api/cards/${id}/summary`);
     assert.equal(response.status, 200);
@@ -253,7 +248,7 @@ try {
   const linkedRace = ["card", "create", "--ask", "--blocks", `${api.id},${dashboard.id}`, ...rolloutAsk];
   const surfacedId = (output: string) => {
     assert.match(output, /status: surfaced/u);
-    const id = emittedCard(output);
+    const id = output.match(/^card: (\S+)$/mu)?.[1];
     assert(id, output);
     return id;
   };
@@ -267,14 +262,14 @@ try {
   onRepeatRequest = () => { runtime.cards.recordWorkerReport(worker.id, worker.epoch, { status: "in-review", summary: "Review the replacement dashboard PR", pr: linkedReplacement }); };
   const refreshedAsk = surfacedId(await cli(...linkedRace));
   onRepeatRequest = undefined;
-  assert.equal((requests as Request[]).at(-1)!.newCard.blockedTargets.find(({ cardId }) => cardId === expectedCardLabel(dashboard.id))?.prUrl, dashboard.prUrl);
+  assert.equal((requests as Request[]).at(-1)!.newCard.blockedTargets.find(({ cardId }) => cardId === dashboard.id)?.prUrl, dashboard.prUrl);
   const linkedSummary = await fetch(`${url}/api/cards/${dashboard.id}/summary`);
   assert.equal(linkedSummary.status, 200);
   const { card: linkedDashboard } = await linkedSummary.json();
   assert.equal(linkedDashboard.prUrl, linkedReplacement);
   assert(linkedDashboard.needs.includes(refreshedAsk), "The replacement PR's card must wait for the fresh approval");
   await approve(refreshedAsk);
-  assert.match(await cli(...linkedRace), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${expectedCardLabel(refreshedAsk)}`, "u"));
+  assert.match(await cli(...linkedRace), new RegExp(`Bounced by repeat-decision gate: captain already decided this in ${refreshedAsk}`, "u"));
 
   const interactive = makeCard("Review the deployment environment", 101, "fleet");
   const deploymentForm = '$target = "staging"\nroot = Col([Input($target, "Deployment target")])';

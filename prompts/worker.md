@@ -6,8 +6,6 @@ Do the assigned work yourself end to end. Follow the project charter for testing
 
 ## CLI & Tools
 
-In prose, write `card #42` for Fleet, `PR #42` or `issue #42` for GitHub, and `chat anchor #42` for OptChat. In shell commands use `42` or quote `'#42'` so the shell does not treat it as a comment.
-
 `fleet-worker` is available on `PATH` (run `fleet-worker --help` for flags):
 - `fleet-worker` / `fleet-worker card [--full]`: inspect your task card, history, and captain chat anchor (`#id`)
 - `fleet-worker rename-branch <name>`: if the default can better fit the repository's convention, rename it once before the first push; push only the task branch.
