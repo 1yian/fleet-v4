@@ -31,7 +31,14 @@ export class CaptainInbox {
   constructor(public wakeId: string | undefined) { void this.ready.promise.catch(() => {}); }
   open(conv: Conversation) { this.ready.resolve(conv); }
   fail(error: unknown) { this.ready.reject(error); }
-  stop = () => this.ready.promise.then((conv) => conv.abort(BACKGROUND_CONTEXT));
+  aborted = false;
+  stop = () => { this.aborted = true; return this.ready.promise.then((conv) => conv.abort(BACKGROUND_CONTEXT)); };
+  steerExtension(text: string) {
+    const id = `extension-${crypto.randomUUID()}`;
+    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy: "steer", whenIdle: "reject", entry: { kind: "fleet.extension", data: id } }, BACKGROUND_CONTEXT));
+    this.arrivals.push({ id, handle });
+    return handle;
+  }
   submit(id: string, text: string, whenBusy: BusyMode) {
     const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy: this.wakeId ? "followUp" : whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
     this.pending.set(id, handle); this.arrivals.push({ id, handle }); return handle;

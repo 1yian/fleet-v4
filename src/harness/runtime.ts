@@ -47,6 +47,7 @@ import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type B
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
 import { chatCopyText } from "./chatTranscript.ts";
+import { loadMateExtensions } from "./mateExtensions.ts";
 import { turnTranscript, ChatLog, ChatTurnActivity, ChatTurnStream, checkpointWorktree, fixedReplyId, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
@@ -119,6 +120,7 @@ export class FleetRuntime {
   readonly decisions: DecisionLayer; readonly dreaming: DreamingService;
   readonly diagnostics: DiagnosticsEngine; readonly optchat: OptChatManager;
   private readonly captainInboxes = new Map<string, CaptainInbox>();
+  private mateInstall?: Awaited<ReturnType<typeof loadMateExtensions>>;
   private readonly mateTurns: MateTurns;
   private readonly pollIntervalMs: number; private readonly compactTokenThreshold: number; private readonly cacheColdMs: number;
   private readonly coldCompactMinTokens: number; private readonly dreamEveryNTurns: number; private readonly dreamEveryNCards: number;
@@ -398,8 +400,16 @@ export class FleetRuntime {
     this.codemodeSandbox = new CodemodeSandbox();
     const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
     const yieldExt = createMateYieldExtension((id) => this.terminateConvs.add(id));
-    for (const ext of [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt, yieldExt]) registry.install(ext);
-    this.firstMateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, yieldExt];
+    this.mateInstall = await loadMateExtensions(this.configStore.fleetHome, this.scrub, async (text, mode) => {
+      if (this.stopped) return;
+      const note = this.scrub(text), inbox = this.captainInboxes.get("firstmate");
+      if (inbox && mode === "steer") {
+        try { await inbox.steerExtension(note); return; } catch {}
+      }
+      this.cards.enqueueSystemWake("firstmate", "extension.message", note, {}, { terminal: true, coalesce: false });
+    });
+    for (const ext of [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt, yieldExt, ...this.mateInstall.extensions]) registry.install(ext);
+    this.firstMateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, yieldExt, ...this.mateInstall.extensions];
     this.workerExtensions = [baseExt, codingExt, codemodeExt, webExt, captainZoomExt];
     this.dreamerExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt];
     this.dreamerRemovedTools = (codingExt.tools ?? []).filter((t) => t.name === "write" || t.name === "edit");
@@ -667,6 +677,7 @@ export class FleetRuntime {
     if (this.stopped) return;
     this.stopped = true;
     this.shutdown.abort();
+    await this.mateInstall?.close();
     await this.browserService?.stop();
     for (const [mateId, history] of this.chatLog.histories) {
       const tools = this.getLiveStream(mateId).activeTools.filter((t) => t.status === "running").map((t) => t.summary);
@@ -894,6 +905,7 @@ export class FleetRuntime {
 
   private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
     const inbox = new CaptainInbox(msg.role === "system" ? msg.id : undefined); this.captainInboxes.set(mateId, inbox); if (msg.clientId) this.liveInputs.set(mateId, msg.clientId);
+    this.mateInstall?.start();
     try { return await this.driveMateTurn(mateId, msg, inbox, resumeNote); }
     catch (error) {
       inbox.fail(error);
@@ -905,7 +917,7 @@ export class FleetRuntime {
       }
       throw error;
     }
-    finally { this.captainInboxes.delete(mateId); this.liveInputs.delete(mateId); }
+    finally { this.captainInboxes.delete(mateId); this.liveInputs.delete(mateId); this.mateInstall?.settled(inbox.aborted); }
   }
 
   private async driveMateTurn(mateId: string, input: ChatMessage, inbox: CaptainInbox, resumeNote?: string): Promise<ChatMessage> {
@@ -1129,6 +1141,7 @@ export class FleetRuntime {
         }
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
         const { answerId, answer, modelMessage, text: modelText } = reply;
+        if (answerId !== undefined && modelMessage) this.mateInstall?.answer(answerId, modelMessage);
         const cleanText = acknowledgeCard && settled.status === "done" && !modelText.trim() ? markdownOpenUi("I received your card reply, but couldn't confirm what happened next.")
           : this.asOpenUi(modelText);
         const toolsList = [...liveTools.values()].map((t) => ({ ...t, status: t.status === "running" ? ("error" as const) : t.status }));
