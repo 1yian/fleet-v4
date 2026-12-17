@@ -34,7 +34,7 @@ export class DiagnosticsEngine {
   private readonly probeStamp = new Map<string, number>();
   private readonly probeSignature = new Map<string, string>();
   private reportConfig?: ReturnType<ConfigStore["get"]>;
-  private pending?: { config: ReturnType<ConfigStore["get"]>; probe: boolean; promise: Promise<DiagnosticsReport> };
+  private pending?: { config: ReturnType<ConfigStore["get"]>; promise: Promise<DiagnosticsReport> };
 
   constructor(private readonly deps: { readonly configStore: ConfigStore; readonly router: ModelRouter; readonly decisions: DecisionLayer; readonly secretStore: SecretStore; readonly cards: CardStore; readonly peerDiscovery?: PeerDiscovery }) {}
 
@@ -60,17 +60,20 @@ export class DiagnosticsEngine {
   getCachedHostProbes = () => this.deps.configStore.get().hosts.flatMap((h) => this.cached(h.id) ?? []);
   current(probe = false): Promise<DiagnosticsReport> {
     const config = this.deps.configStore.get(), last = this.lastReport;
-    if (this.pending?.config === config && (!probe || this.pending.probe)) return this.pending.promise;
-    if (!probe && last && this.reportWrites === this.writes && this.reportConfig === config && Date.now() - last.checkedAt < 30_000) return Promise.resolve(last);
-    const promise: Promise<DiagnosticsReport> = this.run({ probeRemoteHosts: probe }).finally(() => {
-      if (this.pending?.promise === promise) this.pending = undefined;
-    }).then((report) => {
+    let promise = !probe && this.pending?.config === config ? this.pending.promise : undefined;
+    if (!promise) {
+      if (!probe && last && this.reportWrites === this.writes && this.reportConfig === config && Date.now() - last.checkedAt < 30_000) return Promise.resolve(last);
+      const sweep = this.run({ probeRemoteHosts: probe }).finally(() => {
+        if (this.pending?.promise === sweep) this.pending = undefined;
+      });
+      this.pending = { config, promise: sweep };
+      promise = sweep;
+    }
+    return promise.then((report) => {
       if (config !== this.deps.configStore.get()) return this.current(probe);
-      if (this.pending || this.lastReport !== report || this.reportWrites !== this.writes) return this.current();
+      if (!probe && (this.pending || this.lastReport !== report || this.reportWrites !== this.writes)) return this.current();
       return report;
     });
-    this.pending = { config, probe, promise };
-    return promise;
   }
 
   discoverPeers(onError?: (detail: string) => void): DiscoveredPeer[] {

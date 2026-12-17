@@ -10,12 +10,12 @@ import { attachedText, displayText, type Attachment } from "../../../src/attachm
 import { AttachmentChips, attachmentEvents } from "./Attachments.tsx";
 import { ChatComposer } from "./ChatComposer.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import { firstPreviewLine, previewInputs } from "../../../src/board/snapshot.ts";
+import { cardPreview } from "../../../src/board/snapshot.ts";
 import { useCardDetail } from "../useCardDetail.ts";
 import { CardDialog } from "./CardDialog.tsx";
 import type { Card, CardSnapshot, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
-import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi, openUiText } from "../../../src/ui/openIntelligentUi.tsx";
+import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { CardHeading, CardRefreshNotice, DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot, WorkingSignal } from "./ui.tsx";
 import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
@@ -24,7 +24,7 @@ interface ChatProps {
   mateId: string; mateName: string; messages: ChatMessage[]; cards?: CardSnapshot[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
   streamKey?: string; liveStream?: LiveStreamState; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; worker?: boolean; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
-  diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
+  diagnostics?: DiagnosticsReport; diagnosticsStale?: boolean; projectCount?: number; machineCount?: number;
   onSend?: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
   retryClientId?: (text: string, attachments?: string[]) => string | undefined;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
@@ -35,11 +35,6 @@ interface ChatProps {
   onOpenCard?: (cardId: string) => void;
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "models") => void;
 }
-function previewText(card: CardSnapshot) {
-  const { preview, previewUi } = "body" in card ? previewInputs(card) : card;
-  return (previewUi && firstPreviewLine(card.title, openUiText(previewUi.openui, previewUi.uiState))) || preview;
-}
-
 function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSnapshot; onDismiss: () => void } & Omit<React.ComponentProps<typeof DecisionCardSurface>, "card" | "onDismiss" | "readOnly" | "notice">) {
   const { card, failed, readOnly, retry } = useCardDetail(snapshot.id, snapshot);
   if (card) return <DecisionCardSurface card={card} onDismiss={onDismiss} readOnly={readOnly} notice={readOnly && <CardRefreshNotice retry={failed ? retry : undefined} />} {...actions} />;
@@ -49,13 +44,13 @@ function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSna
 }
 
 function ChatCard({ card, onOpen }: { card: CardSnapshot; onOpen: (id: string) => void }) {
-  const heading = useId(), summary = useMemo(() => previewText(card), [card]);
+  const heading = useId(), summary = useMemo(() => "body" in card ? cardPreview(card) : card.preview, [card]);
   return <article aria-labelledby={heading} onClick={(event) => {
     if (event.target instanceof Element && !event.target.closest("a, button")) onOpen(card.id);
   }} className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] sm:gap-5 sm:px-5">
     <div className="min-w-0 flex-1">
       <CardHeading card={card} headingId={heading} preview />
-      {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{displayCardRefs(summary)}</p>}
+      {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
     </div>
     <button type="button" aria-haspopup="dialog" onClick={() => onOpen(card.id)} className="cursor-pointer rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</button>
   </article>;
@@ -478,6 +473,7 @@ export function ChatView(p: ChatProps) {
   }, [busy, stopChat]);
   const isFirstMate = p.mateId === "firstmate" && !p.header;
   const issues = (p.diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
+  const issueLabel = `${issues.length} ${issues.length === 1 ? "issue" : "issues"}${p.diagnosticsStale ? " (last known)" : ""}`;
   const projectCount = p.projectCount ?? 0, machineCount = p.machineCount ?? 0;
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
@@ -558,7 +554,7 @@ export function ChatView(p: ChatProps) {
         </div>
         {isFirstMate && p.onOpenSettings && (
           <div className="flex shrink-0 items-center">
-            {issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings!("general")} aria-label={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issues.length} {issues.length === 1 ? "issue" : "issues"}</span></button>}
+            {issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings!("general")} aria-label={issueLabel} title={issueLabel} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issueLabel}</span></button>}
             <button type="button" onClick={() => p.onOpenSettings!("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>
           </div>
         )}

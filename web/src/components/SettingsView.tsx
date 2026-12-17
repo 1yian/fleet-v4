@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { BookOpenText, Brain, Cpu, FolderGit2, KeyRound, Loader2, Mic, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
-import type { AccountStatus, BootstrapPayload, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, MemoryScope, RepoConfig, SecretMeta } from "../types.ts";
+import type { AccountStatus, BootstrapPayload, DiagnosticsCheck, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, MemoryScope, RepoConfig, SecretMeta } from "../types.ts";
 import { AccountsView } from "./AccountsView.tsx";
 import { SourcesView } from "./SourcesView.tsx";
 import { VoiceSettings } from "./VoiceSettings.tsx";
@@ -11,7 +11,7 @@ import { Badge, Button, errorMessage, Input, PageFrame, SegmentedControl, Select
 
 export type SettingsTab = "general" | "projects" | "machines" | "memory" | "models" | "accounts" | "sources" | "voice";
 interface Props {
-  diagnostics?: DiagnosticsReport | null; onCheck: (probe?: boolean) => Promise<void>;
+  diagnostics?: DiagnosticsReport; diagnosticsCheck: DiagnosticsCheck; onCheck: (probe?: boolean) => Promise<void>;
   data: BootstrapPayload; initialTab?: SettingsTab; projectId?: string; theme: "dark" | "light";
   onToggleTheme: (next: "dark" | "light") => void;
   charterRevision: number; onRefresh: () => Promise<void>; onAskFirstMate: (prompt: string) => void;
@@ -34,6 +34,7 @@ export function SettingsView(props: Props) {
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-2 md:gap-3 rounded-xl px-3 py-2 md:px-3.5 md:py-2.5 text-[13px] md:text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-inset ring-[var(--border-subtle)] md:ring-0" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className={`h-4 w-4 md:h-4.5 md:w-4.5 shrink-0 ${tab === id ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} /><span>{label}</span></button>)}
       </nav>
       <div key={tab} className="fleet-view-enter flex-1 min-w-0 space-y-6 pb-10">
+        {(tab === "projects" || tab === "machines") && props.diagnostics && props.diagnosticsCheck !== "current" && <Notice text="Showing last known health observations." />}
         {tab === "general" && <GeneralSection {...props} />}
         {tab === "projects" && <ProjectsSection key={projectId ?? "default"} {...props} />}
         {tab === "machines" && <MachinesSection {...props} />}
@@ -47,15 +48,16 @@ export function SettingsView(props: Props) {
   </PageFrame>;
 }
 
-function GeneralSection({ diagnostics: diag, theme, onToggleTheme, charterRevision, onCheck, onAskFirstMate }: Props) {
-  const [checking, setChecking] = useState(false), tone = diag?.overallStatus === "healthy" ? "ok" : diag?.overallStatus === "degraded" ? "danger" : "warn";
+function GeneralSection({ diagnostics: diag, diagnosticsCheck, theme, onToggleTheme, charterRevision, onCheck, onAskFirstMate }: Props) {
+  const [checking, setChecking] = useState(false), current = diagnosticsCheck === "current", tone = diag?.overallStatus === "healthy" ? "ok" : diag?.overallStatus === "degraded" ? "danger" : "warn";
   return <div className="space-y-6">
     <SettingSection title="Appearance"><SettingRow label="Theme"><SegmentedControl ariaLabel="Theme" value={theme} onChange={onToggleTheme} options={[{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} /></SettingRow></SettingSection>
     <SettingSection title="Health & Readiness" description="Live checks across models, machines, and managed project clones." action={<Button size="xs" disabled={checking} onClick={async () => { setChecking(true); try { await onCheck(true); } finally { setChecking(false); } }}><RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} /> {checking ? "Checking..." : "Re-check"}</Button>}>
-      {!diag ? <SettingRow label={diag === null ? "Health check unavailable" : "Checking Fleet health..."}><span /></SettingRow> : <>
-      <SettingRow label="Status" description={`Local: ${diag.server.url}${diag.server.tailscaleUrl ? ` · Tailscale: ${diag.server.tailscaleUrl}` : ""}`}><Badge tone={tone}><StatusDot tone={tone} /> {diag.overallStatus === "healthy" ? "Healthy" : diag.overallStatus === "degraded" ? "Action needed" : "Setup incomplete"}</Badge></SettingRow>
-      {diag.issues.length === 0 ? <SettingRow label="All checks passing" description="No configuration issues detected."><Badge tone="ok">Ready</Badge></SettingRow>
-        : diag.issues.map((issue) => <SettingRow key={issue.id} label={issue.title} description={issue.detail}><Badge tone={issue.severity === "error" ? "danger" : issue.severity === "warn" ? "warn" : "neutral"}>{issue.severity}</Badge><Button size="xs" onClick={() => onAskFirstMate(`Fix this Fleet setup issue: ${issue.title} - ${issue.fixHint}`)}>Fix with First Mate</Button></SettingRow>)}
+      {!current && <SettingRow label={diagnosticsCheck === "failed" ? "Health check unavailable" : "Checking Fleet health..."} description={diag ? "Showing last known health observations." : undefined}><span /></SettingRow>}
+      {diag && <>
+      <SettingRow label="Status" description={`Local: ${diag.server.url}${diag.server.tailscaleUrl ? ` · Tailscale: ${diag.server.tailscaleUrl}` : ""}`}><Badge tone={current || tone !== "ok" ? tone : "neutral"}>{current ? <><StatusDot tone={tone} /> {diag.overallStatus === "healthy" ? "Healthy" : diag.overallStatus === "degraded" ? "Action needed" : "Setup incomplete"}</> : "Last known"}</Badge></SettingRow>
+      {diag.issues.length === 0 && current && <SettingRow label="All checks passing" description="No configuration issues detected."><Badge tone="ok">Ready</Badge></SettingRow>}
+      {diag.issues.map((issue) => <SettingRow key={issue.id} label={issue.title} description={issue.detail}><Badge tone={issue.severity === "error" ? "danger" : issue.severity === "warn" ? "warn" : "neutral"}>{issue.severity}</Badge><Button size="xs" onClick={() => onAskFirstMate(`Fix this Fleet setup issue: ${issue.title} - ${issue.fixHint}`)}>Fix with First Mate</Button></SettingRow>)}
       </>}
     </SettingSection>
     <InstructionsSection charterPath="/api/charters/firstmate" name="First Mate" charterRevision={charterRevision} />
@@ -145,9 +147,9 @@ function ProjectSecretsList({ secrets, projectId, onRefresh }: { secrets: Secret
   return <>{ungrouped.map(renderRow)}{[...groups].map(([key, { prefix, scope, names }]) => <details key={key}><summary className="cursor-pointer px-5 py-4 font-medium text-[var(--text-primary)]">{prefix} · {names.length} {names.length === 1 ? "secret" : "secrets"}{scope === "global" ? " · Global" : ""}</summary><div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] pl-3">{names.map(renderRow)}</div></details>)}</>;
 }
 
-function MachinesSection({ data, diagnostics, onRefresh }: Props) {
+function MachinesSection({ data, diagnostics, diagnosticsCheck, onRefresh }: Props) {
   const [sshTarget, setSshTarget] = useState(""), [label, setLabel] = useState(""), [busyId, setBusyId] = useState<string | null>(null), [message, setMessage] = useState<string | null>(null);
-  const probesById = new Map(diagnostics?.hosts.map((p) => [p.hostId, p])), unconfigured = diagnostics?.discoveredPeers.filter((p) => !p.alreadyConfigured) ?? [];
+  const current = diagnosticsCheck === "current", probesById = new Map(diagnostics?.hosts.map((p) => [p.hostId, p])), unconfigured = diagnostics?.discoveredPeers.filter((p) => !p.alreadyConfigured) ?? [];
   const runBusy = async (id: string, fn: () => Promise<void>) => { setBusyId(id); try { await fn(); await onRefresh(); } finally { setBusyId(null); } };
   const addHost = (target: string, customLabel?: string) => {
     if (!target.trim()) return;
@@ -161,9 +163,9 @@ function MachinesSection({ data, diagnostics, onRefresh }: Props) {
     <Notice text={message} />
     <SettingSection title="Connected machines" description="Fleet places each worker locally or over SSH.">
       {data.config.hosts.map((host) => {
-        const probe = probesById.get(host.id), tone = !probe ? "neutral" : probe.reachable && !probe.error ? "ok" : "danger", details = [host.sshTarget ? `ssh ${host.sshTarget}` : "Local host", ...(probe?.error ? [probe.error] : probe?.reachable ? [`${probe.platform}/${probe.arch}`, `${probe.cpus} cores · ${probe.memoryGb}GB`, `${probe.latencyMs}ms`] : [])];
+        const probe = probesById.get(host.id), tone = !probe ? "neutral" : probe.reachable && !probe.error ? (current ? "ok" : "neutral") : "danger", details = [host.sshTarget ? `ssh ${host.sshTarget}` : "Local host", ...(probe?.error ? [probe.error] : probe?.reachable ? [`${probe.platform}/${probe.arch}`, `${probe.cpus} cores · ${probe.memoryGb}GB`, `${probe.latencyMs}ms`] : [])];
         return <SettingRow key={host.id} label={host.label} description={details.join(" · ")}>
-          <Badge tone={tone}><StatusDot tone={tone} /> {!probe ? "Unchecked" : !probe.reachable ? "Offline" : probe.error ? "Setup needed" : "Online"}</Badge>
+          <Badge tone={tone}><StatusDot tone={tone} /> {!probe ? "Unchecked" : !probe.reachable ? "Offline" : probe.error ? "Setup needed" : current ? "Online" : "Unverified"}</Badge>
           {probe?.reachable && (probe.error || (host.sshTarget && !probe.shimsInstalled)) && <Button size="xs" disabled={busyId === host.id} onClick={() => void runBusy(host.id, async () => { await api.bootstrapHost(host.id); })}>Bootstrap</Button>}
           <Button variant="ghost" size="xs" disabled={busyId === host.id} onClick={() => void runBusy(host.id, async () => { await api.probeHost(host.id); })}><RefreshCw className={`h-3 w-3 ${busyId === host.id ? "animate-spin" : ""}`} /> Probe</Button>
           {host.sshTarget && <Button variant="ghost" size="xs" aria-label={`Remove machine ${host.label}`} onClick={async () => { await api.deleteHost(host.id); await onRefresh(); }}><Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" /></Button>}
@@ -175,7 +177,7 @@ function MachinesSection({ data, diagnostics, onRefresh }: Props) {
       <label className="grid gap-1 sm:w-44 text-xs text-[var(--text-secondary)]">Label (optional)<Input value={label} onChange={(e) => setLabel(e.target.value)} /></label>
       <Button type="submit" variant="primary" disabled={!sshTarget.trim() || busyId !== null}>{busyId === sshTarget ? "Connecting..." : "Connect"}</Button>
     </form></div></SettingSection>
-    {unconfigured.length > 0 && <SettingSection title="Discovered on Tailscale & SSH" description="Available machines you can connect in one click.">{unconfigured.slice(0, 8).map((peer) => <SettingRow key={peer.id} label={peer.label} description={`${peer.source === "tailscale" ? "Tailscale" : "SSH config"} · ${peer.os || "host"}${peer.ip ? ` · ${peer.ip}` : ""}`}><Badge tone={peer.online ? "ok" : "neutral"}>{peer.online ? "Online" : "Offline"}</Badge><Button size="xs" disabled={busyId !== null} onClick={() => addHost(peer.sshTarget, peer.label)}>{busyId === peer.sshTarget ? "Connecting..." : "Connect"}</Button></SettingRow>)}</SettingSection>}
+    {unconfigured.length > 0 && <SettingSection title="Discovered on Tailscale & SSH" description="Available machines you can connect in one click.">{unconfigured.slice(0, 8).map((peer) => <SettingRow key={peer.id} label={peer.label} description={`${peer.source === "tailscale" ? "Tailscale" : "SSH config"} · ${peer.os || "host"}${peer.ip ? ` · ${peer.ip}` : ""}`}><Badge tone={current && peer.online ? "ok" : "neutral"}>{current ? (peer.online ? "Online" : "Offline") : (peer.online ? "Unverified" : "Last known offline")}</Badge><Button size="xs" disabled={busyId !== null} onClick={() => addHost(peer.sshTarget, peer.label)}>{busyId === peer.sshTarget ? "Connecting..." : "Connect"}</Button></SettingRow>)}</SettingSection>}
   </div>;
 }
 

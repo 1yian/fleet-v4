@@ -4,7 +4,7 @@ import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import { useMobileDrawer } from "./useMobileDrawer.ts";
 import { DeferringCards } from "./deferralLock.ts";
-import type { BootstrapPayload, Card, ChatMessage, DiagnosticsReport, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
+import type { BootstrapPayload, Card, ChatMessage, DiagnosticsCheck, DiagnosticsReport, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { ProjectView } from "./components/WorkspaceViews.tsx";
 import { useNavigationPrefs } from "./components/MateTree.tsx";
@@ -54,15 +54,16 @@ export function App() {
   const activeView = useRef(view); activeView.current = view;
   const patches = useRef<LiveBusEvent[] | null>(null), [refreshTick, setRefreshTick] = useState(0), [boardUpdatedAt, setBoardUpdatedAt] = useState(Date.now), [boardRefreshFailed, setBoardRefreshFailed] = useState(false), [charterRevision, setCharterRevision] = useState(0);
 
-  const [diagnostics, setDiagnostics] = useState<DiagnosticsReport | null>();
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsReport>();
+  const [diagnosticsCheck, setDiagnosticsCheck] = useState<DiagnosticsCheck>("checking");
   const checkRequest = useRef(0);
   const checkDiagnostics = useCallback(async (probe = false) => {
     const id = ++checkRequest.current;
-    setDiagnostics((last) => probe || last?.overallStatus === "healthy" ? undefined : last);
+    setDiagnosticsCheck("checking");
     try {
       const result = await api.diagnostics(probe);
-      if (id === checkRequest.current) setDiagnostics(result.diagnostics);
-    } catch { if (id === checkRequest.current) setDiagnostics(null); }
+      if (id === checkRequest.current) { setDiagnostics(result.diagnostics); setDiagnosticsCheck("current"); }
+    } catch { if (id === checkRequest.current) setDiagnosticsCheck("failed"); }
   }, []);
 
   const snapshotRequest = useRef(0);
@@ -175,7 +176,7 @@ export function App() {
         if (parsed.type === "worker.log") { if (activeView.current.kind === "card" && activeView.current.cardId === parsed.data.cardId) setRefreshTick((t) => t + 1); return; }
         if (parsed.type === "config.updated") {
           checkRequest.current++;
-          setDiagnostics(undefined);
+          setDiagnosticsCheck("checking");
           if (parsed.data["kind"] === "charter") setCharterRevision((v) => v + 1);
         }
         schedule();
@@ -247,7 +248,7 @@ export function App() {
   const inbox = held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= data.inboxNow), snoozed = held.filter((c) => c.snoozeUntil && c.snoozeUntil > data.inboxNow);
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, cards: data.cards,
-    repos: data.config.repos, hosts: data.config.hosts, navigationPrefs, diagnostics: diagnostics ?? undefined, theme,
+    repos: data.config.repos, hosts: data.config.hosts, navigationPrefs, diagnostics, diagnosticsStale: diagnosticsCheck !== "current", theme,
     onToggleTheme: toggleTheme,
   };
 
@@ -274,13 +275,13 @@ export function App() {
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
             <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
-              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName="First Mate" messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={diagnostics ?? undefined} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={async () => { await Promise.all([refreshBootstrap(), loadMateChat(activeMateId)]); }} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} />}
+              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName="First Mate" messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={diagnostics} diagnosticsStale={diagnosticsCheck !== "current"} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={async () => { await Promise.all([refreshBootstrap(), loadMateChat(activeMateId)]); }} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} />}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={inbox} snoozed={snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "browser" && <Suspense fallback={null}><BrowserView /></Suspense>}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} />}
               {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} cardId={view.cardId} refreshTick={refreshTick} onBack={returnHome} onOpenCard={openCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} />}
-              {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} diagnostics={diagnostics} onCheck={checkDiagnostics} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onToggleTheme={changeTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
+              {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} diagnostics={diagnostics} diagnosticsCheck={diagnosticsCheck} onCheck={checkDiagnostics} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onToggleTheme={changeTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
             </div>
           </main>
           {sidebarToggle.overlay}

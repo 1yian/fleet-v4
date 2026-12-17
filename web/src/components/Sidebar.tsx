@@ -15,7 +15,7 @@ interface Props {
   view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: CardSnapshot[];
   repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
-  diagnostics?: DiagnosticsReport; theme: "dark" | "light";
+  diagnostics?: DiagnosticsReport; diagnosticsStale?: boolean; theme: "dark" | "light";
   onToggleTheme: () => void; onOpenPalette: () => void;
   onCollapse?: () => void; mobile?: boolean;
 }
@@ -92,7 +92,7 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
   return null;
 }
 
-export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigationPrefs, diagnostics, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
+export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigationPrefs, diagnostics, diagnosticsStale, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
   const sidebarToggle = useSidebarToggleContext();
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox";
@@ -156,9 +156,9 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
       </div>
 
       <div className="shrink-0 p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
-        <button type="button" onClick={() => onSelect({ kind: "settings", tab: "general" })} className={`flex-1 ${navBtn(view.kind === "settings")}`}>
+        <button type="button" aria-label="Settings" onClick={() => onSelect({ kind: "settings", tab: "general" })} className={`flex-1 ${navBtn(view.kind === "settings")}`}>
           <span className="flex items-center gap-2.5"><Settings className="h-4 w-4 text-[var(--text-muted)]" /> Settings</span>
-          {issues.length > 0 && <StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} />}
+          {issues.length > 0 && <span role="img" aria-label={diagnosticsStale ? "Last known health issues" : "Health issues"} title={diagnosticsStale ? "Last known health issues" : "Health issues"}><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /></span>}
         </button>
         <button type="button" onClick={onToggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} className="fleet-theme fleet-press rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">{theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</button>
       </div>

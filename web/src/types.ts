@@ -9,6 +9,7 @@ export type { DreamerCheckpoint, MemorySnapshot as MemoryScope } from "../../src
 export type { AccountStatus, ModelRouter } from "../../src/router/modelRouter.ts";
 export type { DiscoveredPeer, DiscoveredRepo, HostProbeResult } from "../../src/runner/hosts.ts";
 export type { SecretMeta } from "../../src/security/secretStore.ts";
+export type DiagnosticsCheck = "checking" | "failed" | "current";
 export type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
 import type { VisualAnnotation, FleetPulse, Initiative } from "../../src/board/types.ts";
