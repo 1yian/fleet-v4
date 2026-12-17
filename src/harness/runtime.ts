@@ -2145,8 +2145,7 @@ export class FleetRuntime {
     if (!target || target.host.id !== card.host || this.targetStale(target)) return false;
     const home = target.home, owner = target.host;
     await this.worktreeBelongs(owner, canonical, card.worktreePath);
-    if (home.id !== owner.id || !owner.sshTarget) await transferBranch({ host: owner, path: card.worktreePath }, { host: home, path: canonical.path }, card.branchName, `refs/fleet-managed/${card.id}`);
-    else if (!(await runOnHost(home, `git update-ref ${shellQuote(`refs/fleet-managed/${card.id}`)} ${shellQuote(`refs/heads/${card.branchName}`)}`, { cwd: canonical.path })).ok) throw Error("Could not checkpoint the managed branch.");
+    await transferBranch({ host: owner, path: card.worktreePath }, { host: home, path: canonical.path }, card.branchName, `refs/fleet-managed/${card.id}`);
     return true;
   }
 
@@ -2207,15 +2206,18 @@ export class FleetRuntime {
     }
     const ready = await this.readyHosts(repo);
     const stillReady = (h: HostConfig) => h.enabled && ready.get(h.id)?.key === this.liveReviewKey(repo.id, h.id);
-    for (;;) {
+    const expired: HostConfig[] = [];
+    const place = (refresh: boolean) => {
       const run = this.placementLock.then(async () => {
         const live = this.cards.get(card.id);
         if (this.stopped || !live || live.worktreePath || live.state !== card.state || live.epoch !== card.epoch) return null;
         const eligible = this.configStore.get().hosts.filter(stillReady).map(host => ({ host, probe: ready.get(host.id)!.probe }));
         const cutoff = Date.now() - 5_000;
-        const expired = eligible.filter(({ probe }) => probe.checkedAt < cutoff);
-        if (expired.length) return expired;
-        const choices = await choosePlacement(live, repo, eligible, () => {
+        if (refresh) {
+          for (const { host, probe } of eligible) if (probe.checkedAt < cutoff) expired.push(host);
+          if (expired.length) return null;
+        }
+        const choices = await choosePlacement(live, repo, eligible.filter(({ probe }) => probe.checkedAt >= cutoff), () => {
           const active = this.occupiedSlots(live.id);
           return { active: [...active.values()], queued: this.cards.list({ state: "queued" }).filter(c => c.id !== live.id && !active.has(c.id)) };
         }, this.decisions);
@@ -2234,13 +2236,15 @@ export class FleetRuntime {
         return null;
       });
       this.placementLock = run.catch(() => {});
-      const result = await run;
-      if (!Array.isArray(result)) return result;
-      await Promise.all(result.map(async ({ host }) => {
-        const key = ready.get(host.id)!.key;
-        ready.set(host.id, { key, probe: await probeHost(host) });
-      }));
-    }
+      return run;
+    };
+    const first = await place(true);
+    if (!expired.length) return first;
+    await Promise.all(expired.map(async host => {
+      const key = ready.get(host.id)!.key;
+      ready.set(host.id, { key, probe: await probeHost(host) });
+    }));
+    return place(false);
   }
 
   private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean): Promise<void> {

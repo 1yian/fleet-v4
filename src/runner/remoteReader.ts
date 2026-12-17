@@ -38,6 +38,12 @@ def query(op, path):
     info = os.lstat(path)
     kind = 'symlink' if stat.S_ISLNK(info.st_mode) else 'directory' if stat.S_ISDIR(info.st_mode) else 'file' if stat.S_ISREG(info.st_mode) else 'other'
     size, data = info.st_size, ''
+    if op == 'stat' and kind == 'symlink':
+        try:
+            target = os.stat(path)
+            size = target.st_size if stat.S_ISREG(target.st_mode) else 0
+        except OSError:
+            size = 0
     if op != 'stat':
         if op == 'nofollow' and kind == 'symlink': return 'INVALID'
         if os.path.isdir(path): return 'directory|0|0'

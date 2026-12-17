@@ -85,12 +85,12 @@ export function buildHostShellInvocation(host: HostConfig, command: string, opts
   return { argv: ["/bin/sh", "-lc", command], cwd: opts?.cwd ? expandHome(opts.cwd) : undefined, env: { ...process.env, ...opts?.env } };
 }
 
-export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob; readonly stdoutFile?: string; readonly plain?: boolean; readonly signal?: AbortSignal }): Promise<HostCommandResult> {
+export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: ReadableStream<Uint8Array>; readonly plain?: boolean; readonly signal?: AbortSignal }): Promise<HostCommandResult> {
   const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
   const inv = buildHostShellInvocation(host, command, opts);
   try {
     opts?.signal?.throwIfAborted();
-    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin, opts?.stdin ?? ""]) : opts?.stdin ?? "ignore", stdout: opts?.stdoutFile ? Bun.file(opts.stdoutFile) : "pipe", stderr: "pipe", timeout: timeoutMs });
+    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin]) : opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
     const controller = new AbortController();
     const abort = () => { controller.abort(); proc.kill("SIGKILL"); };
     opts?.signal?.addEventListener("abort", abort, { once: true });
@@ -105,14 +105,17 @@ export async function runOnHost(host: HostConfig, command: string, opts?: { read
 }
 
 async function query(host: HostConfig, op: RemoteOp, path: string, fallback: string, timeout: number, signal?: AbortSignal) {
+  const deadline = Date.now() + timeout;
   if (!signal?.aborted && host.sshTarget) {
     try {
-      const reply = await readRemote(host, op, path, timeout, signal);
+      const reply = await readRemote(host, op, path, timeout - 2_000, signal);
       if (reply) return reply;
     } catch {}
   }
   if (signal?.aborted) return { ok: false, stdout: "", stderr: "aborted" };
-  return runOnHost(host, fallback, { timeoutMs: timeout, plain: true, signal });
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return { ok: false, stdout: "", stderr: "SSH timed out" };
+  return runOnHost(host, fallback, { timeoutMs: remaining, plain: true, signal });
 }
 
 const probes = new Map<string, Promise<HostProbeResult>>();
@@ -326,7 +329,12 @@ ${op === "stat" ? "" : `${op === "nofollow" ? 'if [ -L "$p" ]; then echo INVALID
 if [ ! -f "$p" ]; then echo INVALID; exit 0; fi`}
 if [ -L "$p" ]; then kind=symlink; elif [ -d "$p" ]; then kind=directory; elif [ -f "$p" ]; then kind=file; else kind=other; fi
 meta=$(stat -c '%s|%Y' "$p" 2>/dev/null || stat -f '%z|%m' "$p") || exit 1
-echo "$kind|$meta"
+${op === "stat" ? `if [ "$kind" = symlink ]; then
+  size=0
+  if [ -f "$p" ]; then size=$(stat -Lc '%s' "$p" 2>/dev/null || stat -Lf '%z' "$p") || exit 1; fi
+  meta="$size|\${meta#*|}"
+fi
+` : ""}echo "$kind|$meta"
 ${op === "stat" ? "" : 'base64 < "$p"'}`;
     const res = await query(opts.host, op, abs, fallback, op === "stat" ? 15_000 : 30_000, context?.abortSignal);
     if (context?.abortSignal?.aborted) return err(new FileError("aborted", "aborted", abs));

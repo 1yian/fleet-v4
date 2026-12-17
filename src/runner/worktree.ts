@@ -1,6 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import type { Card } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
@@ -10,7 +9,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { copyDependency } from "./dependencies.ts";
 import type { DependencySlots } from "./slots.ts";
-import { type HostProbeResult, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
+import { buildHostShellInvocation, type HostProbeResult, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
 
 export interface ProvisionResult { readonly worktreePath: string; readonly branchName: string; readonly cowCloned: readonly string[]; readonly startupOk: boolean; readonly startupLog: string; readonly startupDurationMs: number; }
 export type HostRepo = { readonly host: HostConfig; readonly path: string };
@@ -72,59 +71,49 @@ ${dst.startsWith("refs/heads/") ? `${fetch} --dry-run . "+$sha:"${shellQuote(dst
 previous=$(${destination})
 sha=$(git -C ${path} show-ref --verify --hash ${shellQuote(src)})
 [ "$previous" != "$sha" ] || exit 0
-${fetch} ${path} "$sha"
+git cat-file -e "$sha^{commit}" 2>/dev/null || ${fetch} ${path} "$sha"
 ${publish}`, { cwd: dstPath, timeoutMs: 120_000 });
     if (!result.ok) throw Error(`Local branch transfer failed: ${result.stderr}`);
     return;
   }
-  const [source, inventory] = await Promise.all([
-    gitHost(from.host, srcPath, ["show-ref", "--verify", "--hash", src]),
-    runOnHost(to.host, `echo "dst=$(${destination})"
-git for-each-ref --count=12 --sort=-committerdate --format='%(objectname)' refs/heads`, { cwd: dstPath, timeoutMs: 120_000 }),
-  ]);
-  const sha = source.stdout.trim();
-  if (!source.ok || !commitId.test(sha)) throw Error(`Cannot resolve ${src} on ${from.host.id}: ${source.stderr}`);
+  const inventory = await runOnHost(to.host, `echo "dst=$(${destination})"
+git for-each-ref --count=12 --sort=-committerdate --format='%(objectname)' refs/heads`, { cwd: dstPath, timeoutMs: 120_000 });
   const [line, ...heads] = inventory.stdout.trim().split("\n");
   if (!inventory.ok || !line?.startsWith("dst=")) throw Error(`Cannot inspect ${dst} on ${to.host.id}: ${inventory.stderr}`);
   const previous = line.slice(4);
+  const source = await gitHost(from.host, srcPath, ["show-ref", "--verify", "--hash", src]);
+  const sha = source.stdout.trim();
+  if (!source.ok || !commitId.test(sha)) throw Error(`Cannot resolve ${src} on ${from.host.id}: ${source.stderr}`);
   if (previous === sha) return;
   const tips = [...new Set([previous, ...heads].filter(id => commitId.test(id)))];
-  const publication = `sha=${sha}\nprevious=${shellQuote(previous)}\n${publish}`;
-  if (tips.includes(sha)) {
-    const result = await runOnHost(to.host, publication, { cwd: dstPath, timeoutMs: 120_000 });
-    if (!result.ok) throw Error(`Local branch transfer failed: ${result.stderr}`);
-    return;
-  }
-
-  const dir = mkdtempSync(join(tmpdir(), "fleet-xfer-"));
-  try {
+  if (!tips.includes(sha)) {
     for (const candidates of tips.length ? [tips, []] : [[]]) {
-      const bundle = join(dir, candidates.length ? "incremental" : "full");
-      const make = `set --
+      const make = `set -- ${sha}
 for tip in ${candidates.join(" ")}; do
   base=$(git merge-base ${sha} "$tip" 2>/dev/null) || continue
   [ "$base" = ${sha} ] && continue
-  set -- "^$base"
+  set -- "$@" "^$base"
   break
 done
-git bundle create - ${shellQuote(src)} "$@"`;
-      const sent = await runOnHost(from.host, make, { cwd: srcPath, stdoutFile: bundle, timeoutMs: 120_000 });
-      if (!sent.ok) throw Error(`Bundle creation failed on ${from.host.id}: ${sent.stderr}`);
-      const receive = to.host.sshTarget ? `file=$(mktemp /tmp/fleet-xfer.XXXXXXXX)
-trap 'rm -f "$file"' EXIT
-cat > "$file"` : `file=${shellQuote(bundle)}`;
-      const unpack = await runOnHost(to.host, `set -e
-${receive}
-[ "$(git bundle list-heads "$file" ${shellQuote(src)})" = ${shellQuote(`${sha} ${src}`)} ] || { echo "Bundle tip mismatch" >&2; exit 1; }
-git bundle verify --quiet "$file" || exit 42
-${fetch} "$file" ${sha}
-${publication}`, { cwd: dstPath, stdin: to.host.sshTarget ? Bun.file(bundle) : undefined, timeoutMs: 120_000 });
-      if (unpack.ok) return;
-      if (!candidates.length || unpack.exitCode !== 42) throw Error(`Bundle unpack failed on ${to.host.id}: ${unpack.stderr}`);
+printf '%s\\n' "$@" | git pack-objects --stdout --revs`;
+      const inv = buildHostShellInvocation(from.host, make, { cwd: srcPath });
+      const pack = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      const [staged, code, stderr] = await Promise.all([
+        runOnHost(to.host, `set -e
+index=$(git index-pack --stdin --strict) || exit 42
+idx=$(git rev-parse --git-path "objects/pack/pack-\${index##*[[:space:]]}.idx")
+git show-index --object-format="$(git rev-parse --show-object-format)" < "$idx" | awk '$2 == "${sha}" { found = 1 } END { exit !found }' || { echo 'Pack tip mismatch' >&2; exit 1; }
+git cat-file -e '${sha}^{commit}'`, { cwd: dstPath, stdin: pack.stdout, timeoutMs: 120_000 }),
+        pack.exited,
+        new Response(pack.stderr).text(),
+      ]);
+      if (code !== 0) throw Error(`Pack creation failed on ${from.host.id}: ${stderr}`);
+      if (staged.ok) break;
+      if (!candidates.length || staged.exitCode !== 42) throw Error(`Pack staging failed on ${to.host.id}: ${staged.stderr}`);
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
+  const result = await runOnHost(to.host, `sha=${sha}\nprevious=${shellQuote(previous)}\n${publish}`, { cwd: dstPath, timeoutMs: 120_000 });
+  if (!result.ok) throw Error(`Ref publication failed on ${to.host.id}: ${result.stderr}`);
 }
 
 const checkoutSetup = new Map<string, Promise<void>>();

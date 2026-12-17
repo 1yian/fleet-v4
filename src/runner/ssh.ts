@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { lstatSync, mkdtempSync, readdirSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import type { HostConfig } from "../config/schema.ts";
 
 export const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
@@ -12,13 +12,22 @@ function socketDirectory() {
   const uid = process.getuid!(), prefix = `fleet-ssh-${uid}-`;
   for (const entry of readdirSync("/tmp")) {
     if (!entry.startsWith(prefix)) continue;
-    const pid = /^(\d+)-\w{6}$/u.exec(entry.slice(prefix.length))?.[1];
+    const pid = /^([1-9]\d*)-[A-Za-z0-9]{6}$/u.exec(entry.slice(prefix.length))?.[1];
     if (!pid) continue;
-    try { process.kill(Number(pid), 0); } catch (error) {
+    try { process.kill(Number(pid), 0); continue; } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
-      const path = `/tmp/${entry}`, stat = lstatSync(path, { throwIfNoEntry: false });
-      if (stat?.isDirectory() && stat.uid === uid) rmSync(path, { recursive: true, force: true });
     }
+    const path = `/tmp/${entry}`;
+    try {
+      const dir = lstatSync(path);
+      if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0) continue;
+      for (const name of readdirSync(path)) {
+        if (!/^[0-9a-f]{32}(?:\.[A-Za-z0-9]{16})?$/u.test(name)) continue;
+        const socket = `${path}/${name}`, stat = lstatSync(socket, { throwIfNoEntry: false });
+        if (stat?.isSocket() && stat.uid === uid) unlinkSync(socket);
+      }
+      rmdirSync(path);
+    } catch {}
   }
   const dir = mkdtempSync(`/tmp/${prefix}${process.pid}-`);
   process.once("exit", () => { try { rmSync(dir, { recursive: true, force: true }); } catch {} });
