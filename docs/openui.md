@@ -1,6 +1,6 @@
 # Open Intelligent UI in Fleet
 
-First Mate uses one OpenUI Lang library for streamed chat and card programs. Ordinary replies are `root = Col([Markdown("...")])`; old plain-text chat still renders as Markdown. Crewmate conversations and reports remain plain text and have no visual authoring commands.
+First Mate uses one OpenUI Lang library for streamed chat and card programs. Ordinary replies are `root = Col([Markdown("...")])`; old plain-text chat still renders as Markdown. OpenUI code blocks display code while syntax highlighting loads and remain readable if it fails to load. Crewmate conversations and reports remain plain text and have no visual authoring commands.
 
 To create a decision, save an OpenUI program (conventionally with an `.oui` extension; any readable file is accepted and validated) like this:
 

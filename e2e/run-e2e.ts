@@ -14,6 +14,7 @@ import { createGitFixture } from "../test-support/gitFixture.ts";
 import { installReviewFixture } from "../test-support/reviewFixture.ts";
 import { CdpPage, findChromeBinary } from "./cdp.ts";
 import { installFauxE2eProviders, isMultiplyTask } from "./fauxModels.ts";
+import { aggregateCommand } from "./aggregate-command.ts";
 import { verifyBashPolicy } from "./bash-policy.ts";
 import { verifyDeployWatch } from "./deploy-watch.ts";
 import { verifyTriggers } from "./triggers.ts";
@@ -737,14 +738,14 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   return JSON.parse(text) as T;
 }
 
-async function launchFastFixture() {
+async function launchFastFixture(webBuilt: boolean) {
   const home = join(E2E_ROOT, "fixture-home"), bin = join(E2E_ROOT, "bin");
   mkdirSync(join(home, ".ssh"), { recursive: true }); mkdirSync(bin);
   installReviewFixture(bin);
   writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e2e@example.invalid\n");
   writeFileSync(join(home, ".ssh", "config"), "Host test-vm\n  HostName test-vm.example.invalid\n");
   writeFileSync(join(bin, "tailscale"), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ Peer: { demo: { HostName: "build-box", OS: "linux", Online: true, TailscaleIPs: ["192.0.2.10"] } } })}'\n`, { mode: 0o755 });
-  const proc = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2)], {
+  const proc = Bun.spawn(aggregateCommand(process.argv.slice(2), webBuilt), {
     cwd: REPO_ROOT, stdout: "inherit", stderr: "inherit",
     env: { HOME: home, ...(process.env["__NIX_DARWIN_SET_ENVIRONMENT_DONE"] ? { __NIX_DARWIN_SET_ENVIRONMENT_DONE: process.env["__NIX_DARWIN_SET_ENVIRONMENT_DONE"] } : {}), ...(process.argv.some((a) => a.endsWith("-only")) ? {} : { CHROME_PATH: findChromeBinary() }), PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, TMPDIR: E2E_ROOT, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1", FLEET_E2E_FIXTURE_CHILD: "1", FLEET_E2E_SHOTS: SHOTS ? "1" : "0" },
   });
@@ -752,11 +753,11 @@ async function launchFastFixture() {
   if (code !== 0) process.exitCode = code;
 }
 
-async function run() {
+async function run(webBuilt: boolean) {
   if (SHOTS) { mkdirSync(SHOTS_DIR, { recursive: true }); console.log(`Screenshots: ${SHOTS_DIR}`); }
   console.log(`[1/6] Booting demo repo, Fleet v4 server & Chrome (${LIVE ? "live" : "fast"}${SHOTS ? "+shots" : ""})...`);
-  const [build] = await Promise.all([runCmd(["bun", "run", "build:web"], REPO_ROOT), setupDemoRepo()]);
-  assert(build.exitCode === 0, `Web build failed (${build.exitCode}):\n${build.stdout}${build.stderr}`);
+  const [build] = await Promise.all([webBuilt ? undefined : runCmd(["bun", "run", "build:web"], REPO_ROOT), setupDemoRepo()]);
+  if (build) assert(build.exitCode === 0, `Web build failed (${build.exitCode}):\n${build.stdout}${build.stderr}`);
 
   const piTiersPath = join(E2E_ROOT, "pi-tiers.json");
   const initialPiTiers = {
@@ -1287,20 +1288,24 @@ async function run() {
   }
 }
 
-try {
-  if (process.argv.includes("--voice-only")) await (await import("./voice.ts")).verifyVoice(E2E_HOME);
-  else if (!LIVE && !fixtureChild) await launchFastFixture();
-  else if (process.argv.includes("--deploy-only")) await verifyDeployWatch(E2E_ROOT, SHOTS);
-  else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT);
-  else if (process.argv.includes("--bash-policy-only")) await verifyBashPolicy(E2E_ROOT);
-  else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
-  else {
-    const startedAt = performance.now();
-    if (!LIVE) { await verifyDeployWatch(E2E_ROOT, SHOTS); await verifyTriggers(E2E_ROOT); await verifyBashPolicy(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
-    if (!process.argv.includes("--placement-only")) {
-      await verifyMateRestart(E2E_ROOT); await run();
-      if (!process.exitCode) console.log(`[6/6] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${((performance.now() - startedAt) / 1000).toFixed(2)}s!`);
+export async function runAggregate(webBuilt: boolean) {
+  try {
+    if (process.argv.includes("--voice-only")) await (await import("./voice.ts")).verifyVoice(E2E_HOME);
+    else if (!LIVE && !fixtureChild) await launchFastFixture(webBuilt);
+    else if (process.argv.includes("--deploy-only")) await verifyDeployWatch(E2E_ROOT, SHOTS);
+    else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT);
+    else if (process.argv.includes("--bash-policy-only")) await verifyBashPolicy(E2E_ROOT);
+    else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
+    else {
+      const startedAt = performance.now();
+      if (!LIVE) { await verifyDeployWatch(E2E_ROOT, SHOTS); await verifyTriggers(E2E_ROOT); await verifyBashPolicy(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
+      if (!process.argv.includes("--placement-only")) {
+        await verifyMateRestart(E2E_ROOT); await run(webBuilt);
+        if (!process.exitCode) console.log(`[6/6] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${((performance.now() - startedAt) / 1000).toFixed(2)}s!`);
+      }
     }
-  }
-} catch (err) { console.error(err); process.exitCode = 1; } finally { fixture.close(); }
-process.exit(process.exitCode ?? 0);
+  } catch (err) { console.error(err); process.exitCode = 1; } finally { fixture.close(); }
+  process.exit(process.exitCode ?? 0);
+}
+
+if (import.meta.main) await runAggregate(false);
