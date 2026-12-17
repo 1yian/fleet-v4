@@ -70,7 +70,10 @@ try {
   await measure("command", 11, async i => { assert.equal(await remote(`echo ${i}`), String(i)); });
   await measure("concurrent probes x4", 5, async () => {
     const probes = await Promise.all(Array.from({ length: 4 }, () => probeHost(host)));
-    for (const p of probes) assert.equal(p.hostname, peer);
+    for (const p of probes) {
+      assert(p.reachable, p.error);
+      assert.equal(p.hostname, peer);
+    }
   });
   git("init", "-b", "main");
   git("config", "user.name", "Fleet Bench");

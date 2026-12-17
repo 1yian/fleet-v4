@@ -50,8 +50,9 @@ def query(op, path):
         if not os.path.isfile(path): return 'INVALID'
         flags = os.O_NONBLOCK | (os.O_NOFOLLOW if op == 'nofollow' else 0)
         with os.fdopen(os.open(path, flags), 'rb') as f:
-            info = os.fstat(f.fileno())
-            if not stat.S_ISREG(info.st_mode): return 'INVALID'
+            opened = os.fstat(f.fileno())
+            if not stat.S_ISREG(opened.st_mode): return 'INVALID'
+            if kind != 'symlink': info = opened
             content = f.read()
         size, data = len(content), base64.b64encode(content).decode('ascii')
     return '%s|%d|%d\n%s' % (kind, size, info.st_mtime, data)
