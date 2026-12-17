@@ -352,8 +352,10 @@ function MateReply({ live: s, background, thinkingSince, sendId, onSend, worker,
   else if (anchor.current === undefined) anchor.current = s.startedAt;
   if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} mateName={mateName} /> : null;
   const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (own !== undefined && (s.startedAt === undefined || s.startedAt === anchor.current));
+  const key = s?.wake ? "wake" : local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`;
+  const choiceId = s?.wake && s.startedAt !== undefined ? `wake:${s.startedAt}` : s?.startedAt;
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt }} choiceId={s?.startedAt} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live mateName={mateName} />
+    <ActivityDrawer key={key} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt }} choiceId={choiceId} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live mateName={mateName} />
     <TurnContent blocks={s?.turnContent} text={s?.partialText} onSend={onSend} worker={worker} live />
   </div>;
 }

@@ -85,16 +85,20 @@ try {
     });
     const timeout = setTimeout(() => settled.reject(new Error(`Wake did not settle: ${note}`)), 15_000);
     try {
-      cards.enqueueSystemWake("firstmate", note === published ? "browser.done" : "release.check", note, {}, { terminal: status !== "skipped" });
+      const enqueue = () => cards.enqueueSystemWake("firstmate", note === published ? "browser.done" : "release.check", note, {}, { terminal: status !== "skipped" });
       if (note === published) {
         try {
-          await page!.clickText('main [data-activity-drawer="live"] > button', "Thinking");
+          await page!.waitFor(`fetch('/api/chats/firstmate').then(r => r.json()).then(({ stream }) => !stream.busy)`, "previous wake stream idle");
+          bus.publish("chat.stream", { stream: { mateId: "firstmate", busy: true, wake: true, partialText: "", activeTools: [] } });
+          await page!.clickText('main [data-activity-drawer="live"] > button', "Working");
+          await page!.waitForSelector('[data-activity-drawer="live"] > button[aria-expanded="true"]');
+          enqueue();
           await page!.waitForText("Verifying the build.");
           await page!.clickText(`${expanded} button`, "$ printf 'Build verified'");
           await page!.waitFor(`Array.from(document.querySelectorAll('main pre')).some(el => !el.closest('[inert]') && el.innerText.trim() === 'Build verified')`, "live wake command output");
           assert(!await page!.eval(`document.querySelector('main').innerText.includes(${JSON.stringify(reply)})`));
         } finally { releaseReply.resolve(); }
-      }
+      } else enqueue();
       await settled.promise;
     } finally { clearTimeout(timeout); unsubscribe(); }
   };
