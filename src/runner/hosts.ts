@@ -85,18 +85,18 @@ export function buildHostShellInvocation(host: HostConfig, command: string, opts
   return { argv: ["/bin/sh", "-lc", command], cwd: opts?.cwd ? expandHome(opts.cwd) : undefined, env: { ...process.env, ...opts?.env } };
 }
 
-export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob; readonly plain?: boolean; readonly signal?: AbortSignal }): Promise<HostCommandResult> {
+export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob; readonly stdoutFile?: string; readonly plain?: boolean; readonly signal?: AbortSignal }): Promise<HostCommandResult> {
   const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
   const inv = buildHostShellInvocation(host, command, opts);
   try {
     opts?.signal?.throwIfAborted();
-    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin, opts?.stdin ?? ""]) : opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
+    const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin, opts?.stdin ?? ""]) : opts?.stdin ?? "ignore", stdout: opts?.stdoutFile ? Bun.file(opts.stdoutFile) : "pipe", stderr: "pipe", timeout: timeoutMs });
     const controller = new AbortController();
     const abort = () => { controller.abort(); proc.kill("SIGKILL"); };
     opts?.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const [stdout, stderr, exitCode] = await Promise.all([collect(proc.stdout, controller.signal), collect(proc.stderr, controller.signal), proc.exited]);
+      const [stdout, stderr, exitCode] = await Promise.all([proc.stdout instanceof ReadableStream ? collect(proc.stdout, controller.signal) : "", collect(proc.stderr, controller.signal), proc.exited]);
       return { ok: exitCode === 0 && !controller.signal.aborted, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };
     } finally { clearTimeout(timer); opts?.signal?.removeEventListener("abort", abort); }
   } catch (error) {

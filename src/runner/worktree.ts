@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import type { Card } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
@@ -56,40 +57,77 @@ export async function fetchOriginBase(repo: RepoConfig, host: HostConfig, manage
   return { ok: true };
 }
 
+const commitId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+
 export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: string, dstRef = srcRef): Promise<void> {
   const src = srcRef.startsWith("refs/") ? srcRef : `refs/heads/${srcRef}`, dst = dstRef.startsWith("refs/") ? dstRef : `refs/heads/${dstRef}`;
   const dstPath = to.host.sshTarget ? to.path : expandHome(to.path), srcPath = from.host.sshTarget ? from.path : expandHome(from.path);
+  const destination = `git show-ref --verify --hash ${shellQuote(dst)} 2>/dev/null || true`;
+  const fetch = "GIT_TERMINAL_PROMPT=0 git fetch --no-tags --no-write-fetch-head";
   if (from.host.id === to.host.id) {
-    if (srcPath === dstPath && srcRef === dstRef) return;
-    const res = to.host.sshTarget
-      ? await runOnHost(to.host, `GIT_TERMINAL_PROMPT=0 git fetch ${resolveRemotePathExpr(srcPath)} ${shellQuote(`+${src}:${dst}`)}`, { cwd: dstPath, timeoutMs: 120_000 })
-      : await gitHost(to.host, dstPath, ["fetch", srcPath, `+${src}:${dst}`]);
-    if (!res.ok) throw new Error(`Local branch transfer failed: ${res.stderr}`);
+    const path = resolveRemotePathExpr(srcPath);
+    const result = await runOnHost(to.host, `set -e
+sha=$(git -C ${path} show-ref --verify --hash ${shellQuote(src)})
+[ "$(${destination})" = "$sha" ] || ${fetch} ${path} "+$sha:"${shellQuote(dst)}
+[ "$(${destination})" = "$sha" ]`, { cwd: dstPath, timeoutMs: 120_000 });
+    if (!result.ok) throw Error(`Local branch transfer failed: ${result.stderr}`);
     return;
   }
-  const id = crypto.randomUUID(), srcBundle = `/tmp/fleet-xfer-src-${id}.bundle`, dstBundle = `/tmp/fleet-xfer-dst-${id}.bundle`;
+  const [source, inventory] = await Promise.all([
+    gitHost(from.host, srcPath, ["show-ref", "--verify", "--hash", src]),
+    runOnHost(to.host, `echo "dst=$(${destination})"
+git for-each-ref --count=12 --sort=-committerdate --format='%(objectname)' refs/heads`, { cwd: dstPath, timeoutMs: 120_000 }),
+  ]);
+  const sha = source.stdout.trim();
+  if (!source.ok || !commitId.test(sha)) throw Error(`Cannot resolve ${src} on ${from.host.id}: ${source.stderr}`);
+  const [line, ...heads] = inventory.stdout.trim().split("\n");
+  if (!inventory.ok || !line?.startsWith("dst=")) throw Error(`Cannot inspect ${dst} on ${to.host.id}: ${inventory.stderr}`);
+  const previous = line.slice(4);
+  if (previous === sha) return;
+  const tips = [...new Set([previous, ...heads].filter(id => commitId.test(id)))];
+  const publish = (repo: string) => {
+    const update = dst.startsWith("refs/fleet-")
+      ? `${fetch} ${repo} ${sha} && git update-ref ${shellQuote(dst)} ${sha} ${shellQuote(previous)}`
+      : `${fetch} ${repo} ${shellQuote(`+${sha}:${dst}`)}`;
+    return `current=$(${destination})
+[ "$current" != ${sha} ] || exit 0
+[ "$current" = ${shellQuote(previous)} ] || { echo "Destination changed during transfer" >&2; exit 1; }
+${update} || [ "$(${destination})" = ${sha} ] || exit 1
+[ "$(${destination})" = ${sha} ]`;
+  };
+  if (tips.includes(sha)) {
+    const result = await runOnHost(to.host, publish("."), { cwd: dstPath, timeoutMs: 120_000 });
+    if (!result.ok) throw Error(`Local branch transfer failed: ${result.stderr}`);
+    return;
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "fleet-xfer-"));
   try {
-    const mk = await gitHost(from.host, srcPath, ["bundle", "create", srcBundle, src]);
-    if (!mk.ok) throw new Error(`Bundle creation failed on ${from.host.id}: ${mk.stderr}`);
-    const sshOpts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "--"];
-    const pull = from.host.sshTarget
-      ? Bun.spawn(["ssh", ...sshOpts, from.host.sshTarget, `cat ${shellQuote(srcBundle)}`], { env: process.env, stdout: "pipe", stderr: "pipe" })
-      : null;
-    const push = to.host.sshTarget
-      ? Bun.spawn(["ssh", ...sshOpts, to.host.sshTarget, `cat > ${shellQuote(dstBundle)}`], { env: process.env, stdin: pull ? pull.stdout : Bun.file(srcBundle), stdout: "pipe", stderr: "pipe" })
-      : null;
-    if (push) {
-      const [pCode, sCode] = await Promise.all([pull ? pull.exited : Promise.resolve(0), push.exited]);
-      if (pCode !== 0 || sCode !== 0) throw new Error(`SSH bundle stream failed (${pCode}/${sCode})`);
-    } else if (pull) {
-      await Bun.write(dstBundle, pull.stdout);
-      if ((await pull.exited) !== 0) throw new Error("SSH bundle read failed");
+    for (const candidates of tips.length ? [tips, []] : [[]]) {
+      const bundle = join(dir, candidates.length ? "incremental" : "full");
+      const make = `set --
+for tip in ${candidates.join(" ")}; do
+  base=$(git merge-base ${sha} "$tip" 2>/dev/null) || continue
+  [ "$base" = ${sha} ] && continue
+  set -- "^$base"
+  break
+done
+git bundle create - ${shellQuote(src)} "$@"`;
+      const sent = await runOnHost(from.host, make, { cwd: srcPath, stdoutFile: bundle, timeoutMs: 120_000 });
+      if (!sent.ok) throw Error(`Bundle creation failed on ${from.host.id}: ${sent.stderr}`);
+      const receive = to.host.sshTarget ? `file=$(mktemp /tmp/fleet-xfer.XXXXXXXX)
+trap 'rm -f "$file"' EXIT
+cat > "$file"` : `file=${shellQuote(bundle)}`;
+      const unpack = await runOnHost(to.host, `set -e
+${receive}
+[ "$(git bundle list-heads "$file" ${shellQuote(src)})" = ${shellQuote(`${sha} ${src}`)} ] || { echo "Bundle tip mismatch" >&2; exit 1; }
+git bundle verify --quiet "$file" || exit 42
+${publish('"$file"')}`, { cwd: dstPath, stdin: to.host.sshTarget ? Bun.file(bundle) : undefined, timeoutMs: 120_000 });
+      if (unpack.ok) return;
+      if (!candidates.length || unpack.exitCode !== 42) throw Error(`Bundle unpack failed on ${to.host.id}: ${unpack.stderr}`);
     }
-    const un = await gitHost(to.host, dstPath, ["fetch", push || pull ? dstBundle : srcBundle, `+${src}:${dst}`]);
-    if (!un.ok) throw new Error(`Bundle unpack failed on ${to.host.id}: ${un.stderr}`);
   } finally {
-    await runOnHost(from.host, `rm -f ${shellQuote(srcBundle)}`, { timeoutMs: 10_000 }).catch(() => {});
-    await runOnHost(to.host, `rm -f ${shellQuote(dstBundle)}`, { timeoutMs: 10_000 }).catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
