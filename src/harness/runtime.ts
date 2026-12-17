@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -38,7 +38,7 @@ import {
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { DependencySlots } from "../runner/slots.ts";
-import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, localWorkspacePath, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
+import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
@@ -1620,13 +1620,9 @@ export class FleetRuntime {
     const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
     if (!repo || !card.worktreePath || !target || target.host.id !== card.host || this.targetStale(target)) return;
     const checkout = this.configStore.executionRepo(repo, target.host.id).path;
+    try { await assertWorktreeRepo(target.host, card.worktreePath, checkout); } catch { return; }
+    if (this.targetStale(target)) return;
     try {
-      const orphan = !target.host.sshTarget && card.worktreePath === localWorkspacePath(this.configStore.workspacesDir, repo.id, card.id)
-        && !lstatSync(join(card.worktreePath, ".git"), { throwIfNoEntry: false });
-      if (!orphan) {
-        try { await assertWorktreeRepo(target.host, card.worktreePath, checkout); } catch { return; }
-      }
-      if (this.targetStale(target)) return;
       await cleanupWorktree(checkout, card.worktreePath, target.host);
     } catch (err) { this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: this.scrub(String(err)) }); }
   }
@@ -2175,8 +2171,13 @@ export class FleetRuntime {
         if (this.targetStale(checkpointTarget) || (parentBound && this.targetStale(parentBound))) { reservation?.release(); requeue(); return; }
         const superseded = () => { const live = this.cards.get(card.id); return this.targetStale(checkpointTarget!) || !live || live.state !== "running" || live.epoch !== card.epoch || live.host !== host.id; };
         const abandon = async (published: boolean) => {
-          await cleanupWorktree(repo.path, prov.worktreePath, host);
-          if (published) this.cards.updateExecution(card.id, { worktreePath: null, branchName: null, branchRenameAvailable: false });
+          try { await cleanupWorktree(repo.path, prov.worktreePath, host); }
+          catch (err) {
+            if (!this.stopped && this.cards.get(card.id)?.epoch === card.epoch) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: this.scrub(String(err)) });
+          }
+          const live = this.cards.get(card.id);
+          if (this.stopped || live?.state !== "running" || live.epoch !== card.epoch) return;
+          if (published && live.worktreePath === prov.worktreePath) this.cards.updateExecution(card.id, { worktreePath: null, branchName: null, branchRenameAvailable: false });
           requeue();
         };
         try {

@@ -1,16 +1,26 @@
 import { lstatSync, renameSync } from "node:fs";
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { clone } from "./dependencies.ts";
 
 async function inputs(root: string) {
-  const [manifest, lock] = await Promise.all([readFile(join(root, "package.json")), readFile(join(root, "bun.lock"))]);
+  const checkout = await realpath(root);
+  const readInput = async (path: string) => {
+    const resolved = await realpath(join(checkout, path));
+    const rel = relative(checkout, resolved);
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || !(await stat(resolved)).isFile()) return null;
+    return readFile(resolved);
+  };
+  const [manifest, lock] = await Promise.all([readInput("package.json"), readInput("bun.lock")]);
+  if (!manifest || !lock) return null;
   const pkg = JSON.parse(manifest.toString()) as { workspaces?: unknown; patchedDependencies?: Record<string, string> };
   if (pkg.workspaces) return null;
   const hash = new Bun.CryptoHasher("sha256").update(manifest).update(lock);
   for (const patch of Object.values(pkg.patchedDependencies ?? {})) {
     if (!patch.startsWith("patches/") || patch.split("/").includes("..")) return null;
-    hash.update(await readFile(join(root, patch)));
+    const content = await readInput(patch);
+    if (!content) return null;
+    hash.update(content);
   }
   return hash.digest("hex");
 }

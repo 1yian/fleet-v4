@@ -8,11 +8,19 @@ export async function clone(source: string, destination: string): Promise<boolea
     ? [[process.execPath, join(import.meta.dir, "clonefile.ts")], ["cp", "-cR"]]
     : [["cp", "-a", "--reflink=auto"]];
   for (const method of [...methods, ["cp", "-a"]]) {
+    const reflink = method.includes("--reflink=auto");
+    let retry = !reflink;
     try {
-      const copy = Bun.spawn([...method, source, destination], { stdout: "ignore", stderr: "ignore" });
-      if (await copy.exited === 0) return true;
+      const copy = Bun.spawn([...method, source, destination], {
+        stdout: "ignore", stderr: reflink ? "pipe" : "ignore",
+        ...(reflink && { env: { ...process.env, LC_ALL: "C" } }),
+      });
+      const [code, stderr] = await Promise.all([copy.exited, copy.stderr ? new Response(copy.stderr).text() : ""]);
+      if (code === 0) return true;
+      if (reflink) retry = /^cp: (?:(?:unrecognized|unknown|invalid|illegal) option ['"`]?--reflink(?:=auto)?(?:['"`]|\s|$)|illegal option -- -(?:\r?\n|$))/u.test(stderr);
     } catch {}
     await rm(destination, { recursive: true, force: true });
+    if (!retry) break;
   }
   return false;
 }

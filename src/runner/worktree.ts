@@ -22,7 +22,6 @@ const gitLocal = async (cwd: string, args: readonly string[]) => {
 const gitHost = (host: HostConfig, cwd: string, args: readonly string[], timeoutMs = 120_000) =>
   runOnHost(host, `GIT_TERMINAL_PROMPT=0 git ${args.map(shellQuote).join(" ")}`, { cwd, timeoutMs });
 const slug = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9._-]/gu, "-");
-export const localWorkspacePath = (workspacesDir: string, repoId: string, cardId: string) => join(workspacesDir, slug(repoId), slug(cardId));
 const cloneSource = (source: string, host: HostConfig) => (!host.sshTarget && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(source) ? expandHome(source) : source);
 const originConfigured = (remotes: string) => remotes.split("\n").includes("origin");
 
@@ -215,7 +214,7 @@ export async function provisionWorktree(opts: {
   const repoPath = host.sshTarget ? repo.path : expandHome(repo.path);
   const rawWorktreePath = host.sshTarget
     ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/workspaces/${slug(repo.id)}/${slug(cardId)}`
-    : localWorkspacePath(opts.workspacesDir, repo.id, cardId);
+    : join(opts.workspacesDir, slug(repo.id), slug(cardId));
   const rootDir = dirname(rawWorktreePath);
   let worktreePath = rawWorktreePath;
   const startRef = opts.resumeRef || opts.branchFromRef || repo.baseBranch || "main";
@@ -236,7 +235,7 @@ export async function provisionWorktree(opts: {
     }
   } else {
     mkdirSync(rootDir, { recursive: true });
-    if (existsSync(worktreePath)) await cleanupWorktree(repoPath, worktreePath, host);
+    if (lstatSync(worktreePath, { throwIfNoEntry: false })) await removeLocalWorktree(repoPath, worktreePath, true);
     else await gitLocal(repoPath, ["worktree", "prune"]);
     const branchExists = opts.existingBranch && (await gitLocal(repoPath, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`])).ok;
     if (opts.existingBranch && !branchExists && !opts.resumeRef) throw new Error(`No surviving branch or checkpoint for ${branchName}`);
@@ -265,23 +264,29 @@ export async function provisionWorktree(opts: {
 export async function cleanupWorktree(repoPath: string, worktreePath: string, host?: HostConfig): Promise<void> {
   if (host?.sshTarget) {
     const repoExpr = resolveRemotePathExpr(repoPath), wtExpr = resolveRemotePathExpr(worktreePath);
-    void runOnHost(host, `git -C ${repoExpr} worktree remove --force ${wtExpr} >/dev/null 2>&1 || rm -rf ${wtExpr}; git -C ${repoExpr} worktree prune >/dev/null 2>&1 || true`, { timeoutMs: 20_000 }).catch(() => {});
+    const removed = await runOnHost(host, `git -C ${repoExpr} worktree remove --force ${wtExpr}`, { timeoutMs: 20_000 });
+    if (!removed.ok) throw new Error(`Worktree removal failed: ${removed.stderr}`);
     return;
   }
-  const checkout = expandHome(repoPath);
+  await removeLocalWorktree(expandHome(repoPath), worktreePath);
+}
+
+async function removeLocalWorktree(checkout: string, worktreePath: string, recoverOrphan = false) {
   const removed = await gitLocal(checkout, ["worktree", "remove", "--force", worktreePath]);
   if (removed.ok) return;
+  const failure = new Error(`Worktree removal failed: ${removed.stderr}`);
+  if (!recoverOrphan || !(await gitLocal(checkout, ["worktree", "prune"])).ok) throw failure;
   const listed = await gitLocal(checkout, ["worktree", "list", "--porcelain", "-z"]);
+  if (!listed.ok) throw failure;
   const absolute = resolve(worktreePath);
-  const canonical = lstatSync(absolute, { throwIfNoEntry: false }) && realpathSync(absolute);
+  const entry = lstatSync(absolute, { throwIfNoEntry: false });
+  const canonical = entry?.isDirectory() && realpathSync(absolute);
   const registered = listed.stdout.split("\0\0").some(record => {
     const path = record.split("\0", 1)[0];
-    return path === `worktree ${absolute}` || (canonical && path === `worktree ${canonical}`);
+    return path === `worktree ${absolute}` || path === `worktree ${canonical}`;
   });
-  if (!listed.ok || registered || lstatSync(join(absolute, ".git"), { throwIfNoEntry: false })) {
-    throw new Error(`Worktree removal failed: ${removed.stderr}`);
-  }
-  await rm(absolute, { recursive: true, force: true });
+  if (registered || (entry && (!canonical || lstatSync(join(absolute, ".git"), { throwIfNoEntry: false })))) throw failure;
+  if (entry) await rm(absolute, { recursive: true, force: true });
 }
 
 export async function getWorktreeDiff(worktreePath: string, baseBranch: string, host?: HostConfig): Promise<{ readonly stat: string; readonly diff: string; readonly files: readonly string[]; readonly dirty: boolean } | null> {
