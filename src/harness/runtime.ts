@@ -406,7 +406,7 @@ export class FleetRuntime {
       const content = this.scrub(text), inbox = this.captainInboxes.get("firstmate");
       const wake = () => this.cards.enqueueSystemWake("firstmate", "reason.message", content, {}, { terminal: true, coalesce: false });
       if (!inbox || this.draining || this.stopped) return wake();
-      await inbox.steerReason(content, wake).catch(wake);
+      await inbox.steerReason(content, wake);
     }, (error) => this.bus.publish("reason.error", { reason: this.scrub(String(error)) }));
     this.firstMateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, yieldExt, ...(this.reason?.extensions ?? [])];
     for (const ext of [...this.firstMateExtensions, captainZoomExt]) registry.install(ext);
@@ -433,7 +433,7 @@ export class FleetRuntime {
 
     const firstMate = this.mateConversations.get("firstmate");
     if (firstMate !== undefined) this.bindMate(String(firstMate));
-    await this.reason?.start();
+    this.reason?.start();
     beforeResume?.();
     if (this.cards.browserLease()) void this.browser;
     await this.resumeWorkers();
@@ -1189,13 +1189,9 @@ export class FleetRuntime {
       this.updateDelivery(mateId, requestId);
       if (!pendingDecision) ack(requestId);
       for (let next; (next = inbox.next());) {
-        const sub = await next.handle.catch(() => undefined); if (!sub) continue;
-        const settled = await waitForMateInput(sub);
+        const settled = await next.settle(); if (!settled) continue;
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
-        if (settled.status === "unanswered" && settled.reason === "aborted") {
-          if (settled.entry === undefined) next.onWithdraw?.();
-          this.updateDelivery(mateId, next.id, "withdrawn"); ack(next.id); continue;
-        }
+        if (settled.status === "unanswered" && settled.reason === "aborted") { this.updateDelivery(mateId, next.id, "withdrawn"); ack(next.id); continue; }
         this.updateDelivery(mateId, next.id);
         if (!seen.has(completionKey(settled))) await finish(settled);
         ack(next.id);

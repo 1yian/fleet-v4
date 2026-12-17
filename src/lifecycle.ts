@@ -37,19 +37,25 @@ export async function createFleetInstance(opts?: {
 export async function serveFleet(fleetHome: string, host: string, port: number, options: { beforeStart?: (runtime: FleetRuntime) => void; restartGraceMs?: number } = {}) {
   const releaseLock = acquireInstanceLock(fleetHome, { host, port });
   let runtime: FleetRuntime | null = null;
+  let server: ReturnType<typeof startFleetHttpServer> | undefined;
   try {
-    runtime = await createFleetInstance({ fleetHome, startScheduler: false, beforeStart: options.beforeStart });
-    let server: ReturnType<typeof startFleetHttpServer> | undefined, closing = false;
+    const instance = runtime = await createFleetInstance({ fleetHome, startScheduler: false, beforeStart: options.beforeStart });
+    const ready = Promise.withResolvers<boolean>();
+    server = startFleetHttpServer(instance, { host, port, ready: ready.promise });
+    let closing = false;
     const shutdown = async (waitForMate: boolean) => {
       if (closing) return;
       closing = true;
-      if (waitForMate) await runtime?.stopAtQuietPoint(options.restartGraceMs); else await runtime?.stop();
-      server?.stop(); runtime?.cards.close(); releaseLock(); process.exit(0);
+      if (!await ready.promise) return;
+      if (waitForMate) await instance.stopAtQuietPoint(options.restartGraceMs); else await instance.stop();
+      server?.stop(); instance.cards.close(); releaseLock(); process.exit(0);
     };
     process.on("SIGINT", () => void shutdown(false)); process.on("SIGTERM", () => void shutdown(true)); process.on("exit", () => releaseLock());
-    const instance = runtime;
-    await instance.start(() => { server = startFleetHttpServer(instance, { host, port }); console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${fleetHome})`); });
-  } catch (err) { await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
+    await instance.start(() => {
+      ready.resolve(true);
+      console.log(`Fleet running at http://${server?.hostname}:${server?.port} (home: ${fleetHome})`);
+    }).finally(() => ready.resolve(false));
+  } catch (err) { server?.stop(true); await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
 }
 
 const ServiceCheck = z.object({ pid: z.number(), hostId: z.string(), error: z.string().nullable() });

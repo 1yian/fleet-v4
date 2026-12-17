@@ -71,10 +71,10 @@ export async function connectReasonNetwork(fleetHome: string, deliver: (text: st
   });
   return {
     extensions: [extension, createToolSearchExtension()],
-    async start() {
-      await event("status", "--state", "idle");
-      await run("status", "--name", session);
-      await event("doing", "--doing", "Fleet First Mate");
+    start() {
+      void event("status", "--state", "idle");
+      void run("status", "--name", session);
+      void event("doing", "--doing", "Fleet First Mate");
       timer = setInterval(poll, 5_000);
       void poll();
     },

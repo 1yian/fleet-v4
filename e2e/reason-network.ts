@@ -10,7 +10,14 @@ const root = mkdtempSync(join(tmpdir(), "fleet-reason-"));
 const binary = join(root, "reason-network");
 process.env["FLEET_REASON_NETWORK_BIN"] = binary;
 const prefix = "mcp__reason_network__";
-const names = ["list_team", "send_message", "check_inbox", "message_status", "ask_user"];
+const contract = "https://github.com/reason-machines/reason-network/tree/71dde96c3add4e4156ba2c0bb3c0b6db99b5aaf6/src";
+const calls = [
+  { name: "list_team", input: {}, expected: /sam\/release@laptop/u },
+  { name: "send_message", input: { to: "sam/release@laptop", message: "release" }, expected: /→ sam\/release@laptop: queued\nmessage id msg-1/u },
+  { name: "check_inbox", input: {}, expected: /^No messages\.$/u },
+  { name: "message_status", input: { ids: ["msg-1"] }, expected: /"status":"accepted"/u },
+  { name: "ask_user", input: { question: "Ship the release?" }, expected: /^Sam approved\.$/u },
+];
 const idle = `<reason-message>${"message part ".repeat(120)}reference c-412</reason-message>`;
 const requests: { text: string; prompt: string; tools: string[] }[] = [];
 const start = () => createFleetInstance({
@@ -22,7 +29,11 @@ const start = () => createFleetInstance({
       if (getCurrentSystemPrompt(messages).includes("You are Fleet's Proactive Dreamer")) return fauxAssistantMessage("Heartbeat complete");
       if (text === "Reach my teammate") {
         if (!round) return fauxAssistantMessage([fauxToolCall("tool_search", { query: "Reason Network" })], { stopReason: "toolUse" });
-        if (round === 1) return fauxAssistantMessage(names.map(name => fauxToolCall(prefix + name, name === "send_message" ? { message: "release" } : {})), { stopReason: "toolUse" });
+        if (round === 1) return fauxAssistantMessage([
+          ...calls.map(({ name, input }) => fauxToolCall(prefix + name, input)),
+          fauxToolCall(prefix + "send_message", { message: "do not send" }),
+          fauxToolCall(prefix + "ask_user", { question: "Ship the release?", about: "missing-message" }),
+        ], { stopReason: "toolUse" });
         return fauxAssistantMessage("No steer arrived");
       }
       if (text === "<reason-message>Reply to firstmate: release</reason-message>") return fauxAssistantMessage("Received the release reply mid-turn");
@@ -58,12 +69,15 @@ try {
   const [initial, loaded] = requests.filter(r => r.text === "Reach my teammate");
   assert(initial && initial.prompt.includes(`Native instructions for firstmate in ${root}`));
   assert(initial.tools.includes("tool_search") && !initial.tools.some(name => name.startsWith(prefix)));
-  assert.deepEqual(loaded?.tools.filter(name => name.startsWith(prefix)).sort(), names.map(name => prefix + name).sort());
-  for (const name of names) {
-    const tool = reply.tools?.find(t => t.name === prefix + name);
-    assert.equal(tool?.output, `firstmate/${name}: ${name === "send_message" ? "release" : "received"}`);
-    assert.equal(tool?.status, name === "ask_user" ? "error" : "done");
+  assert.deepEqual(loaded?.tools.filter(name => name.startsWith(prefix)).sort(), calls.map(({ name }) => prefix + name).sort(), `Pi MCP discovery: ${contract}/pi-extension.ts and mcp.rs`);
+  for (const { name, expected } of calls) {
+    const tool = reply.tools?.find(t => t.name === prefix + name && t.status === "done");
+    assert.match(tool?.output ?? "", expected);
   }
+  const missingRecipient = reply.tools?.find(t => t.name === prefix + "send_message" && t.status === "error");
+  assert.match(missingRecipient?.output ?? "", /\bto\b/u, `send_message requires to: ${contract}/mcp.rs`);
+  const invalidApproval = reply.tools?.find(t => t.name === prefix + "ask_user" && t.status === "error");
+  assert.equal(invalidApproval?.output, "no message missing-message from a teammate to this session", `Approval result and error: ${contract}/daemon/ask.rs`);
   assert.match(reply.text, /Received the release reply mid-turn/u);
 
   const woke = Promise.withResolvers<void>();

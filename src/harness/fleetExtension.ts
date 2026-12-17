@@ -27,20 +27,30 @@ export class CaptainInbox {
   reported = false;
   private readonly ready = Promise.withResolvers<Conversation>();
   private readonly pending = new Map<string, Promise<Submission>>();
-  private readonly arrivals: Array<{ id: string; handle: Promise<Submission>; onWithdraw?: () => void }> = [];
+  private readonly arrivals: Array<{ id: string; settle: () => Promise<Awaited<ReturnType<typeof waitForMateInput>> | undefined> }> = [];
   constructor(public wakeId: string | undefined) { void this.ready.promise.catch(() => {}); }
   open(conv: Conversation) { this.ready.resolve(conv); }
   fail(error: unknown) { this.ready.reject(error); }
   stop = () => this.ready.promise.then((conv) => conv.abort(BACKGROUND_CONTEXT));
   submit(id: string, text: string, whenBusy: BusyMode) {
     const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy: this.wakeId ? "followUp" : whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
-    this.pending.set(id, handle); this.arrivals.push({ id, handle }); return handle;
-  }
-  steerReason(content: string, onWithdraw: () => void) {
-    const id = `reason-${crypto.randomUUID()}`;
-    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content, requestId: id, whenBusy: "steer", whenIdle: "reject", entry: { kind: "fleet.reason" } }, BACKGROUND_CONTEXT));
-    this.arrivals.push({ id, handle, onWithdraw });
+    this.pending.set(id, handle);
+    this.arrivals.push({ id, settle: () => handle.then(waitForMateInput, () => undefined) });
     return handle;
+  }
+  async steerReason(content: string, requeue: () => void) {
+    const id = `reason-${crypto.randomUUID()}`;
+    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content, requestId: id, whenBusy: "steer", whenIdle: "reject", entry: { kind: "fleet.reason" } }, BACKGROUND_CONTEXT)).catch(() => { requeue(); return undefined; });
+    const settled = handle.then(async (submission) => {
+      if (!submission) return undefined;
+      const result = await waitForMateInput(submission);
+      if (result.entry !== undefined) return result;
+      requeue();
+      return undefined;
+    });
+    void settled.catch(() => {});
+    this.arrivals.push({ id, settle: () => settled });
+    await handle;
   }
   placed = (id: string) => this.pending.delete(id);
   next = () => this.arrivals.shift();
