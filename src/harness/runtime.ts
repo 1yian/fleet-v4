@@ -194,7 +194,6 @@ export class FleetRuntime {
     const live = this.cards.get(card.id);
     return live?.state === card.state && live.epoch === card.epoch && JSON.stringify(live.watch) === JSON.stringify(card.watch) && this.deployTarget(live.project)?.key === key;
   }
-  private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
   private captainArchive(): readonly OptChatEntry[] {
     try { return this.optchat.memory("firstmate").entries; }
     catch { return []; }
@@ -2145,8 +2144,7 @@ export class FleetRuntime {
     if (!target || target.host.id !== card.host || this.targetStale(target)) return false;
     const home = target.home, owner = target.host;
     await this.worktreeBelongs(owner, canonical, card.worktreePath);
-    if (home.id !== owner.id || !owner.sshTarget) await transferBranch({ host: owner, path: card.worktreePath }, { host: home, path: canonical.path }, card.branchName, `refs/fleet-managed/${card.id}`);
-    else if (!(await runOnHost(home, `git update-ref ${shellQuote(`refs/fleet-managed/${card.id}`)} ${shellQuote(`refs/heads/${card.branchName}`)}`, { cwd: canonical.path })).ok) throw Error("Could not checkpoint the managed branch.");
+    await transferBranch({ host: owner, path: card.worktreePath }, { host: home, path: canonical.path }, card.branchName, `refs/fleet-managed/${card.id}`);
     return true;
   }
 
@@ -2187,45 +2185,65 @@ export class FleetRuntime {
     return repo && host ? { host, home: this.homeHost(repo), repoId: repo.id, key: this.reviewKey(repo, host) } : null;
   }
 
-  private async readyHosts(repo: RepoConfig): Promise<Map<string, string>> {
-    const checked = this.configStore.get().hosts.filter((h) => h.enabled).map((h) => ({ host: h, key: this.reviewKey(repo, h) }));
-    const ready = await Promise.all(checked.map(({ host, key }) => prepareHostForProject(this.configStore, repo, host, () => this.liveReviewKey(repo.id, host.id) === key).then(() => true, () => false)));
-    return new Map(checked.flatMap(({ host, key }, i) => ready[i] && key ? [[host.id, key] as const] : []));
+  private async readyHosts(repo: RepoConfig) {
+    const checks = await Promise.all(this.configStore.get().hosts.filter(h => h.enabled).map(async host => {
+      const key = this.reviewKey(repo, host);
+      const ready = await prepareHostForProject(this.configStore, repo, host, () => this.liveReviewKey(repo.id, host.id) === key).then(() => true, () => false);
+      return ready ? [host.id, { key, probe: await probeHost(host) }] as const : null;
+    }));
+    return new Map(checks.filter(check => check !== null));
   }
 
   private async placeWorker(card: Card, repo: RepoConfig, restored: boolean) {
-    const readyKeys = this.cards.get(card.id)?.worktreePath ? new Map<string, string>() : await this.readyHosts(repo);
-    const run = this.placementLock.then(async (): Promise<{ readonly card: Card; readonly target: ExecutionTarget } | null> => {
-      const live = this.cards.get(card.id);
-      if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
-      const hasSlot = (host: HostConfig, occupied = this.occupiedSlots(card.id)) => [...occupied.values()].filter(slot => slot.host === host.id).length < host.maxConcurrentWorkers;
-      if (live.worktreePath) {
-        const bound = this.executionTarget(live);
-        if (!bound || !bound.host.enabled || !(await probeHost(bound.host)).reachable || this.targetStale(bound)) return null;
-        const current = this.cards.get(card.id), host = this.configStore.get().hosts.find(h => h.id === bound.host.id);
-        return !this.stopped && current?.state === live.state && current.epoch === live.epoch && current.host === live.host && current.worktreePath === live.worktreePath && host?.enabled && (restored || hasSlot(host)) ? { card: current, target: bound } : null;
-      }
-      const stillReady = (h: HostConfig) => h.enabled && readyKeys.get(h.id) === this.liveReviewKey(repo.id, h.id);
-      const eligible = this.configStore.get().hosts.filter(stillReady);
-      const choices = await choosePlacement(live, repo, eligible, () => {
-        const active = this.occupiedSlots(live.id);
-        return { active: [...active.values()], queued: this.cards.list({ state: "queued" }).filter(c => c.id !== live.id && !active.has(c.id)) };
-      }, this.decisions);
-      const current = this.cards.get(card.id);
-      if (this.stopped || current?.state !== card.state || current.epoch !== card.epoch || current.worktreePath) return null;
-      const hosts = this.configStore.get().hosts, occupied = this.occupiedSlots(card.id);
-      for (const choice of choices) {
-        const key = readyKeys.get(choice.host), chosen = hosts.find(h => h.id === choice.host);
-        if (!key || !chosen || !stillReady(chosen) || !hasSlot(chosen, occupied)) continue;
-        const target: ExecutionTarget = { host: chosen, home: this.homeHost(repo), repoId: repo.id, key };
-        if (choice.host === current.host) return { card: current, target };
-        const placed = this.cards.updateExecution(card.id, { host: choice.host });
-        this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
-        return placed ? { card: placed, target } : null;
-      }
-      return null;
-    });
-    this.placementLock = run.catch(() => {}); return run;
+    const hasSlot = (host: HostConfig, occupied = this.occupiedSlots(card.id)) => [...occupied.values()].filter(slot => slot.host === host.id).length < host.maxConcurrentWorkers;
+    const initial = this.cards.get(card.id);
+    if (initial?.worktreePath) {
+      const bound = this.executionTarget(initial);
+      if (!bound || !bound.host.enabled || !(await probeHost(bound.host)).reachable || this.targetStale(bound)) return null;
+      const current = this.cards.get(card.id), host = this.configStore.get().hosts.find(h => h.id === bound.host.id);
+      return !this.stopped && current?.state === card.state && current.epoch === card.epoch && current.host === initial.host && current.worktreePath === initial.worktreePath && host?.enabled && (restored || hasSlot(host)) ? { card: current, target: bound } : null;
+    }
+    const ready = await this.readyHosts(repo);
+    const stillReady = (h: HostConfig) => h.enabled && ready.get(h.id)?.key === this.liveReviewKey(repo.id, h.id);
+    const expired: HostConfig[] = [];
+    const place = (refresh: boolean) => {
+      const run = this.placementLock.then(async () => {
+        const live = this.cards.get(card.id);
+        if (this.stopped || !live || live.worktreePath || live.state !== card.state || live.epoch !== card.epoch) return null;
+        const eligible = this.configStore.get().hosts.filter(stillReady).map(host => ({ host, probe: ready.get(host.id)!.probe }));
+        const cutoff = Date.now() - 5_000;
+        if (refresh) {
+          for (const { host, probe } of eligible) if (probe.checkedAt < cutoff) expired.push(host);
+          if (expired.length) return null;
+        }
+        const choices = await choosePlacement(live, repo, eligible.filter(({ probe }) => probe.checkedAt >= cutoff), () => {
+          const active = this.occupiedSlots(live.id);
+          return { active: [...active.values()], queued: this.cards.list({ state: "queued" }).filter(c => c.id !== live.id && !active.has(c.id)) };
+        }, this.decisions);
+        const current = this.cards.get(card.id);
+        if (this.stopped || current?.state !== card.state || current.epoch !== card.epoch || current.worktreePath) return null;
+        const hosts = this.configStore.get().hosts, occupied = this.occupiedSlots(card.id);
+        for (const choice of choices) {
+          const key = ready.get(choice.host)?.key, chosen = hosts.find(h => h.id === choice.host);
+          if (!key || !chosen || !stillReady(chosen) || !hasSlot(chosen, occupied)) continue;
+          const target: ExecutionTarget = { host: chosen, home: this.homeHost(repo), repoId: repo.id, key };
+          if (choice.host === current.host) return { card: current, target };
+          const placed = this.cards.updateExecution(card.id, { host: choice.host });
+          this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
+          return placed ? { card: placed, target } : null;
+        }
+        return null;
+      });
+      this.placementLock = run.catch(() => {});
+      return run;
+    };
+    const first = await place(true);
+    if (!expired.length) return first;
+    await Promise.all(expired.map(async host => {
+      const key = ready.get(host.id)!.key;
+      ready.set(host.id, { key, probe: await probeHost(host) });
+    }));
+    return place(false);
   }
 
   private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean): Promise<void> {

@@ -332,8 +332,17 @@ class ShellJob {
       this.status = "timed_out";
       const totalSec = Math.max(1, Math.round((Date.now() - this.startedAt) / 1000));
       this.timeoutMessage = `Command timed out after ${totalSec} seconds`;
-      if (this.child?.pid) killProcessGroup(this.child.pid);
+      this.terminate();
     }, delayMs);
+  }
+
+  private terminate(): void {
+    if (!this.child?.pid) return;
+    if (this.isRemote) {
+      this.child.stdout?.destroy();
+      this.child.stderr?.destroy();
+    }
+    killProcessGroup(this.child.pid);
   }
 
   dispose(): void {
@@ -390,7 +399,7 @@ class ShellJob {
   async kill(reason: "killed" | "aborted" = "killed"): Promise<void> {
     if (this.settled) return;
     if (this.status === "running") this.status = reason === "killed" ? "killed" : "exited";
-    if (this.child?.pid) killProcessGroup(this.child.pid);
+    this.terminate();
     await Promise.race([this.exit.promise, Bun.sleep(2_000)]);
     if (!this.settled) this.finishProcess(null, "SIGKILL");
   }

@@ -9,7 +9,7 @@ import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { copyDependency } from "./dependencies.ts";
 import type { DependencySlots } from "./slots.ts";
-import { probeHost, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
+import { pipeOnHosts, type HostProbeResult, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
 
 export interface ProvisionResult { readonly worktreePath: string; readonly branchName: string; readonly cowCloned: readonly string[]; readonly startupOk: boolean; readonly startupLog: string; readonly startupDurationMs: number; }
 export type HostRepo = { readonly host: HostConfig; readonly path: string };
@@ -56,41 +56,59 @@ export async function fetchOriginBase(repo: RepoConfig, host: HostConfig, manage
   return { ok: true };
 }
 
+const commitId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+
 export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: string, dstRef = srcRef): Promise<void> {
   const src = srcRef.startsWith("refs/") ? srcRef : `refs/heads/${srcRef}`, dst = dstRef.startsWith("refs/") ? dstRef : `refs/heads/${dstRef}`;
   const dstPath = to.host.sshTarget ? to.path : expandHome(to.path), srcPath = from.host.sshTarget ? from.path : expandHome(from.path);
+  const destination = `git show-ref --verify --hash ${shellQuote(dst)} 2>/dev/null || true`;
+  const fetch = "GIT_TERMINAL_PROMPT=0 git fetch --no-tags --no-write-fetch-head --refmap=";
+  const publish = `[ "$(${destination})" != "$sha" ] || exit 0
+${dst.startsWith("refs/heads/") ? `${fetch} --dry-run . "+$sha:"${shellQuote(dst)} || exit 1\n` : ""}git update-ref ${shellQuote(dst)} "$sha" "$previous" || [ "$(${destination})" = "$sha" ]`;
   if (from.host.id === to.host.id) {
-    if (srcPath === dstPath && srcRef === dstRef) return;
-    const res = to.host.sshTarget
-      ? await runOnHost(to.host, `GIT_TERMINAL_PROMPT=0 git fetch ${resolveRemotePathExpr(srcPath)} ${shellQuote(`+${src}:${dst}`)}`, { cwd: dstPath, timeoutMs: 120_000 })
-      : await gitHost(to.host, dstPath, ["fetch", srcPath, `+${src}:${dst}`]);
-    if (!res.ok) throw new Error(`Local branch transfer failed: ${res.stderr}`);
+    const path = resolveRemotePathExpr(srcPath);
+    const result = await runOnHost(to.host, `set -e
+previous=$(${destination})
+sha=$(git -C ${path} show-ref --verify --hash ${shellQuote(src)})
+[ "$previous" != "$sha" ] || exit 0
+git cat-file -e "$sha^{commit}" 2>/dev/null || ${fetch} ${path} "$sha"
+${publish}`, { cwd: dstPath, timeoutMs: 120_000 });
+    if (!result.ok) throw Error(`Local branch transfer failed: ${result.stderr}`);
     return;
   }
-  const id = crypto.randomUUID(), srcBundle = `/tmp/fleet-xfer-src-${id}.bundle`, dstBundle = `/tmp/fleet-xfer-dst-${id}.bundle`;
-  try {
-    const mk = await gitHost(from.host, srcPath, ["bundle", "create", srcBundle, src]);
-    if (!mk.ok) throw new Error(`Bundle creation failed on ${from.host.id}: ${mk.stderr}`);
-    const sshOpts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "--"];
-    const pull = from.host.sshTarget
-      ? Bun.spawn(["ssh", ...sshOpts, from.host.sshTarget, `cat ${shellQuote(srcBundle)}`], { env: process.env, stdout: "pipe", stderr: "pipe" })
-      : null;
-    const push = to.host.sshTarget
-      ? Bun.spawn(["ssh", ...sshOpts, to.host.sshTarget, `cat > ${shellQuote(dstBundle)}`], { env: process.env, stdin: pull ? pull.stdout : Bun.file(srcBundle), stdout: "pipe", stderr: "pipe" })
-      : null;
-    if (push) {
-      const [pCode, sCode] = await Promise.all([pull ? pull.exited : Promise.resolve(0), push.exited]);
-      if (pCode !== 0 || sCode !== 0) throw new Error(`SSH bundle stream failed (${pCode}/${sCode})`);
-    } else if (pull) {
-      await Bun.write(dstBundle, pull.stdout);
-      if ((await pull.exited) !== 0) throw new Error("SSH bundle read failed");
+  const inventory = await runOnHost(to.host, `echo "dst=$(${destination})"
+git for-each-ref --count=12 --sort=-committerdate --format='%(objectname)' refs/heads`, { cwd: dstPath, timeoutMs: 120_000 });
+  const [line, ...heads] = inventory.stdout.trim().split("\n");
+  if (!inventory.ok || !line?.startsWith("dst=")) throw Error(`Cannot inspect ${dst} on ${to.host.id}: ${inventory.stderr}`);
+  const previous = line.slice(4);
+  const source = await gitHost(from.host, srcPath, ["show-ref", "--verify", "--hash", src]);
+  const sha = source.stdout.trim();
+  if (!source.ok || !commitId.test(sha)) throw Error(`Cannot resolve ${src} on ${from.host.id}: ${source.stderr}`);
+  if (previous === sha) return;
+  const tips = [...new Set([previous, ...heads].filter(id => commitId.test(id)))];
+  if (!tips.includes(sha)) {
+    for (const candidates of tips.length ? [tips, []] : [[]]) {
+      const make = `set -- ${sha}
+for tip in ${candidates.join(" ")}; do
+  base=$(git merge-base ${sha} "$tip" 2>/dev/null) || continue
+  [ "$base" = ${sha} ] && continue
+  set -- "$@" "^$base"
+  break
+done
+printf '%s\\n' "$@" | git pack-objects --stdout --revs`;
+      const stage = `set -e
+index=$(git index-pack --stdin) || exit 42
+idx=$(git rev-parse --git-path "objects/pack/pack-\${index##*[[:space:]]}.idx")
+git show-index --object-format="$(git rev-parse --show-object-format)" < "$idx" | awk '$2 == "${sha}" { found = 1 } END { exit !found }' || { echo 'Pack tip mismatch' >&2; exit 1; }
+git cat-file -e '${sha}^{commit}'
+git rev-list --objects --quiet ${sha} --not --all || exit 42`;
+      const staged = await pipeOnHosts({ host: from.host, path: srcPath }, make, { host: to.host, path: dstPath }, stage, 120_000);
+      if (staged.ok) break;
+      if (!candidates.length || staged.exitCode !== 42) throw Error(`Pack staging failed on ${to.host.id}: ${staged.stderr}`);
     }
-    const un = await gitHost(to.host, dstPath, ["fetch", push || pull ? dstBundle : srcBundle, `+${src}:${dst}`]);
-    if (!un.ok) throw new Error(`Bundle unpack failed on ${to.host.id}: ${un.stderr}`);
-  } finally {
-    await runOnHost(from.host, `rm -f ${shellQuote(srcBundle)}`, { timeoutMs: 10_000 }).catch(() => {});
-    await runOnHost(to.host, `rm -f ${shellQuote(dstBundle)}`, { timeoutMs: 10_000 }).catch(() => {});
   }
+  const result = await runOnHost(to.host, `sha=${sha}\nprevious=${shellQuote(previous)}\n${publish}`, { cwd: dstPath, timeoutMs: 120_000 });
+  if (!result.ok) throw Error(`Ref publication failed on ${to.host.id}: ${result.stderr}`);
 }
 
 const checkoutSetup = new Map<string, Promise<void>>();
@@ -144,9 +162,7 @@ export function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
   });
 }
 
-export async function choosePlacement(card: Card, repo: RepoConfig, hosts: readonly HostConfig[], load: () => { active: readonly Pick<Card, "id" | "project" | "host">[]; queued: readonly Pick<Card, "host">[] }, decisions: DecisionLayer): Promise<readonly { readonly host: string; readonly reason: string }[]> {
-  const enabled = hosts.filter((h) => h.enabled);
-  const probes = await Promise.all(enabled.map(async (host) => ({ host, probe: await probeHost(host) })));
+export async function choosePlacement(card: Card, repo: RepoConfig, probes: readonly { host: HostConfig; probe: HostProbeResult }[], load: () => { active: readonly Pick<Card, "id" | "project" | "host">[]; queued: readonly Pick<Card, "host">[] }, decisions: DecisionLayer): Promise<readonly { readonly host: string; readonly reason: string }[]> {
   const { active, queued } = load();
   const machines = probes.map(({ host, probe }) => ({
     id: host.id, online: probe.reachable, platform: probe.platform, cpus: probe.cpus, load: probe.loadAvg1m ?? null, freeMemoryGb: probe.freeMemoryGb ?? null,
