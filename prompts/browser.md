@@ -15,4 +15,4 @@ At a CAPTCHA, login, 2FA or other manual step, leave that tab open. Run this wit
 curl -fsS "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Sign in to the site to continue."}'
 ```
 
-Stop driving while the captain has control. Do not poll or bypass the lock. On the **Done (hand back)** wake, use `switch_tab` with the returned visible target if provided. The captain may have switched tabs. Check the page before resuming the original task.
+Stop driving while the captain has control. Do not poll or bypass the lock. On the **Done (hand back)** wake, use `switch_tab` with the returned visible target. The captain may have switched tabs. Check the page before resuming the original task.

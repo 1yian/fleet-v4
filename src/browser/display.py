@@ -1,4 +1,5 @@
 import base64
+import fcntl
 import io
 import json
 import os
@@ -31,10 +32,10 @@ def private_display(unit):
 x = private_display(sys.argv[1])
 root = x.screen().root
 mobile = sys.argv[2] == 'mobile'
-x.damage_query_version()
-watch = root.damage_create(damage.DamageReportNonEmpty)
+original_bounds = x.intern_atom('_FLEET_ORIGINAL_BOUNDS')
 clipboard = root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
 selection, targets, utf8 = [x.intern_atom(name) for name in ('CLIPBOARD', 'TARGETS', 'UTF8_STRING')]
+contents = b''
 buttons = set()
 wheel = {'deltaX': 0, 'deltaY': 0}
 
@@ -48,13 +49,37 @@ def windows():
             continue
 
 
+def geometry(bounds):
+    return [bounds.x, bounds.y, bounds.width, bounds.height]
+
+
+def configure(window, bounds):
+    left, top, width, height = bounds
+    window.configure(x=left, y=top, width=width, height=height)
+    if geometry(window.get_geometry()) != bounds:
+        raise RuntimeError('Could not set Chrome window bounds')
+
+
 def narrow():
     for window, bounds in windows():
         if bounds.width >= 500 and (window.get_wm_class() or ('',))[0].startswith('google-chrome ('):
-            window.configure(x=0, y=0, width=500, height=900)
-            x.sync()
-            return window, bounds
+            if window.get_full_property(original_bounds, Xatom.STRING) is None:
+                window.change_property(original_bounds, Xatom.STRING, 8, json.dumps(geometry(bounds)).encode())
+            configure(window, [0, 0, 500, 900])
+            return
     raise RuntimeError('No Chrome window')
+
+
+def restore():
+    for window in root.query_tree().children:
+        try:
+            saved = window.get_full_property(original_bounds, Xatom.STRING)
+            if saved is not None:
+                configure(window, json.loads(saved.value))
+                window.delete_property(original_bounds)
+        except (error.BadWindow, error.BadDrawable):
+            continue
+    x.sync()
 
 
 @contextmanager
@@ -89,6 +114,8 @@ def paste(text):
     contents = text.encode()
     clipboard.set_selection_owner(selection, X.CurrentTime)
     stroke('v', 2)
+    x.flush()
+    return True
 
 
 def serve_clipboard(event):
@@ -103,16 +130,17 @@ def serve_clipboard(event):
     event.requestor.send_event(protocol.event.SelectionNotify(time=event.time, requestor=event.requestor,
                                selection=selection, target=event.target, property=prop))
     x.flush()
+    return event.target == utf8
 
 
 def drive(event):
     kind = event['type']
     if kind == 'text':
         if len(event['text']) != 1 or not stroke(event['text']):
-            paste(event['text'])
+            return paste(event['text'])
     elif kind == 'key':
         if not stroke(event['key'], event['modifiers']) and len(event['key']) == 1:
-            paste(event['key'])
+            return paste(event['key'])
     elif kind == 'reset':
         for axis in wheel:
             wheel[axis] = 0
@@ -140,31 +168,48 @@ def drive(event):
 
 
 def stream(screen):
+    x.damage_query_version()
+    watch = root.damage_create(damage.DamageReportNonEmpty)
     pending = b''
+    paste_due = paste_limit = None
+    paste_read = False
     previous = None
     last = 0
     dirty = True
     due = 0
     while True:
-        timeout = max(0, due - time.monotonic()) if dirty else None
-        ready = select.select([x, 0], [], [], 0 if x.pending_events() else timeout)[0]
+        now = time.monotonic()
+        deadlines = [t for t in (due if dirty else None, paste_due) if t is not None]
+        timeout = max(0, min(deadlines) - now) if deadlines else None
+        buffered = paste_due is None and b'\n' in pending
+        ready = select.select([x] if buffered or paste_due else [x, 0], [], [],
+                              0 if buffered or x.pending_events() else timeout)[0]
         if 0 in ready:
             data = os.read(0, 65536)
             if not data:
                 return
-            *lines, pending = (pending + data).split(b'\n')
-            for line in lines:
-                event = json.loads(line)
-                with modifiers(event.get('modifiers', 0) if 'x' in event else 0):
-                    drive(event)
-            x.flush()
-            dirty = True
+            pending += data
         while x.pending_events():
             event = x.next_event()
             if event.type == X.SelectionRequest:
-                serve_clipboard(event)
+                read = serve_clipboard(event)
+                if paste_due is not None:
+                    paste_read = paste_read or read
+                    if paste_read:
+                        paste_due = min(paste_limit, time.monotonic() + 0.1)
             else:
                 dirty = True
+        if paste_due and time.monotonic() >= paste_due:
+            paste_due = None
+        while paste_due is None and b'\n' in pending:
+            line, _, pending = pending.partition(b'\n')
+            event = json.loads(line)
+            with modifiers(event.get('modifiers', 0) if 'x' in event else 0):
+                if drive(event):
+                    paste_due = paste_limit = time.monotonic() + 1
+                    paste_read = False
+            x.flush()
+            dirty = True
         now = time.monotonic()
         if not dirty or now < due:
             continue
@@ -194,14 +239,19 @@ def stream(screen):
         last = now
 
 
-original = narrow() if mobile else None
-try:
-    with mss.MSS() as screen:
-        stream(screen)
-finally:
-    drive({'type': 'reset'})
-    if original:
-        window, bounds = original
-        window.configure(x=bounds.x, y=bounds.y, width=bounds.width, height=bounds.height)
-    x.sync()
+with open(os.environ['XAUTHORITY'], 'rb') as authority:
+    fcntl.flock(authority, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if sys.argv[2] == 'restore':
+        restore()
+    elif not select.select([0], [], [], 0)[0]:
+        try:
+            if mobile:
+                narrow()
+            else:
+                restore()
+            with mss.MSS() as screen:
+                stream(screen)
+        finally:
+            drive({'type': 'reset'})
+            restore()
     x.close()

@@ -48,9 +48,22 @@ exec cat >/dev/null`;
     } finally { clearTimeout(timeout); }
   }
 
+  private displayProcess(mode: "mobile" | "desktop" | "restore") {
+    const command = `exec uv run --quiet --no-project --with mss==10.2.0 --with pillow==13.0.0 --with python-xlib==0.33 python -u -c ${shellQuote(helper)} fleet-chrome-${this.port} ${mode}`;
+    return Bun.spawn(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "--", this.name, command], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  }
+
+  async restoreDisplay() {
+    const proc = this.displayProcess("restore");
+    const timer = setTimeout(() => proc.kill(), 20_000);
+    try {
+      proc.stdin.end();
+      if (await proc.exited !== 0) throw Error(`Could not confirm Chrome window restoration on ${this.name}. Try again.`);
+    } finally { clearTimeout(timer); }
+  }
+
   display(mobile: boolean, frame: (image: DisplayFrame) => void, failed: (reason: string) => void) {
-    const command = `exec uv run --quiet --no-project --with mss==10.2.0 --with pillow==13.0.0 --with python-xlib==0.33 python -u -c ${shellQuote(helper)} fleet-chrome-${this.port} ${mobile ? "mobile" : "desktop"}`;
-    const proc = Bun.spawn(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "--", this.name, command], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    const proc = this.displayProcess(mobile ? "mobile" : "desktop");
     let closed = false;
     const timer = setTimeout(() => proc.kill(), 20_000);
     const read = async () => {

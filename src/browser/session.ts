@@ -191,27 +191,36 @@ export class BrowserSession {
     return cdp;
   }
 
-  async control(action: "take" | "release" | "done", mobile = false) {
-    if (action === "take") {
-      this.changeSurface({ controller: "captain", mobile, displayError: undefined });
-      await this.syncCast(true);
-      return;
-    }
+  async take(mobile = false) {
+    this.changeSurface({ controller: "captain", mobile, displayError: undefined });
+    await this.syncCast(true);
+  }
+
+  async handBack() {
+    const cdp = this.connection;
+    if (!cdp) throw Error("Reconnect Chrome before handing back.");
     this.releasing = true;
-    await this.syncCast();
-    const visible = this.connection && await Promise.race([
-      this.connection.visibleTab().catch(() => undefined), Bun.sleep(1500).then(() => undefined),
-    ]);
-    this.releasing = false;
-    this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, activeTabId: visible ?? this.state.activeTabId });
-    this.syncCast();
-    return visible;
+    try {
+      await this.syncCast();
+      await this.host.restoreDisplay();
+      const visible = await Promise.race([
+        cdp.visibleTab().catch(() => undefined), Bun.sleep(1500).then(() => undefined),
+      ]);
+      if (!visible || cdp !== this.connection || !this.state.tabs.some(tab => tab.id === visible)) {
+        throw Error("Could not verify the visible Chrome tab. Close any open dialog and try again.");
+      }
+      this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, activeTabId: visible });
+      return visible;
+    } finally {
+      this.releasing = false;
+      void this.syncCast();
+    }
   }
 
   async command(cmd: BrowserCommand) {
     if (cmd.action === "restart") { await this.ensure(true); return; }
     if (cmd.surface !== this.state.surface) throw Error("The display changed. Try again.");
-    await this.control("take", cmd.mobile);
+    await this.take(cmd.mobile);
   }
 
   async input(input: BrowserInput) {

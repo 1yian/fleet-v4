@@ -70,14 +70,17 @@ export class BrowserService {
   }
 
   private async changeControl({ action, mobile }: z.infer<typeof control>) {
+    if (action === "take") {
+      writeFileSync(this.marker, "captain");
+      await this.session.take(mobile);
+      return reply(this.session.state);
+    }
+    const visible = await this.session.handBack();
+    rmSync(this.marker, { force: true });
     const { handoff } = this.session.state;
-    if (action === "take") writeFileSync(this.marker, "captain");
-    const visible = await this.session.control(action, mobile);
-    if (action !== "take") rmSync(this.marker, { force: true });
     if (action === "done" && handoff) {
       const { cardId, note } = handoff;
-      const resume = visible ? `Use switch_tab("${visible}", activate=True) to resume on the tab the captain left visible.` : "The visible tab could not be verified. Check list_tabs() before continuing.";
-      this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain", { mate: "firstmate", type: "browser.done", note: `The captain handed back the browser (${cardLabel(cardId)}: ${note}). ${resume} Check the page and resume the task.` });
+      this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain", { mate: "firstmate", type: "browser.done", note: `The captain handed back the browser (${cardLabel(cardId)}: ${note}). Use switch_tab("${visible}", activate=True) to resume on the tab the captain left visible. Check the page and resume the task.` });
       this.session.update({ handoff: undefined });
     }
     return reply(this.session.state);
