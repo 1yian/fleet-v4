@@ -33,7 +33,7 @@ export interface BrowserState {
 export class BrowserSession {
   private readonly host = new ChromeHost();
   private readonly viewers = new Set<(state: BrowserState, frame?: BrowserFrame) => void>();
-  constructor(private readonly popup: (id: string, opener: string) => void) {}
+  constructor(private readonly pageCreated: (id: string) => void) {}
 
   get locked() { return this.state.controller === "captain" || !!this.state.handoff; }
 
@@ -86,9 +86,9 @@ export class BrowserSession {
     if (cdp !== this.connection) return;
     const { tabs } = this.state;
     if (evt.method === "Target.targetCreated" || evt.method === "Target.targetInfoChanged") {
-      const { targetId: id, title, url, type, subtype, openerId } = evt.params.targetInfo;
+      const { targetId: id, title, url, type, subtype } = evt.params.targetInfo;
       if (type !== "page" || subtype) return;
-      if (openerId && evt.method === "Target.targetCreated" && this.state.status === "ready" && !this.locked) this.popup(id, openerId);
+      if (evt.method === "Target.targetCreated" && this.state.status === "ready" && !this.locked) this.pageCreated(id);
       const tab = tabs.find((t) => t.id === id);
       if (tab && tab.title === title && tab.url === url) return;
       if (tab) Object.assign(tab, { title, url });

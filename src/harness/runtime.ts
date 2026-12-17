@@ -1826,7 +1826,7 @@ export class FleetRuntime {
     }
     for (const { settled, repo, owner, conversationId, branchName, worktreePath, key } of resumable) {
       if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath, branchName, key)) { await this.abortWorkerConversation(conversationId); continue; }
-      const skills = await provisionWorker(owner, worktreePath, skillsFor("worker")).catch(() => skillsFor("worker"));
+      const skills = await provisionWorker(owner, worktreePath, skillsFor("worker"));
       const live = this.cards.get(settled.id);
       if (!live || live.state !== "running" || live.epoch !== settled.epoch || live.conversationId !== conversationId || live.branchName !== branchName || live.host !== settled.host || live.worktreePath !== worktreePath || this.liveReviewKey(repo.id, settled.host ?? "") !== key) {
         await this.abortWorkerConversation(conversationId);

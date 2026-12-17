@@ -256,16 +256,24 @@ export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
 
 export const remoteSkillsRoot = (worktreePath: string) => posix.join(posix.dirname(worktreePath), ".fleet-skills", posix.basename(worktreePath));
 
+async function provisionSkills(sshTarget: string, worktreePath: string, skills: readonly Skill[]): Promise<Skill[]> {
+  if (!skills.length) return [];
+  const root = remoteSkillsRoot(worktreePath);
+  const tar = Bun.spawn(["tar", "-cf", "-", ...skills.flatMap((s) => ["-C", join(s.dir, ".."), posix.basename(s.dir)])], { stdout: "pipe", stderr: "ignore" });
+  const extract = `set -eu; rm -rf ${shellQuote(root)}; mkdir -p ${shellQuote(root)}; tar -xf - -C ${shellQuote(root)}`;
+  const ssh = Bun.spawn(["ssh", ...SSH_ARGS, "--", sshTarget, `/bin/sh -c ${shellQuote(extract)}`], { stdin: tar.stdout, stdout: "ignore", stderr: "ignore", timeout: 30_000 });
+  const [c1, c2] = await Promise.all([tar.exited, ssh.exited]);
+  return c1 || c2 ? [...skills] : skills.map((s) => ({ ...s, dir: posix.join(root, s.name) }));
+}
+
 export async function provisionWorker(host: HostConfig, worktreePath: string, skills: readonly Skill[]): Promise<Skill[]> {
   if (!host.sshTarget) return [...skills];
-  const root = remoteSkillsRoot(worktreePath);
-  const tar = skills.length ? Bun.spawn(["tar", "-cf", "-", ...skills.flatMap((s) => ["-C", join(s.dir, ".."), posix.basename(s.dir)])], { stdout: "pipe", stderr: "pipe" }) : undefined;
   const install = `set -eu; dir=${resolveRemotePathExpr(host.fleetHome)}/shims/worker; mkdir -p "$dir"; file=$(mktemp "$dir/browser-use.XXXXXXXX"); printf %s ${shellQuote(BROWSER_SHIM)} > "$file"; chmod +x "$file"; mv -f "$file" "$dir/browser-use"`;
-  const extract = tar ? `; rm -rf ${shellQuote(root)}; mkdir -p ${shellQuote(root)}; tar -xf - -C ${shellQuote(root)}` : "";
-  const ssh = Bun.spawn(["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -c ${shellQuote(install + extract)}`], { stdin: tar?.stdout ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: 30_000 });
-  const [c1, c2] = await Promise.all([tar?.exited ?? 0, ssh.exited]);
-  if (c1 !== 0 || c2 !== 0) throw Error(`Failed provisioning worker tools on ${host.id}`);
-  return skills.map((s) => ({ ...s, dir: posix.join(root, s.name) }));
+  const [staged] = await Promise.all([
+    provisionSkills(host.sshTarget, worktreePath, skills).catch(() => [...skills]),
+    runOnHost(host, install, { timeoutMs: 30_000 }),
+  ]);
+  return staged;
 }
 
 export function createLocalWorkerExecutionEnv(opts: { readonly worktreePath: string; readonly shimsDir: string; readonly extraEnv?: Record<string, string> }): ExecutionEnv {

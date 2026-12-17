@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { chromium, webkit } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
@@ -107,6 +107,11 @@ try {
   assert.match(await worker("While mate drives", cli("print(page_info())"), true), /Browser busy: First Mate is driving/);
   seedGate.open();
   assert.match(await seed, /Original/);
+  await page.goto(`${base}/#browser`);
+  const original = await page.waitForFunction(async url => {
+    const { tabs } = await (await fetch("/api/browser/state")).json() as { tabs: { id: string; url: string }[] };
+    return tabs.find(t => t.url === url)?.id;
+  }, `${target}/Original`).then(handle => handle.jsonValue());
   const finish = gate("finish");
   const isolated = (key: string) => worker(key, `${cli(`import os\nnew_tab("${target}/${key}")\nassert not js("document.cookie")\njs('document.cookie="owner=${key};path=/"')\nprint(os.environ["BH_RUNTIME_DIR"])`)}\n${cli('print(js("document.cookie"))')}\n${handoff}`, false, `${finish.command}; ${report}`);
   const [a, b] = await Promise.all([isolated("Alpine"), isolated("Aspen")]);
@@ -116,19 +121,34 @@ try {
   const profiles = [a, b].map(out => out.match(/\/tmp\/fleet-bu-[\w-]+/)![0]);
   assert.notEqual(profiles[0], profiles[1]);
   assert(profiles.every(p => existsSync(join(p, "chrome", "Default"))));
-  finish.open();
-  console.log("PASS: two parallel isolated workers, distinct cookies across calls, no logged-in cookie or handoff access");
+  const cleaned = Promise.withResolvers<void>();
+  const check = () => {
+    if (["Alpine", "Aspen"].every(key => card(key).state === "done") && profiles.every(p => !existsSync(p))) cleaned.resolve();
+  };
+  const watcher = watch(dirname(profiles[0]), check);
+  const unwatch = runtime.bus.subscribe(check);
+  const timer = setTimeout(() => cleaned.reject(Error(`Isolated cleanup timed out: ${["Alpine", "Aspen"].map(key => `${key}=${card(key).state}`).join(", ")}; remaining profiles: ${profiles.filter(p => existsSync(p)).join(", ")}`)), 25_000);
+  try {
+    finish.open();
+    await cleaned.promise;
+  } finally {
+    clearTimeout(timer);
+    watcher.close();
+    unwatch();
+  }
+  console.log("PASS: parallel isolated workers kept separate cookies and removed both profiles after reporting done");
   const done = gate("done");
-  const shared = await worker("Shared", cli(`new_tab("${target}/Shared")\nprint(js("document.cookie"))`), true, `${done.command}; ${report}`);
+  const shared = await worker("Shared", cli(`switch_tab("${original}", activate=True)\njs('void window.open("${target}/Popup")')\nnew_tab("${target}/Shared")\nprint(js("document.cookie"))`), true, `${done.command}; ${report}`);
   assert.match(shared, /journal=signed-in/);
+  await tab("Popup").waitFor();
   assert.match(await worker("Contender", cli('print(page_info())'), true), /Browser busy: leased by card/);
   assert.match(await mate("Challenge lease", cli('print(page_info())')), /Browser busy: leased by card/);
   assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 409);
-  assert(profiles.every(p => !existsSync(p)));
   done.open();
-  await page.goto(`${base}/#browser`);
   await page.getByText("First Mate driving").waitFor();
-  console.log("PASS: isolated profiles removed; both First Mate and a second shared worker blocked until lease release");
+  await tab("Popup").waitFor({ state: "detached" });
+  await tab("Original").waitFor();
+  console.log("PASS: other drivers blocked until release; lease cleanup closed the worker popup and preserved its original tab");
   const peer = { ...local, id: "remote", sshTarget, label: sshTarget, fleetHome: dir };
   assert((await bootstrapRemoteHost(peer)).shimsInstalled);
   remote(initRepo(`${dir}/demo`));

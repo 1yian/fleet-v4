@@ -47,8 +47,8 @@ export class BrowserService {
   private readonly drivers = new Map<string, Driver>();
   private readonly stopping = new Set<Promise<unknown>>();
   private mateDriving = false;
-  private readonly session = new BrowserSession((id, opener) => {
-    if (this.lease?.tabs.has(opener) && this.drivers.has(this.lease.cardId)) this.track(this.lease, id);
+  private readonly session = new BrowserSession(id => {
+    if (this.lease && this.drivers.has(this.lease.cardId)) this.track(this.lease, id);
   });
   private readonly mate = this.session.proxy(() => {
     if (this.lease) return this.busy(this.lease);
@@ -82,7 +82,7 @@ export class BrowserService {
   private busy(lease: Lease) { return `Browser busy: leased by card ${cardLabel(lease.cardId)}.`; }
 
   private track(lease: Lease, id: string) {
-    if (lease !== this.lease) return;
+    if (lease !== this.lease || lease.tabs.has(id)) return;
     lease.tabs.add(id);
     this.runtime.cards.saveBrowserTabs(lease.cardId, lease.tabs);
   }

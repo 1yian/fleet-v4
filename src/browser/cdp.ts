@@ -1,4 +1,4 @@
-export interface TargetInfo { targetId: string; title: string; url: string; type: string; subtype?: string; openerId?: string }
+export interface TargetInfo { targetId: string; title: string; url: string; type: string; subtype?: string }
 export type CdpEvent =
   | { method: "Target.targetCreated" | "Target.targetInfoChanged"; params: { targetInfo: TargetInfo } }
   | { method: "Target.targetDestroyed"; params: { targetId: string } }
