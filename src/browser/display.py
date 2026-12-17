@@ -35,7 +35,6 @@ mobile = sys.argv[2] == 'mobile'
 original_bounds = x.intern_atom('_FLEET_ORIGINAL_BOUNDS')
 clipboard = root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
 selection, targets, utf8 = [x.intern_atom(name) for name in ('CLIPBOARD', 'TARGETS', 'UTF8_STRING')]
-contents = b''
 buttons = set()
 wheel = {'deltaX': 0, 'deltaY': 0}
 
@@ -110,19 +109,17 @@ def stroke(key, flags=0):
 
 
 def paste(text):
-    global contents
-    contents = text.encode()
     clipboard.set_selection_owner(selection, X.CurrentTime)
     stroke('v', 2)
     x.flush()
-    return True
+    return text.encode()
 
 
-def serve_clipboard(event):
+def serve_clipboard(event, contents):
     prop = event.property or event.target
     if event.target == targets:
         event.requestor.change_property(prop, Xatom.ATOM, 32, [targets, utf8])
-    elif event.target == utf8:
+    elif event.target == utf8 and contents:
         for i in range(0, len(contents), 65536):
             event.requestor.change_property(prop, utf8, 8, contents[i:i+65536], X.PropModeAppend if i else X.PropModeReplace)
     else:
@@ -130,7 +127,7 @@ def serve_clipboard(event):
     event.requestor.send_event(protocol.event.SelectionNotify(time=event.time, requestor=event.requestor,
                                selection=selection, target=event.target, property=prop))
     x.flush()
-    return event.target == utf8
+    return event.target == utf8 and prop != X.NONE
 
 
 def drive(event):
@@ -172,7 +169,8 @@ def stream(screen):
     watch = root.damage_create(damage.DamageReportNonEmpty)
     pending = b''
     paste_due = paste_limit = None
-    paste_read = False
+    contents = None
+    paste_event_read = False
     previous = None
     last = 0
     dirty = True
@@ -192,22 +190,28 @@ def stream(screen):
         while x.pending_events():
             event = x.next_event()
             if event.type == X.SelectionRequest:
-                read = serve_clipboard(event)
-                if paste_due is not None:
-                    paste_read = paste_read or read
-                    if paste_read:
-                        paste_due = min(paste_limit, time.monotonic() + 0.1)
+                if serve_clipboard(event, contents):
+                    if paste_event_read:
+                        contents = None
+                    paste_event_read = True
+                if paste_due is not None and paste_event_read:
+                    paste_due = min(paste_limit, time.monotonic() + 0.1)
             else:
                 dirty = True
         if paste_due and time.monotonic() >= paste_due:
+            contents = None
+            if x.get_selection_owner(selection) == clipboard:
+                protocol.request.SetSelectionOwner(display=x.display, window=X.NONE, selection=selection, time=X.CurrentTime)
+                x.flush()
             paste_due = None
         while paste_due is None and b'\n' in pending:
             line, _, pending = pending.partition(b'\n')
             event = json.loads(line)
             with modifiers(event.get('modifiers', 0) if 'x' in event else 0):
-                if drive(event):
+                contents = drive(event)
+                if contents:
                     paste_due = paste_limit = time.monotonic() + 1
-                    paste_read = False
+                    paste_event_read = False
             x.flush()
             dirty = True
         now = time.monotonic()
