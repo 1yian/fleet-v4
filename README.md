@@ -82,7 +82,7 @@ See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, OpenCode, xAI, TypeSafe, Google Vertex) with sticky cache routing, Jev full-context wake screening (with OpenCode Google/OpenAI and routed LLM fallbacks), stale-held-card resurfacing, and repeat-decision bounce screening.
 - **Worktrees, SSH Placement & Secrets (`src/runner/`, `src/security/`)**: APFS/reflink CoW worktree cloning, local and SSH multi-machine worker placement with host-pinned worktree resume, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
 - **Memory & Dreaming (`src/memory/`)**: Global `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
-- **Browser (`src/browser/`)**: First Mate drives a persistent signed-in Chrome through a CDP proxy (browser-use). While watching, Fleet shows the active page via CDP. Take control switches to Chrome's private Xvfb display over SSH so browser dialogs can be seen and operated. This requires `uv` on the Linux Chrome host for the Python X11 capture/input helper. On a phone, use Zoom to pan large dialogs and Esc to dismiss them. Done restores the window and hands the visible tab back to First Mate; agent commands stay blocked during takeover.
+- **Browser (`src/browser/`)**: First Mate drives a persistent signed-in Chrome through a CDP proxy (browser-use). While watching, Fleet shows only the active page. Select **Take control** for captchas or sign-ins. This switches to Chrome's private Xvfb display over SSH so you can use Chrome's own toolbar and dialogs. The Linux Chrome host needs `uv` for the display helper. Taking control on a phone resizes the Chrome window to 500 × 900 pixels; use the viewport button to switch between phone and desktop. Select **Zoom in**, then drag to pan. **Esc** and **Done (hand back)** stay outside the browser image. Fleet restores the window and verifies the visible tab before returning control. If handback fails, First Mate stays blocked; follow the error message and try again.
 - **Web App (`web/`)**: Three-pane Linear/ChatGPT React 19 + Tailwind v4 UI with one [Open Intelligent UI](docs/openui.md) renderer for streamed mate chat, embedded cards, and Inbox reviews with persistent `ui_state`, `Cmd+K` palette, dark/light themes, and mobile slide-over drawer.
 
 ## End-to-End Verification
@@ -92,7 +92,7 @@ The suite requires Chrome or Chromium. On macOS, run `bunx playwright install we
 ```bash
 bun run e2e        # builds the web bundle; runs fixture models and browser checks
 bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
-bun run e2e:browser # standalone Browser takeover and handback check
+bun run e2e:browser # live takeover check on p620 with SSH to maverick
 bun run e2e:live   # opt in to real model accounts and local discovery
 ```
 
