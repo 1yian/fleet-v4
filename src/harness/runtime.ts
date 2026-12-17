@@ -890,10 +890,10 @@ export class FleetRuntime {
     const context = selection?.context === undefined ? "" : this.scrub(`\nAction context: ${JSON.stringify(selection.context)}`);
     const snapshot = isDecision && decisionEntryId ? this.cards.decisionSnapshot(decisionEntryId) : undefined;
     const iterateState = isIterate && selection?.uiState && typeof selection.uiState === "object" && Object.keys(selection.uiState as Record<string, unknown>).length ? selection.uiState : undefined;
-    const formState = `${snapshot?.question ? this.scrub(`\nQuestion shown to the captain: ${JSON.stringify(snapshot.question)}`) : ""}${snapshot?.state ? this.scrub(`\nInteractive state: ${JSON.stringify(snapshot.state)}`) : iterateState ? this.scrub(`\nInteractive state: ${JSON.stringify(iterateState)}`) : ""}`;
+    const formState = `${snapshot?.question ? this.scrub(`\nQuestion shown to the captain: ${JSON.stringify(displayCardRefs(snapshot.question))}`) : ""}${snapshot?.state ? this.scrub(`\nInteractive state: ${JSON.stringify(snapshot.state)}`) : iterateState ? this.scrub(`\nInteractive state: ${JSON.stringify(iterateState)}`) : ""}`;
     const iterateHint = isIterate && cardReply ? ` This is in-place visual feedback; ${cardLabel(cardReply.id)} stays open in the captain's court. Revise it in place with \`fleet card update '${cardLabel(cardReply.id)}' ...\` without closing or re-asking.` : "";
     const prompt = cardReply
-      ? `Captain message from card ${cardLabel(cardReply.id)} (${cardReply.title}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${iterateHint}${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${context}${formState}\n\n${text}`
+      ? `Captain message from card ${cardLabel(cardReply.id)} (${displayCardRefs(cardReply.title)}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${iterateHint}${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${context}${formState}\n\n${text}`
       : resumeNote ?? text;
     const replyRow = (id = requestId) => {
       const row = this.getChatHistory(mateId).find((m) => m.id === id);
@@ -1635,7 +1635,7 @@ export class FleetRuntime {
     const optchatView = this.optchat.renderView(mateId);
     const recentMessages = this.conversationHistory(mateId).slice(-24).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
     const openCards = this.cards.list({ mate: mateId }).filter((c) => c.state !== "done" && c.state !== "canceled");
-    const openCardsSummary = openCards.map((c) => `${cardLabel(c.id)} (${c.state}${c.workerStatus ? `/${c.workerStatus}` : ""}, holder=${c.holder}): ${c.title}`).join("\n") || "(no open cards)";
+    const openCardsSummary = openCards.map((c) => `${cardLabel(c.id)} (${c.state}${c.workerStatus ? `/${c.workerStatus}` : ""}, holder=${c.holder}): ${displayCardRefs(c.title)}`).join("\n") || "(no open cards)";
     return { optchatView, recentMessages, openCardsSummary };
   }
 
@@ -1643,13 +1643,13 @@ export class FleetRuntime {
     let woken = 0;
     for (const card of this.cards.listStaleHeldCards(olderThanMs)) {
       const ctx = this.buildFullMateContext(card.holder);
-      const recentEntries = this.cards.listEntries(card.id, false).slice(-5).map((e) => `${displayCardRefs(e.by)} (${e.kind}): ${e.text.slice(0, 200)}`);
+      const recentEntries = this.cards.listEntries(card.id, false).slice(-5).map((e) => `${displayCardRefs(e.by)} (${e.kind}): ${displayCardRefs(e.text).slice(0, 200)}`);
       const answer = await this.decisions.screenStaleCard({
         mateId: card.holder, ...ctx,
-        card: { id: cardLabel(card.id), title: card.title, state: card.state, holder: card.holder, heldMinutes: Math.round((Date.now() - card.updatedAt) / 60_000), recentEntries },
+        card: { id: cardLabel(card.id), title: displayCardRefs(card.title), state: card.state, holder: card.holder, heldMinutes: Math.round((Date.now() - card.updatedAt) / 60_000), recentEntries },
       });
       if (answer.value === "dropped") {
-        this.cards.enqueueSystemWake(card.holder, "stale.resurfaced", `Stale card check: ${cardLabel(card.id)} ("${card.title}") has been held by you for ${Math.round((Date.now() - card.updatedAt) / 60_000)}m without progress.`, { cardId: card.id }, { terminal: true });
+        this.cards.enqueueSystemWake(card.holder, "stale.resurfaced", `Stale card check: ${cardLabel(card.id)} ("${displayCardRefs(card.title)}") has been held by you for ${Math.round((Date.now() - card.updatedAt) / 60_000)}m without progress.`, { cardId: card.id }, { terminal: true });
         woken++;
       }
     }
@@ -2191,7 +2191,8 @@ export class FleetRuntime {
       this.restoredReview.delete(card.id);
       if (!unchanged()) { requeue(); return; }
       if (!verified && !await this.ensureWorkerReview(card, canonical, host, worktreePath, branchName, reviewed)) return;
-      const skills = await provisionSkills(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${card.title}\n${card.body}`);
+      const title = displayCardRefs(card.title), brief = displayCardRefs(card.body);
+      const skills = await provisionSkills(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
       const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
@@ -2200,7 +2201,7 @@ export class FleetRuntime {
 
       const hadConversation = Boolean(card.conversationId);
       const noteText = (entry: Entry | undefined) => {
-        const verb = entry?.meta?.resumeDecision, text = entry?.text.replace(anchorStamp, "$1");
+        const verb = entry?.meta?.resumeDecision, text = entry && displayCardRefs(entry.text.replace(anchorStamp, "$1"));
         return verb === "answered" || verb === "declined" ? `Captain ${verb}: ${text}` : text;
       };
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
@@ -2228,15 +2229,15 @@ export class FleetRuntime {
         const direct = resumeMessage ?? (chat.length ? chat.map((entry) => entry.text).join("\n\n") : undefined);
         if (log) {
           const last = notes.findLast((e) => e.by === "system:shutdown" || (e.kind === "reply" && handoffAuthor(e.by)) || e.kind === "answer" || routedLegacyDecision(e));
-          return `Resume card ${cardLabel(card.id)}: ${card.title}\n${card.body}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${direct ?? ""}`;
+          return `Resume card ${cardLabel(card.id)}: ${title}\n${brief}\nWorktree: ${worktreePath}, branch: ${branchName}\nBranch commits: ${log.ok ? this.scrub(log.stdout) || "(none)" : "(unavailable)"}\nLast transcript update: ${noteText(last) ?? "(none recorded)"}\n${direct ?? ""}`;
         }
         const latestNote = notes.findLast((e) => (handoffAuthor(e.by) && (e.kind === "reply" || e.kind === "decision")) || (hadConversation && e.by.startsWith("system:"))
           || (e.by === "captain" && (hadConversation || card.watch || routedLegacyDecision(e))));
-        const directPrompt = direct ? (chat.length && !hadConversation ? `Card ${cardLabel(card.id)}: ${card.title}\n\n${card.body}\n\nCaptain: ${direct}` : direct) : null;
+        const directPrompt = direct ? (chat.length && !hadConversation ? `Card ${cardLabel(card.id)}: ${title}\n\n${brief}\n\nCaptain: ${direct}` : direct) : null;
         return directPrompt ?? (card.watch && (!latestNote || latestNote.by.startsWith("system:"))
           ? `Resume ${cardLabel(card.id)}: deployment ${card.watch.reason}. Read fleet-worker card --full for approval, checks and latest guidance.${watchHint} Live: ${card.watch.live ?? "unconfirmed"}. ${card.watch.evidence}`
           : latestNote || hadConversation
-            ? `Resuming Card ${cardLabel(card.id)} (${card.title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${card.body}\n` : ""}${latestNote ? `Latest update (${displayCardRefs(latestNote.by)}): ${noteText(latestNote)}\n` : ""}Check the current git/worktree state before continuing.`
+            ? `Resuming Card ${cardLabel(card.id)} (${title}) on branch ${branchName} in ${worktreePath}.\n${!hadConversation ? `Task: ${brief}\n` : ""}${latestNote ? `Latest update (${displayCardRefs(latestNote.by)}): ${noteText(latestNote)}\n` : ""}Check the current git/worktree state before continuing.`
             : null);
       };
       const baseId = `worker-${card.id}-${card.epoch}`, checkpoint = !missingConversation && this.cards.listEntries(card.id).reverse().find((e) => e.by === "system:runner" && e.meta?.workerRun === baseId);
@@ -2262,7 +2263,7 @@ export class FleetRuntime {
         const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : buildPrompt(handoff, chat);
         const plan = step ? "" : planText;
         if (prompt === null) {
-          return { text: [`Card ${cardLabel(card.id)}: ${card.title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${card.body}`].join("\n\n"), plan, source };
+          return { text: [`Card ${cardLabel(card.id)}: ${title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${brief}`].join("\n\n"), plan, source };
         }
         if (source) return { text: prompt, plan, source };
         const archive = this.captainArchive();

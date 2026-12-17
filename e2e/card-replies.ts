@@ -1070,7 +1070,7 @@ try {
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(todo.id)} `) && text.endsWith(todoAnswer) && text.includes("Read the release notes")), "First Mate receives the standalone to-do reply with its displayed checklist");
 
   const blockedOrdinary = fixture.runtime.cards.create({ mate: "firstmate", title: "Select a maintenance window", body: "Choose when to pause traffic.", state: "held", holder: "captain",
-    cardUi: { uiState: {}, openui: choices(["Pause at midnight"], 'root = Col([Markdown("Choose when to pause traffic.")])') } });
+    cardUi: { uiState: {}, openui: choices(["Pause at midnight"], 'root = Col([Markdown("Choose when to pause traffic for card c-42.")])') } });
   const blockedComment = fixture.runtime.cards.create({ mate: "firstmate", title: "Discuss maintenance coverage", body: "Leave a comment for First Mate.", state: "held", holder: "firstmate" });
   const blockedSource = fixture.runtime.cards.create({ mate: "firstmate", title: `${dependencyTitle} during a chat outage`, body: "Select a region without a writable chat transcript.", state: "held", holder: "captain" });
   const blockedDependent = fixture.runtime.cards.create({ mate: "firstmate", title: "Rollout waiting during a chat outage", body: "Deploy after approval.", needs: [blockedSource.id] });
@@ -1203,7 +1203,7 @@ try {
   assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && text.startsWith("Captain message from card ") && text.includes(stopOrigTitle)).length, 1, "The stopped decision is never replayed");
   const recoveredTitle = fixture.runtime.getChatHistory("firstmate").find((m) => m.cardReply?.id === blockedOrdinary.id)?.cardReply?.title;
   assert.equal(recoveredTitle, "Select a maintenance window");
-  assert(modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(blockedOrdinary.id)} (Select a maintenance window).`) && text.includes('Question shown to the captain: "Choose when to pause traffic.\\nPause at midnight"') && !text.includes("production freeze window")), "A recovered answer carries the question that was displayed, not the replacement");
+  assert(modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(blockedOrdinary.id)} (Select a maintenance window).`) && text.includes('Question shown to the captain: "Choose when to pause traffic for card #42.\\nPause at midnight"') && !text.includes("production freeze window")), "A recovered answer carries the question that was displayed, not the replacement");
   assert(optchatVerbatimEntries(fixture.runtime, "firstmate").some((entry) => entry.endsWith(`From card ${expectedCardLabel(blockedOrdinary.id)} · Select a maintenance window\nPause at midnight`)));
   assert.equal((await resolveCard(blockedOrdinary.id, { reply: "Pause at midnight", context: { choice: "midnight" }, promptId: blockedOrdinary.cardUi?.promptId })).status, 400);
   assert.deepEqual(fixture.runtime.cards.listEntries(blockedOrdinary.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Pause at midnight"], "Retry after chat recovery does not accept the decision twice");

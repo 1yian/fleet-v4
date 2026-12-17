@@ -328,7 +328,7 @@ async function verifyJarvisCore() {
   const directAnswer = "Use the rollback script from the release branch.";
   const directAck = "I have your release branch decision.";
   const queuedLegacyTitle = "Legacy queued rollout worker", queuedLegacyAnswer = "Captain answered (original-rollout - Rollout region): Deploy in Dublin";
-  let queuedLegacyPrompt = "", exportPrompt = "";
+  let queuedLegacyPrompt = "", exportPrompt = "", dreamerCardText = "";
   const dreamerCharterText = "Monitor Core Repo nightly; never track personal medical notes.";
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000, wakeCoalesceMs: 5, minWakeGapMs: 5, optchatBudget: 350, staleCardThresholdMs: 600_000,
@@ -341,6 +341,7 @@ async function verifyJarvisCore() {
             return undefined;
           }
           if (ctx.systemText.includes("Proactive Dreamer")) {
+            dreamerCardText = user;
             if (ctx.systemText.includes(dreamerCharterText)) dreamerSawCharter = true;
             if (dreamerRun === 1) {
               if (tools === 0) return fauxAssistantMessage([fauxToolCall("captain_zoom", { id: captainIdForDreamer, n: 1 })], { stopReason: "toolUse" });
@@ -641,14 +642,15 @@ async function verifyJarvisCore() {
     assert(runtime.cards.get(legacyCard.id)?.captainMsgId === captainId + 1, "Reading the legacy dispatch anchor must not rewrite it");
     runtime.cards.cancelCard(legacyCard.id, "Cleanup", "captain");
 
-    const exportPlan = 'root = Col([RadioGroup($f, ["csv", "pdf"], "File type", "pills"), Markdown($f == "pdf" ? "Send a print-ready document" : "Export editable rows"), Table(["Option", "Trade-off", "Evidence"], [["CSV", "Keeps editable cells", "Benchmark 12ms"], ["PDF", "Drops cell formulas", "bench/export-pdf-48ms.txt"]]), Image("/api/attachments/review/bench.png", "Benchmark chart"), Button("Build", @ToAssistant("Build my export"))])\n$f = "csv"';
+    const exportPlan = 'root = Col([RadioGroup($f, ["csv", "pdf"], "File type", "pills"), Markdown($f == "pdf" ? "Send a print-ready document for card c-42" : "Export editable rows"), Table(["Option", "Trade-off", "Evidence"], [["CSV", "Keeps editable cells", "Benchmark 12ms"], ["PDF", "Drops cell formulas", "bench/export-pdf-48ms.txt"]]), Image("/api/attachments/review/bench.png", "Benchmark chart"), Button("Build", @ToAssistant("Build my export"))])\n$f = "csv"';
     for (const route of ["dispatch", "return"]) {
       const start = route === "dispatch" ? ["--ask", "--openui", exportPlan] : ["--dispatch", "--body", "Investigate export formats first."];
       const created = await runtime.executeAxi(opTok, ["card", "create", "--project", repo.id, "--title", "Export orders", ...start]);
       assert(created.exitCode === 0, created.stdout);
       const result = decodeToon(created.stdout);
       assert(result && typeof result === "object" && "card" in result && typeof result.card === "string" && result.card, created.stdout);
-      const id = result.card;
+      assert(/^#\d+$/u.test(result.card), created.stdout);
+      const id = `c-${result.card.slice(1)}`;
       if (route === "return") {
         await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
         const report = await runtime.executeAxi(opTok, ["card", "get", id, "--full"]);
@@ -658,13 +660,14 @@ async function verifyJarvisCore() {
       }
       const plan = runtime.cards.get(id)!;
       assert((await post(`/api/cards/${id}/resolve`, { promptId: plan.cardUi?.promptId, reply: "Build my export", uiState: { $f: "pdf" } })).ok, "Captain could not approve export plan");
-      const build = await runtime.executeAxi(opTok, route === "dispatch" ? ["card", "dispatch", id, "--body", "Use the approved export format."] : ["card", "return", id, "--build-plan", "--summary", "Use the approved export format."]);
+      const brief = "Use the approved export format. Continue from card c-43.";
+      const build = await runtime.executeAxi(opTok, route === "dispatch" ? ["card", "dispatch", id, "--body", brief] : ["card", "return", id, "--build-plan", "--summary", brief]);
       assert(build.exitCode === 0, build.stdout);
       const update = await runtime.executeAxi(opTok, ["card", "update", id, "--openui", 'root = Title("Later review")']);
       assert(update.exitCode === 0, update.stdout);
       exportPrompt = "";
       await runtime.runWorkerCard(runtime.cards.claimCard(id)!);
-      assert(exportPrompt.includes("File type") && exportPrompt.includes("Send a print-ready document") && exportPrompt.includes('"$f":"pdf"'), `Missing approved plan on ${route}: ${exportPrompt}`);
+      assert(exportPrompt.includes("File type") && exportPrompt.includes("Send a print-ready document for card #42") && exportPrompt.includes("Continue from card #43.") && exportPrompt.includes('"$f":"pdf"'), `Missing approved plan on ${route}: ${exportPrompt}`);
       assert(exportPrompt.includes("PDF | Drops cell formulas | bench/export-pdf-48ms.txt") && exportPrompt.includes("/api/attachments/review/bench.png"), `Missing trade-off row or evidence reference on ${route}: ${exportPrompt}`);
       assert(!/Export editable rows|Later review|RadioGroup\(/u.test(exportPrompt), `Expected only the approved, evaluated plan on ${route}: ${exportPrompt}`);
       const built = runtime.cards.get(id)!;
@@ -696,8 +699,10 @@ async function verifyJarvisCore() {
     assert(putDreamer.status === 200, `Failed to save dreamer charter: ${putDreamer.status}`);
     const getDreamer = (await (await fetch(`${jarvisUrl}/api/charters/dreamer`)).json()) as { charter: string };
     assert(getDreamer.charter === dreamerCharterText, `Unexpected dreamer charter: ${getDreamer.charter}`);
+    const dreamCard = runtime.cards.create({ mate: "firstmate", title: "Follow up on card c-42", body: "Verify the export", state: "held", holder: "firstmate" });
     dreamerRun = 1;
     await runtime.runProactiveDreamer("heartbeat");
+    assert(dreamerCardText.includes("Follow up on card #42") && runtime.cards.get(dreamCard.id)?.title === "Follow up on card c-42", "Dreamer sees the displayed label without rewriting the card");
     assert(dreamerSawCharter, "Dreamer must receive custom charter in system prompt");
     assert(dreamerCaptainZoom.includes(exactCaptainPhrase), `Dreamer captain_zoom did not receive verbatim captain text: ${dreamerCaptainZoom}`);
     assert(runtime.optchat.latestId("dreamer") >= 0, "Dreamer run must append checkpoint to dreamer OptChat");

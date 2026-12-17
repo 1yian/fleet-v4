@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { cardKey, cardLabel } from "../board/cardIds.ts";
+import { cardKey, cardLabel, displayCardRefs } from "../board/cardIds.ts";
 import type { Card, EventBus } from "../board/types.ts";
 import type { CardStore } from "../board/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
@@ -95,8 +95,8 @@ export class DreamingService {
   resetMateCounters(mateId: string): void { const s = this.getScheduleState(); this.updateScheduleState({ turnsSinceDream: { ...s.turnsSinceDream, [mateId]: 0 }, cardsSinceDream: { ...s.cardsSinceDream, [mateId]: 0 } }); }
 
   buildRolloutExcerpt(mateId: string, recentMessages: readonly { readonly role: string; readonly text: string }[]): string {
-    const chatPart = recentMessages.map((m) => `${m.role}: ${m.text}`).join("\n");
-    const recentCards = this.opts.cards.list({ mate: mateId }).filter((c) => c.createdBy !== "system:review").slice(0, 12).map((c) => `- [${cardLabel(c.id)}] ${c.state}${c.project ? ` (${c.project})` : ""}: ${c.title}${c.result ? ` -> ${c.result.slice(0, 160)}` : ""}`).join("\n");
+    const chatPart = recentMessages.map((m) => `${m.role}: ${displayCardRefs(m.text)}`).join("\n");
+    const recentCards = this.opts.cards.list({ mate: mateId }).filter((c) => c.createdBy !== "system:review").slice(0, 12).map((c) => `- [${cardLabel(c.id)}] ${c.state}${c.project ? ` (${c.project})` : ""}: ${displayCardRefs(c.title)}${c.result ? ` -> ${displayCardRefs(c.result).slice(0, 160)}` : ""}`).join("\n");
     return [chatPart, recentCards ? `Recent cards for ${mateId}:\n${recentCards}` : ""].filter(Boolean).join("\n\n");
   }
 
@@ -120,7 +120,7 @@ export class DreamingService {
         ? "Previous runs: Your folded OptChat run history is in <history>; call zoom(id, n) and date(id) to inspect earlier checkpoints and alerts verbatim."
         : `Previous checkpoint (${prev ? `${prev.kind} at ${new Date(prev.createdAt).toISOString()}` : "none - first run"}):\n${prev?.content ?? "(none)"}`,
       `Global memory_summary.md:\n${globalMem.summary}`, `Global MEMORY.md:\n${globalMem.handbook}`,
-      `Open cards (${openCards.length}):\n${openCards.slice(0, 30).map((c) => `- [${cardLabel(c.id)}] ${c.state} (holder=${c.holder}${c.project ? `, project=${c.project}` : ""}${c.snoozeUntil ? `, snoozed_until=${new Date(c.snoozeUntil).toISOString()}` : ""}): ${c.title}`).join("\n") || "(none)"}`,
+      `Open cards (${openCards.length}):\n${openCards.slice(0, 30).map((c) => `- [${cardLabel(c.id)}] ${c.state} (holder=${c.holder}${c.project ? `, project=${c.project}` : ""}${c.snoozeUntil ? `, snoozed_until=${new Date(c.snoozeUntil).toISOString()}` : ""}): ${displayCardRefs(c.title)}`).join("\n") || "(none)"}`,
       opts.hasCaptainZoom
         ? "Captain-First Mate conversation: Call captain_zoom() to browse the folded First Mate OptChat tree, captain_zoom(id, 1) to read exact verbatim messages, and captain_date(id) for timestamps."
         : `Recent captain-First Mate conversation:\n${this.opts.scrubber.scrubText((opts.recentFirstMateText ?? "").slice(-8_000)) || "(none)"}`,
@@ -156,7 +156,7 @@ export class DreamingService {
       const movable = (id: string) => { const orig = snapshot.get(id), cur = this.opts.cards.get(id); return orig && cur && cur.initiativeSource !== "manual" && orig.initiativeId === cur.initiativeId && !claimed.has(id); };
       const record = (cardId: string, initiativeId: string) => { claimed.add(cardId); assigned++; this.opts.bus.publish("initiative.decision", { cardId, initiativeId, method: "llm", confidence: null }); };
       try {
-        const plan = await this.completeJson<{ assign?: Array<{ cardId: string; initiativeId: string }>; create?: Array<{ title: string; summary: string; cardIds: string[] }>; rename?: Array<{ id: string; title: string; summary: string }>; retire?: string[] }>("dream-initiatives.md", this.opts.scrubber.scrubText(JSON.stringify({ mate: mateId, initiatives: existing.map(({ id, title, summary }) => ({ id, title, summary })), cards: mateCards.map((c) => ({ id: cardLabel(c.id), title: c.title, description: c.searchDescription || c.body.slice(0, 120), project: c.project, needs: c.needs.map(cardLabel), initiativeId: c.initiativeId, locked: c.initiativeSource === "manual" })) })), 25_000);
+        const plan = await this.completeJson<{ assign?: Array<{ cardId: string; initiativeId: string }>; create?: Array<{ title: string; summary: string; cardIds: string[] }>; rename?: Array<{ id: string; title: string; summary: string }>; retire?: string[] }>("dream-initiatives.md", this.opts.scrubber.scrubText(JSON.stringify({ mate: mateId, initiatives: existing.map(({ id, title, summary }) => ({ id, title, summary })), cards: mateCards.map((c) => ({ id: cardLabel(c.id), title: displayCardRefs(c.title), description: displayCardRefs(c.searchDescription || c.body.slice(0, 120)), project: c.project, needs: c.needs.map(cardLabel), initiativeId: c.initiativeId, locked: c.initiativeSource === "manual" })) })), 25_000);
         if (!plan || !["assign", "create", "rename", "retire"].some((k) => k in plan)) throw new Error("Missing clustering plan");
         for (const { cardId: input, initiativeId } of plan.assign ?? []) {
           const cardId = cardKey(input);

@@ -187,11 +187,12 @@ const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): ElementN
 
 const uiText = (code: string, state: Record<string, unknown>, plan: boolean): string => {
   const parts: string[] = [];
-  const collect = (value: unknown) => {
+  const collect = (value: unknown, literal = false) => {
     if (typeof value === "string" || typeof value === "number") {
-      if (String(value).trim()) parts.push(String(value).trim());
+      const text = String(value).trim();
+      if (text) parts.push(plan && !literal ? displayCardRefs(text) : text);
     } else if (Array.isArray(value)) {
-      value.forEach(collect);
+      value.forEach((item) => collect(item, literal));
     } else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
       const { props, typeName } = value as ElementNode;
       if (typeName === "CardEmbed") { parts.push(cardLabel(cardKey(String(props.id)))); return; }
@@ -204,7 +205,8 @@ const uiText = (code: string, state: Record<string, unknown>, plan: boolean): st
         return;
       }
       for (const [key, prop] of Object.entries(props)) {
-        if (/^(children|content|text|title|subtitle|label|caption|alt|headers|columns|rows|items|options|code|hunks|filename)$/u.test(key) || (plan && key === "src")) collect(prop);
+        if (/^(children|content|text|title|subtitle|label|caption|alt|headers|columns|rows|items|options)$/u.test(key)) collect(prop);
+        else if (/^(code|hunks|filename)$/u.test(key) || (plan && key === "src")) collect(prop, true);
       }
     }
   };
