@@ -1,7 +1,7 @@
-import { renameSync } from "node:fs";
+import { lstatSync, renameSync } from "node:fs";
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { clone, present } from "./dependencies.ts";
+import { clone } from "./dependencies.ts";
 
 async function inputs(root: string) {
   const [manifest, lock] = await Promise.all([readFile(join(root, "package.json")), readFile(join(root, "bun.lock"))]);
@@ -36,23 +36,22 @@ export class DependencySlots {
     this.slots = [0, 1].map(i => ({ path: join(home, "dependency-slots", String(i)) }));
   }
 
-  check(root: string) {
+  async take(root: string, worktree: string) {
+    const [source, target] = await Promise.all([sourceKey(root), inputs(worktree)]);
+    if (!source || source.hash !== target) return null;
     const slot = this.slots.find(s => s.root === root), ready = slot?.ready;
-    const clean = slot && ready && unchanged(root, join(slot.path, "stamp")).catch(() => false);
-    return async (worktree: string) => {
-      const [source, target] = await Promise.all([sourceKey(root), inputs(worktree)]);
-      if (!source || source.hash !== target || await present(join(worktree, "node_modules"))) return null;
-      let hit = false;
-      const valid = ready?.version === source.version && await clean;
-      if (slot && ready && slot.ready === ready) {
-        slot.ready = undefined;
-        if (valid) try {
-          renameSync(join(slot.path, "node_modules"), join(worktree, "node_modules"));
-          hit = true;
-        } catch {}
-      }
-      return { hit, refill: () => this.refill(root, source.version) };
-    };
+    const valid = slot && ready?.version === source.version && await unchanged(root, join(slot.path, "stamp")).catch(() => false);
+    const destination = join(worktree, "node_modules");
+    if (lstatSync(destination, { throwIfNoEntry: false })) return null;
+    let hit = false;
+    if (slot && ready && slot.ready === ready) {
+      slot.ready = undefined;
+      if (valid) try {
+        renameSync(join(slot.path, "node_modules"), destination);
+        hit = true;
+      } catch {}
+    }
+    return { hit, refill: () => this.refill(root, source.version) };
   }
 
   private refill(root: string, version: string) {
@@ -70,9 +69,10 @@ export class DependencySlots {
   private async fill(path: string, root: string, version: string) {
     await rm(path, { recursive: true, force: true });
     await mkdir(path, { recursive: true, mode: 0o700 });
-    await writeFile(join(path, "stamp"), "");
+    const stamp = join(path, "stamp");
+    await writeFile(stamp, "");
     if (!await clone(join(root, "node_modules"), join(path, "node_modules"))) return false;
-    return (await sourceKey(root))?.version === version;
+    return (await sourceKey(root))?.version === version && await unchanged(root, stamp);
   }
 
   async drain() { await Promise.all(this.slots.map(s => s.filling)); }

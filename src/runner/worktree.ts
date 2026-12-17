@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync } from "node:fs";
-import { join, posix } from "node:path";
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { dirname, join, posix, resolve } from "node:path";
 import type { Card } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
@@ -21,6 +22,7 @@ const gitLocal = async (cwd: string, args: readonly string[]) => {
 const gitHost = (host: HostConfig, cwd: string, args: readonly string[], timeoutMs = 120_000) =>
   runOnHost(host, `GIT_TERMINAL_PROMPT=0 git ${args.map(shellQuote).join(" ")}`, { cwd, timeoutMs });
 const slug = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9._-]/gu, "-");
+export const localWorkspacePath = (workspacesDir: string, repoId: string, cardId: string) => join(workspacesDir, slug(repoId), slug(cardId));
 const cloneSource = (source: string, host: HostConfig) => (!host.sshTarget && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(source) ? expandHome(source) : source);
 const originConfigured = (remotes: string) => remotes.split("\n").includes("origin");
 
@@ -206,13 +208,15 @@ export async function runStartupScript(worktreePath: string, repo: RepoConfig, s
 
 export async function provisionWorktree(opts: {
   readonly workspacesDir: string; readonly cardId: string; readonly repo: RepoConfig; readonly host: HostConfig;
-  readonly branchName: string; readonly existingBranch: boolean; readonly dependencySlot?: ReturnType<DependencySlots["check"]>; readonly resumeRef?: string | null; readonly branchFromRef?: string | null; readonly branchFromWorktree?: string | null;
+  readonly branchName: string; readonly existingBranch: boolean; readonly dependencySlots?: DependencySlots; readonly resumeRef?: string | null; readonly branchFromRef?: string | null; readonly branchFromWorktree?: string | null;
   readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
 }): Promise<ProvisionResult> {
   const { cardId, repo, host, branchName } = opts;
   const repoPath = host.sshTarget ? repo.path : expandHome(repo.path);
-  const rootDir = host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/workspaces/${slug(repo.id)}` : join(opts.workspacesDir, slug(repo.id));
-  const rawWorktreePath = `${rootDir}/${slug(cardId)}`;
+  const rawWorktreePath = host.sshTarget
+    ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/workspaces/${slug(repo.id)}/${slug(cardId)}`
+    : localWorkspacePath(opts.workspacesDir, repo.id, cardId);
+  const rootDir = dirname(rawWorktreePath);
   let worktreePath = rawWorktreePath;
   const startRef = opts.resumeRef || opts.branchFromRef || repo.baseBranch || "main";
   const cowCloned: string[] = [];
@@ -246,7 +250,7 @@ export async function provisionWorktree(opts: {
     const cowRoots = [opts.branchFromWorktree, repoPath, localSource].filter((p): p is string => Boolean(p));
     for (const rel of repo.cowPaths) {
       const slot = rel === "node_modules" && !opts.branchFromWorktree
-        ? await opts.dependencySlot?.(worktreePath).catch(() => null) : null;
+        ? await opts.dependencySlots?.take(repoPath, worktreePath).catch(() => null) : null;
       if (slot?.hit || await copyDependency(cowRoots, worktreePath, rel)) {
         cowCloned.push(rel);
         if (slot) refill = slot.refill;
@@ -264,8 +268,20 @@ export async function cleanupWorktree(repoPath: string, worktreePath: string, ho
     void runOnHost(host, `git -C ${repoExpr} worktree remove --force ${wtExpr} >/dev/null 2>&1 || rm -rf ${wtExpr}; git -C ${repoExpr} worktree prune >/dev/null 2>&1 || true`, { timeoutMs: 20_000 }).catch(() => {});
     return;
   }
-  const removed = await gitLocal(expandHome(repoPath), ["worktree", "remove", "--force", worktreePath]);
-  if (!removed.ok) throw new Error(`Worktree removal failed: ${removed.stderr}`);
+  const checkout = expandHome(repoPath);
+  const removed = await gitLocal(checkout, ["worktree", "remove", "--force", worktreePath]);
+  if (removed.ok) return;
+  const listed = await gitLocal(checkout, ["worktree", "list", "--porcelain", "-z"]);
+  const absolute = resolve(worktreePath);
+  const canonical = lstatSync(absolute, { throwIfNoEntry: false }) && realpathSync(absolute);
+  const registered = listed.stdout.split("\0\0").some(record => {
+    const path = record.split("\0", 1)[0];
+    return path === `worktree ${absolute}` || (canonical && path === `worktree ${canonical}`);
+  });
+  if (!listed.ok || registered || lstatSync(join(absolute, ".git"), { throwIfNoEntry: false })) {
+    throw new Error(`Worktree removal failed: ${removed.stderr}`);
+  }
+  await rm(absolute, { recursive: true, force: true });
 }
 
 export async function getWorktreeDiff(worktreePath: string, baseBranch: string, host?: HostConfig): Promise<{ readonly stat: string; readonly diff: string; readonly files: readonly string[]; readonly dirty: boolean } | null> {
@@ -275,10 +291,19 @@ export async function getWorktreeDiff(worktreePath: string, baseBranch: string, 
     const [stat = "", rest1 = ""] = res.stdout.split("\n---FLEET-FILES---\n"), [filesRaw = "", rest2 = ""] = rest1.split("\n---FLEET-DIRTY---\n"), [dirtyRaw = "0", diff = ""] = rest2.split("\n---FLEET-DIFF---\n");
     return { stat: stat.trim(), diff, files: filesRaw.split("\n").map((s) => s.trim()).filter(Boolean), dirty: dirtyRaw.trim() === "1" };
   }
-  if (!existsSync(worktreePath)) return null;
-  const stat = (await gitLocal(worktreePath, ["diff", "--stat", baseBranch])).stdout;
-  const diff = (await gitLocal(worktreePath, ["diff", baseBranch])).stdout.slice(0, 120_000);
-  const files = (await gitLocal(worktreePath, ["diff", "--name-only", baseBranch])).stdout.split("\n").filter(Boolean);
-  const dirty = (await gitLocal(worktreePath, ["status", "--porcelain"])).stdout.length > 0;
-  return { stat, diff, files, dirty };
+  const gitEntry = join(worktreePath, ".git");
+  if (!existsSync(gitEntry)) return null;
+  try {
+    const [stat, diff, files, status] = await Promise.all([
+      gitLocal(worktreePath, ["diff", "--stat", baseBranch]),
+      gitLocal(worktreePath, ["diff", baseBranch]),
+      gitLocal(worktreePath, ["diff", "--name-only", baseBranch]),
+      gitLocal(worktreePath, ["status", "--porcelain"]),
+    ]);
+    if (!stat.ok || !diff.ok || !files.ok || !status.ok || !existsSync(gitEntry)) return null;
+    return { stat: stat.stdout, diff: diff.stdout.slice(0, 120_000), files: files.stdout.split("\n").filter(Boolean), dirty: status.stdout.length > 0 };
+  } catch (error) {
+    if (!existsSync(gitEntry)) return null;
+    throw error;
+  }
 }

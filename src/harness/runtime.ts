@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -26,7 +26,7 @@ import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
-import { expandHome, type ConfigStore } from "../config/store.ts";
+import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, InitiativeGrouping, type DreamingService } from "../memory/dreaming.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
@@ -38,7 +38,7 @@ import {
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { DependencySlots } from "../runner/slots.ts";
-import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
+import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, localWorkspacePath, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
@@ -1620,10 +1620,15 @@ export class FleetRuntime {
     const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
     if (!repo || !card.worktreePath || !target || target.host.id !== card.host || this.targetStale(target)) return;
     const checkout = this.configStore.executionRepo(repo, target.host.id).path;
-    try { await assertWorktreeRepo(target.host, card.worktreePath, checkout); } catch { return; }
-    if (this.targetStale(target)) return;
-    try { await cleanupWorktree(checkout, card.worktreePath, target.host); }
-    catch (err) { this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: this.scrub(String(err)) }); }
+    try {
+      const orphan = !target.host.sshTarget && card.worktreePath === localWorkspacePath(this.configStore.workspacesDir, repo.id, card.id)
+        && !lstatSync(join(card.worktreePath, ".git"), { throwIfNoEntry: false });
+      if (!orphan) {
+        try { await assertWorktreeRepo(target.host, card.worktreePath, checkout); } catch { return; }
+      }
+      if (this.targetStale(target)) return;
+      await cleanupWorktree(checkout, card.worktreePath, target.host);
+    } catch (err) { this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: this.scrub(String(err)) }); }
   }
 
   reapExpiredLeases(now = Date.now()): number {
@@ -2132,8 +2137,7 @@ export class FleetRuntime {
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
         if (this.targetStale(checkpointTarget)) { requeue(); return; }
-        const dependencySlot = managed && !host.sshTarget && host.id === home.id && !card.branchFrom && repo.cowPaths.includes("node_modules")
-          ? this.slots.check(expandHome(repo.path)) : undefined;
+        const dependencySlots = managed && !host.sshTarget && host.id === home.id && !card.branchFrom ? this.slots : undefined;
         const refresh = await fetchOriginBase(canonical, home, managed);
         if (!refresh.ok) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(refresh.reason)}` });
         const parentCard = card.branchFrom ? this.cards.get(card.branchFrom) : undefined, parentBound = card.branchFrom ? this.activeTargets.get(card.branchFrom) ?? (parentCard ? this.executionTarget(parentCard) : null) : null;
@@ -2176,7 +2180,7 @@ export class FleetRuntime {
           requeue();
         };
         try {
-          prov = await provisionWorktree({ existingBranch: !!branchName, branchName: branchName ?? reservation!.name, workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, dependencySlot, resumeRef: moved && host.id !== home.id ? `refs/fleet-managed/${card.id}` : snapshot, branchFromRef: parent ? (host.id === home.id ? parentRef : `refs/fleet-parent/${card.id}`) : null, branchFromWorktree: !moved && parent?.host === host.id && parentRef === parent.branchName ? parent.worktreePath : null, secretStore: this.secretStore, scrubber: this.scrubber });
+          prov = await provisionWorktree({ existingBranch: !!branchName, branchName: branchName ?? reservation!.name, workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, dependencySlots, resumeRef: moved && host.id !== home.id ? `refs/fleet-managed/${card.id}` : snapshot, branchFromRef: parent ? (host.id === home.id ? parentRef : `refs/fleet-parent/${card.id}`) : null, branchFromWorktree: !moved && parent?.host === host.id && parentRef === parent.branchName ? parent.worktreePath : null, secretStore: this.secretStore, scrubber: this.scrubber });
           const persist = () => {
             const provisioned = this.cards.updateExecution(card.id, { worktreePath: prov.worktreePath, branchName: prov.branchName, ...(reservation && { branchRenameAvailable: true }) });
             if (provisioned) workspace = provisioned;
