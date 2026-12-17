@@ -128,7 +128,7 @@ export class FleetRuntime {
   private readonly shellJobs = new ShellJobManager();
   private readonly mateContext = new Map<string, { tokens: number; lastTurnAt: number }>();
   private readonly mateDreamInFlight = new Set<string>();
-  private stopDreamCardWatch?: () => void; private harness!: Harness; private codemodeSandbox: CodemodeSandbox | null = null;
+  private stopBoardWatch?: () => void; private harness!: Harness; private codemodeSandbox: CodemodeSandbox | null = null;
   private firstMateExtensions: Extension[] = []; private workerExtensions: Extension[] = []; private dreamerExtensions: Extension[] = [];
   private dreamerRemovedTools: ToolRegistration[] = [];
   private roleToolNames: Record<"mate" | "worker" | "dreamer", string[]> = { mate: [], worker: [], dreamer: [] };
@@ -346,7 +346,7 @@ export class FleetRuntime {
     };
   }
 
-  async start(beforeResume?: () => void): Promise<void> {
+  async start(beforeResume?: () => void, scheduling: "automatic" | "manual" = "automatic"): Promise<void> {
     for (const repo of this.configStore.get().repos) {
       const home = this.homeHost(repo);
       if (!home.sshTarget && this.configStore.isManagedRepo(repo)) await protectManagedCheckout(home, repo.path);
@@ -437,7 +437,6 @@ export class FleetRuntime {
     }
     if (retiredMates.length) this.saveConvMap();
     this.harness.resume();
-    this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
     for (const entry of this.cards.pendingCaptainDecisions()) if (this.projectCaptainDecision(entry) === false) break;
     const history = this.getChatHistory("firstmate");
     for (const saved of history.filter((m) => m.awaitingReply || (m.cardReply?.kind && m.archived === false))) {
@@ -454,13 +453,20 @@ export class FleetRuntime {
       void this.mateTurns.run(() => this.runMateTurn(msg.mateId, msg, note)).catch((e) => this.bus.publish("chat.resume_error", { mateId: msg.mateId, reason: this.scrub(String(e)) }));
     }
     this.dreaming.seedScheduleIfNew();
-    this.stopDreamCardWatch = this.bus.subscribe((e) => {
+    this.stopBoardWatch = this.bus.subscribe((e) => {
+      if ((e.type === "card.created" && (e.data.card as Card)?.state === "queued") ||
+          e.type === "card.queued" || e.type === "card.held" || e.type === "card.done" ||
+          e.type === "card.canceled" || e.type === "card.watching" || e.type === "config.updated") this.scheduleWorkers();
       if (this.stopped || (e.type !== "card.done" && e.type !== "card.canceled")) return;
       const card = typeof e.data["cardId"] === "string" ? this.cards.get(e.data["cardId"]) : undefined;
       if (card && this.dreaming.recordCardClosed(card.mate, this.dreamEveryNCards)) this.scheduleMateDream(card.mate);
     });
+    this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
     this.cleanOldAttachments();
-    this.pollTimer = setInterval(() => { void this.tick(); }, this.pollIntervalMs);
+    if (scheduling === "automatic") {
+      this.pollTimer = setInterval(() => { void this.tick(); }, this.pollIntervalMs);
+      this.scheduleWorkers();
+    }
   }
 
   getRegisteredTools = (role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] => this.roleToolNames[role];
@@ -668,7 +674,7 @@ export class FleetRuntime {
         this.saveRestartNotice(input, this.restartNotice(input, tools));
       }
     }
-    this.stopGrouping?.(); this.stopDreamCardWatch?.();
+    this.stopGrouping?.(); this.stopBoardWatch?.();
     await Promise.allSettled([...this.cardChatTurns.keys()].map((id) => this.stopCardChat(id)));
     await Promise.allSettled(this.backgroundTicks);
     await this.startupSweep;
@@ -1767,16 +1773,47 @@ export class FleetRuntime {
       const job = (this.dreaming.isNightlyDue() ? this.runNightlyDreaming() : this.runProactiveDreamer("heartbeat").then(() => undefined)).catch((e) => this.reportDreamError(e)).finally(() => { this.dreamingBusy = false; });
       this.backgroundTicks.add(job); void job.finally(() => this.backgroundTicks.delete(job));
     }
-    if (this.draining) return;
-    const now = Date.now(), enabledHosts = this.configStore.get().hosts.filter((h) => h.enabled);
-    const available = enabledHosts.filter((h) => this.cards.list({ state: "running" }).filter((c) => c.host === h.id).length < h.maxConcurrentWorkers).map((h) => h.id);
-    if (!available.length) return;
-    const skip = [...this.placementRetries.entries()].filter(([, until]) => until > now).map(([id]) => id);
-    skip.push(...this.activeWorkers.keys());
-    for (const [id, until] of this.placementRetries) if (until <= now) this.placementRetries.delete(id);
-    for (let i = 0; i < 4; i++) {
+    this.scheduleWorkers();
+  }
+
+  private workerDrainPending = false;
+  private scheduleWorkers() {
+    if (!this.pollTimer || this.workerDrainPending || this.stopped || this.draining) return;
+    this.workerDrainPending = true;
+    queueMicrotask(() => {
+      this.workerDrainPending = false;
+      if (this.stopped || this.draining) return;
+      try { this.drainWorkers(); }
+      catch (error) { this.bus.publish("worker.error", { reason: this.scrub(String(error)) }); }
+    });
+  }
+
+  private occupiedSlots() {
+    const running = new Map(this.cards.list({ state: "running" }).map((c) => [c.id, c.host]));
+    for (const id of this.activeWorkers.keys()) {
+      if (!running.has(id)) running.set(id, this.activeTargets.get(id)?.host.id ?? this.cards.get(id)?.host ?? null);
+    }
+    return running;
+  }
+
+  private drainWorkers() {
+    const slots = new Map(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => [h.id, h.maxConcurrentWorkers]));
+    let unplaced = 0;
+    for (const host of this.occupiedSlots().values()) {
+      if (!host) unplaced++;
+      else if (slots.has(host)) slots.set(host, Math.max(0, slots.get(host)! - 1));
+    }
+    const now = Date.now(), skip = [...this.activeWorkers.keys()];
+    for (const [id, until] of this.placementRetries) {
+      if (until > now) skip.push(id);
+      else this.placementRetries.delete(id);
+    }
+    let remaining = [...slots.values()].reduce((sum, n) => sum + n, 0) - unplaced;
+    while (remaining-- > 0) {
+      const available = [...slots.keys()].filter((id) => slots.get(id)! > 0);
       const next = this.cards.claimNextQueued(available, WORKER_ACTIVE_LEASE_MS, skip);
       if (!next) break;
+      if (next.host) slots.set(next.host, slots.get(next.host)! - 1);
       void this.runWorkerCard(next);
     }
   }
@@ -1996,7 +2033,10 @@ export class FleetRuntime {
           const latest = this.cards.get(card.id);
           if (latest) await this.removeCardWorktree(latest, this.activeTargets.get(card.id) ?? null);
         }
-      } finally { this.deferredCleanup.delete(card.id); this.activeWorkers.delete(card.id); this.activeTargets.delete(card.id); }
+      } finally {
+        this.deferredCleanup.delete(card.id); this.activeWorkers.delete(card.id); this.activeTargets.delete(card.id);
+        this.scheduleWorkers();
+      }
     });
     this.activeWorkers.set(card.id, promise);
     return promise;
@@ -2113,10 +2153,13 @@ export class FleetRuntime {
       }
       const stillReady = (h: HostConfig) => h.enabled && readyKeys.get(h.id) === this.liveReviewKey(repo.id, h.id);
       const eligible = this.configStore.get().hosts.filter(stillReady);
-      const choice = await choosePlacement(live, repo, eligible, () => [...this.cards.list({ state: "running" }), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
+      const choice = await choosePlacement(live, repo, eligible, () => [...this.cards.list({ state: "running" }).filter((c) => c.id !== live.id), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
       if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch || !this.configStore.get().hosts.some((h) => h.id === choice.host && stillReady(h))) return null;
       const key = readyKeys.get(choice.host), chosen = eligible.find((h) => h.id === choice.host);
-      const target: ExecutionTarget | null = key && chosen ? { host: chosen, home: this.homeHost(repo), repoId: repo.id, key } : null;
+      const occupied = this.occupiedSlots();
+      occupied.delete(card.id);
+      if (!chosen || [...occupied.values()].filter((host) => host === choice.host).length >= chosen.maxConcurrentWorkers) return null;
+      const target: ExecutionTarget | null = key ? { host: chosen, home: this.homeHost(repo), repoId: repo.id, key } : null;
       if (choice.host === live.host) return { card: live, target };
       const placed = this.cards.updateExecution(card.id, { host: choice.host });
       this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
