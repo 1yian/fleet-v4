@@ -13,6 +13,11 @@ export function ChatComposer({ composer, runtime, label, busy, notice, submit, s
 }) {
   const { draft, setDraft, restoreCursor } = composer;
   const [voice, setVoice] = useState<VoicePhase>("idle"), voiceMic = useRef<VoiceMicHandle>(null);
+  const deliverVoice = useRef<typeof sendVoice | undefined>(undefined);
+  useLayoutEffect(() => {
+    deliverVoice.current = sendVoice;
+    return () => { deliverVoice.current = undefined; };
+  }, [sendVoice]);
   const dictating = voice !== "idle", voiceSend = voice === "recording", trimmed = draft.text.trim(), filesOnly = !trimmed && !!draft.files?.length;
   const canSend = voiceSend || (!dictating && (!!trimmed || filesOnly));
   const stopping = busy && !canSend;
@@ -41,7 +46,7 @@ export function ChatComposer({ composer, runtime, label, busy, notice, submit, s
       className="block w-full min-w-0 resize-none bg-transparent px-1 py-0.5 text-[length:var(--chat-type)] leading-[26px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[220px]" />
     <div className="flex items-center justify-between gap-2 pt-0.5">
       <AttachmentPicker composer={composer} />
-      <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={sendVoice} /></div>
+      <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={(text) => deliverVoice.current?.(text)} /></div>
       {voiceSend && busy && <ComposerPrimitive.Cancel aria-label="Stop reply" title="Stop reply (Esc)" className="fleet-press grid size-11 sm:size-9 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">{stopIcon}</ComposerPrimitive.Cancel>}
       {stopping ? <ComposerPrimitive.Cancel aria-label="Stop" aria-keyshortcuts="Escape" title="Stop (Esc)" className={sendButtonStyle}>{stopIcon}</ComposerPrimitive.Cancel>
         : voiceSend || filesOnly ? <button type="submit" disabled={!voiceSend && (dictating || !!draft.uploading)} aria-label={voiceSend ? "Send dictated message" : "Send message"} aria-keyshortcuts="Enter" title={voiceSend ? "Stop recording and send (Enter)" : "Send message (Enter)"} className={sendButtonStyle}>{sendIcon}</button>

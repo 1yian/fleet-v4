@@ -7,10 +7,11 @@ import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
 import { retryClientId, submissionKey, submitOnce } from "../promptSubmissions.ts";
 import { syncServerClock } from "../liveStream.ts";
-import { unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
+import { unsubmittedPinsAndEdits } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
-import { ChatView } from "./ChatView.tsx";
-import { CardRefreshNotice, DecisionCardSurface, decisionDraftKey, submittedCardState } from "./DecisionCardSurface.tsx";
+import { CardDialog } from "./CardDialog.tsx";
+import { ChatCard, ChatCardPreview, ChatView } from "./ChatView.tsx";
+import { CardRefreshNotice, DecisionCardSurface, decisionDraftKey, submittedCardState, useDecisionDraft } from "./DecisionCardSurface.tsx";
 import { OpenUiSurface } from "./OpenUiSurface.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
 
@@ -211,7 +212,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
 
   const isCaptainHeld = card?.state === "held" && card.holder === "captain", promptId = isCaptainHeld ? card.cardUi?.promptId : undefined;
   const draftKey = decisionDraftKey(cardId, promptId);
-  const decisionDraft = useComposerDraft(draftKey), clearDecisionDraft = decisionDraft.patch;
+  const decisionDraft = useDecisionDraft(draftKey, isCaptainHeld && !readOnly), clearDecisionDraft = decisionDraft.patch;
+  const [open, setOpen] = useState<"decision" | "plan">(), planHeading = useId();
   const submissionFor = (text: string, attachments?: string[]) => {
     const pins = decisionDraft.getSnapshot().pins ?? [];
     return promptId && card ? submissionKey({ promptId, mode: pins.length ? "iterate" : "resolve", reply: text, uiState: submittedCardState(card, decisionDraft.getSnapshot()), annotations: pins, attachments: attachments ?? [] }) : undefined;
@@ -253,34 +255,37 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     const notice = streamStatus === "unavailable" ? "Worker transcript unavailable." : streamStatus === "reconnecting" ? "Reconnecting to worker transcript..." : "Loading worker transcript...";
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <p key="transcript-status" role="status" className="text-center text-[13px] text-[var(--text-muted)]">{notice}</p> });
   }
-  if (card.plan?.openui) {
-    const planSelections = Object.keys(card.plan.uiState);
+  const { plan } = card;
+  const openDecision = () => setOpen("decision");
+  const dismiss = () => setOpen(undefined);
+  const reviewRequired = Boolean(isCaptainHeld && card.cardUi?.openui && Object.keys(submittedCardState(card, decisionDraft.draft)).length);
+  const notice = readOnly && <CardRefreshNotice retry={failed ? retry : undefined} />;
+  let dialog: ReactElement | undefined;
+  if (plan?.openui) {
+    const count = Object.keys(plan.uiState).length;
     inlineItems.push({
-      ts: card.plan.approvedAt,
-      element: (
-        <details key={`${card.id}-approved-plan`} className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-          <summary className="cursor-pointer select-none px-4 py-2.5 text-[13px] font-medium text-[var(--text-primary)] bg-[var(--bg-elevated)]/50 hover:bg-[var(--bg-hover)]">
-            <span>Approved Plan</span>
-            {planSelections.length > 0 && <span className="ml-2 text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
-          </summary>
-          <div className="p-4 space-y-3 border-t border-[var(--border-hairline)]">
-            <OpenUiSurface reviewStatus="Already answered" response={card.plan.openui} uiState={card.plan.uiState} />
-            {planSelections.length > 0 && (
-              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
-                <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
-                <pre className="m-0 font-mono text-[11.5px] whitespace-pre-wrap break-all">{JSON.stringify(card.plan.uiState, null, 2)}</pre>
-              </div>
-            )}
-          </div>
-        </details>
-      ),
+      ts: plan.approvedAt,
+      element: <ChatCardPreview key={`${card.id}-approved-plan`} heading={planHeading} onOpen={() => setOpen("plan")}>
+        <h3 id={planHeading} className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">Approved Plan</h3>
+        {count > 0 && <p className="mt-1 text-[13.5px] text-[var(--text-secondary)]">{count} selection{count === 1 ? "" : "s"}</p>}
+      </ChatCardPreview>,
     });
+    if (open === "plan") dialog = <CardDialog title="Approved Plan" header={<h3 className="flex-1 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">Approved Plan</h3>} onClose={dismiss}>
+      <OpenUiSurface reviewStatus="Already answered" response={plan.openui} uiState={plan.uiState} />
+      {count > 0 && (
+        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
+          <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
+          <pre className="m-0 font-mono text-[11.5px] whitespace-pre-wrap break-all">{JSON.stringify(plan.uiState, null, 2)}</pre>
+        </div>
+      )}
+    </CardDialog>;
   }
   if (isCaptainHeld || card.cardUi?.openui) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} readOnly={readOnly} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <ChatCard key={card.id} card={card} onOpen={openDecision} pendingPins={readOnly ? 0 : decisionDraft.annotations.pins.length} /> });
+    if (open === "decision") dialog = <DecisionCardSurface card={card} onDismiss={dismiss} readOnly={readOnly} notice={notice} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} />;
   }
 
-  return (
+  return <>
     <ChatView
       mateId={card.id}
       mateName={cardLabel(card.id)}
@@ -294,7 +299,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       hasEarlier={Boolean(conversationId && earlier !== null)}
       onEarlier={loadEarlier}
       historyHead={rows[0]?.id}
-      onSend={readOnly ? undefined : handleSend}
+      onSend={readOnly || reviewRequired ? undefined : handleSend}
+      onReviewDraft={!readOnly && reviewRequired ? openDecision : undefined}
       retryClientId={retryId}
       onStop={readOnly ? undefined : handleStop}
       onOpenCard={onOpenCard}
@@ -315,10 +321,11 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
             </div>
             {isOpen && !readOnly && <CardActionsMenu busy={busy} onCancel={() => void handleCancel()} />}
           </header>
-          {readOnly && <div className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--text-muted)]"><CardRefreshNotice retry={failed ? retry : undefined} /></div>}
+          {readOnly && <div className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--text-muted)]">{notice}</div>}
           {error && <div role="alert" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--danger)]">{error}</div>}
         </>
       )}
     />
-  );
+    {dialog}
+  </>;
 }

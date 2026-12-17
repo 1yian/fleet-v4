@@ -26,6 +26,7 @@ interface ChatProps {
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; diagnosticsStale?: boolean; projectCount?: number; machineCount?: number;
   onSend?: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
+  onReviewDraft?: () => void;
   retryClientId?: (text: string, attachments?: string[]) => string | undefined;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onCardRefresh?: () => Promise<void>;
@@ -43,16 +44,22 @@ function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSna
   </CardDialog>;
 }
 
-function ChatCard({ card, onOpen }: { card: CardSnapshot; onOpen: (id: string) => void }) {
+export function ChatCard({ card, onOpen, pendingPins = 0 }: { card: CardSnapshot; onOpen: (id: string) => void; pendingPins?: number }) {
   const heading = useId(), summary = useMemo(() => "body" in card ? cardPreview(card) : card.preview, [card]);
+  const open = () => onOpen(card.id);
+  return <ChatCardPreview heading={heading} onOpen={open}>
+    <CardHeading card={card} headingId={heading} preview />
+    {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
+    {pendingPins > 0 && <button type="button" aria-haspopup="dialog" onClick={open} className="fleet-press mt-2 cursor-pointer rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{pendingPins} pending pin{pendingPins === 1 ? "" : "s"}</button>}
+  </ChatCardPreview>;
+}
+
+export function ChatCardPreview({ heading, onOpen, children }: { heading: string; onOpen: () => void; children: ReactNode }) {
   return <article aria-labelledby={heading} onClick={(event) => {
-    if (event.target instanceof Element && !event.target.closest("a, button")) onOpen(card.id);
+    if (event.target instanceof Element && !event.target.closest("a, button")) onOpen();
   }} className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] sm:gap-5 sm:px-5">
-    <div className="min-w-0 flex-1">
-      <CardHeading card={card} headingId={heading} preview />
-      {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
-    </div>
-    <button type="button" aria-haspopup="dialog" onClick={() => onOpen(card.id)} className="cursor-pointer rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</button>
+    <div className="min-w-0 flex-1">{children}</div>
+    <button type="button" aria-haspopup="dialog" onClick={onOpen} className="cursor-pointer rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</button>
   </article>;
 }
 
@@ -467,8 +474,9 @@ export function ChatView(p: ChatProps) {
     }
   }, [followSubmission, jumpToLatest]);
   const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
-  const { onSend, retryClientId } = p;
-  const stopChat = onSend ? p.onStop ?? defaultStop : undefined;
+  const { onSend, onReviewDraft, retryClientId } = p;
+  const canCompose = Boolean(onSend || onReviewDraft);
+  const stopChat = canCompose ? p.onStop ?? defaultStop : undefined;
   useEffect(() => {
     if (!busy || !stopChat) return;
     const onKeyDown = (e: KeyboardEvent) => { if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target)))) return; e.preventDefault(); stopChat(); };
@@ -507,19 +515,21 @@ export function ChatView(p: ChatProps) {
     }
   }, [mateId, onSend, retryClientId, p.streamKey, jumpToLatest, isEmpty]);
   const draftComposer = useComposerDraft(composerKey);
-  const submitDraft = (text: string) => {
-    const sent = draftComposer.getSnapshot();
-    if (!onSend || sent.uploading || (!text.trim() && !sent.files?.length) || !draftComposer.setDraft("", sent, { files: [], error: undefined })) return;
+  const submitDraft = (text: string, source: "draft" | "voice" = "draft") => {
+    const sent = draftComposer.getSnapshot(), dictated = source === "voice";
+    if (!canCompose || (!dictated && (sent.uploading || (!text.trim() && !sent.files?.length)))) return;
+    if (onReviewDraft) {
+      if (dictated) draftComposer.appendTranscript(text);
+      else if (text !== sent.text && !draftComposer.setDraft(text, sent)) return;
+      setSendError(undefined);
+      onReviewDraft();
+      return;
+    }
+    if (!dictated && !draftComposer.setDraft("", sent, { files: [], error: undefined })) return;
     setSendError(undefined);
-    void submit(text.trim(), sent.files).catch((err) => {
-      draftComposer.restoreFailedSend(sent);
-      setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
-    });
-  };
-  const sendVoice = (text: string) => {
-    setSendError(undefined);
-    void submit(text).catch((err) => {
-      draftComposer.appendTranscript(text);
+    void submit(dictated ? text : text.trim(), dictated ? undefined : sent.files).catch((err) => {
+      if (dictated) draftComposer.appendTranscript(text);
+      else draftComposer.restoreFailedSend(sent);
       setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
     });
   };
@@ -538,7 +548,7 @@ export function ChatView(p: ChatProps) {
   const queueItems = (mode: "steer" | "followUp"): QueueItemState[] => pending.filter((msg) => msg.delivery === mode).map((msg) => ({ id: msg.id, prompt: msg.text, parts: [{ type: "text", text: msg.text }] }));
   const runtime = useExternalStoreRuntime({
     messages: rows, convertMessage: convertRow, isRunning: busy,
-    isSendDisabled: !onSend || !!draftComposer.draft.uploading,
+    isSendDisabled: !canCompose || !!draftComposer.draft.uploading,
     onNew: async (message) => dispatch(message),
     queue: {
       items: queueItems("followUp"), steerItems: queueItems("steer"),
@@ -547,8 +557,8 @@ export function ChatView(p: ChatProps) {
     },
     onCancel: async () => stopChat?.(),
   });
-  const composer = <ChatComposer key={composerKey} composer={draftComposer} runtime={runtime} label={p.composerLabel ?? "Message " + p.mateName} busy={busy} submit={submitDraft} sendVoice={sendVoice} notice={sendError} />;
-  return <AssistantRuntimeProvider runtime={runtime}><FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><ThreadPrimitive.Root {...(onSend && attachmentEvents(draftComposer.upload))} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  const composer = <ChatComposer key={composerKey} composer={draftComposer} runtime={runtime} label={p.composerLabel ?? "Message " + p.mateName} busy={busy} submit={submitDraft} sendVoice={(text) => submitDraft(text, "voice")} notice={sendError} />;
+  return <AssistantRuntimeProvider runtime={runtime}><FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><ThreadPrimitive.Root {...(canCompose && attachmentEvents(draftComposer.upload))} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
@@ -589,7 +599,7 @@ export function ChatView(p: ChatProps) {
           <button type="button" onClick={jumpToLatest} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
         </div>
       </ThreadPrimitive.Viewport>}
-      {onSend && <div ref={dock} className="relative w-full shrink-0">
+      {canCompose && <div ref={dock} className="relative w-full shrink-0">
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>}
       {onSend && isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
