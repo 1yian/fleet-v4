@@ -24,7 +24,7 @@ Run `FLEET_OPENUI_SHOTS=artifacts/openui bun e2e/open-intelligent-ui.ts` after b
 
 ## Submitting and reviewing decisions
 
-Completing a decision closes the overlay. When you submit from a card opened in chat, Fleet refreshes the card and chat and returns you to the bottom so you can see the latest messages. Sending annotated feedback from that overlay also returns you to the bottom.
+Completing a decision closes the overlay. When you submit from a card opened in chat, Fleet refreshes the card and chat and returns you to the bottom so you can see the latest messages. Sending annotated feedback from that overlay also returns you to the bottom. Browser handoff tasks use the [Browser handback flow](../README.md#browser-delegation) instead of the decision composer.
 
 In a card's own chat, the current OpenUI card or plain-text decision waiting on you appears as a compact preview. Click the preview or **Open** to see the full card without leaving the conversation. If you have pending annotation pins, click their count on the preview to inspect or remove them in the dialog.
 
