@@ -40,7 +40,7 @@ function stream(session: BrowserSession) {
 }
 
 type Worker = Extract<ReturnType<FleetRuntime["browserPrincipal"]>, { role: "worker" }>;
-type Driver = { epoch: number; host: ReturnType<typeof startWorkerBrowser>; proxy?: ReturnType<BrowserSession["proxy"]>; openers?: Set<string> };
+type Driver = { epoch: number; host: ReturnType<typeof startWorkerBrowser>; proxy?: ReturnType<BrowserSession["proxy"]> };
 type Lease = { cardId: string; tabs: Set<string>; draining?: Promise<void> };
 
 export class BrowserService {
@@ -48,19 +48,9 @@ export class BrowserService {
   private readonly drivers = new Map<string, Driver>();
   private readonly stopping = new Set<Promise<unknown>>();
   private mateDriving = false;
-  private readonly session = new BrowserSession((id, opener) => {
-    const lease = this.lease;
-    const openers = lease && this.drivers.get(lease.cardId)?.openers;
-    if (lease && openers?.has(opener) && !this.switching) {
-      openers.add(id);
-      this.track(lease, id);
-    }
-  });
-  private readonly mate = this.session.proxy(() => {
-    if (this.lease) return this.busy(this.lease);
-    if (this.runtime.getLiveStream("firstmate").busy) this.mateDriving = true;
-  });
-  readonly env = this.mate.env;
+  private readonly session: BrowserSession;
+  private readonly mate: ReturnType<BrowserSession["proxy"]>;
+  get env() { return this.mate.env; }
   private readonly marker: string;
   private readonly unsubscribe: () => void;
   private queue = Promise.resolve();
@@ -70,6 +60,14 @@ export class BrowserService {
   private retry?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly runtime: FleetRuntime) {
+    this.session = new BrowserSession(join(runtime.configStore.fleetHome, "browser-command"), (id, opener) => {
+      const lease = this.lease;
+      if (lease?.tabs.has(opener) && this.workerProxy && !this.switching) this.track(lease, id);
+    });
+    this.mate = this.session.proxy(() => {
+      if (this.lease) return this.busy(this.lease);
+      if (this.runtime.getLiveStream("firstmate").busy) this.mateDriving = true;
+    });
     this.marker = join(runtime.configStore.fleetHome, "browser-control");
     if (existsSync(this.marker)) this.session.update({ controller: "captain" });
     const pending = runtime.cards.list({ mate: "firstmate", state: "held", holder: "captain" }).find(c => c.cardUi?.browserHandoff);
@@ -172,6 +170,7 @@ export class BrowserService {
     const { card, cardId, epoch } = worker;
     let driver = this.drivers.get(cardId);
     if (card.sharedBrowser) {
+      if (this.session.restartRequired) return reply({ error: this.session.restartRequired }, 409);
       if (this.switching || this.session.locked) return reply({ error: "Captain is currently controlling the browser" }, 409);
       if (this.lease && (this.lease.cardId !== cardId || this.cleanup)) return reply({ error: this.busy(this.lease) }, 409);
       if (this.mateDriving || this.mate.active()) return reply({ error: "Browser busy: First Mate is driving." }, 409);
@@ -179,7 +178,6 @@ export class BrowserService {
     if (card.sharedBrowser && this.lease?.draining) return reply({ error: "Previous browser commands are still settling" }, 409);
     const acquired = card.sharedBrowser && !this.lease;
     let proxy: Driver["proxy"];
-    let openers: Driver["openers"];
     try {
       if (!driver) {
         if (card.sharedBrowser) {
@@ -187,14 +185,10 @@ export class BrowserService {
           void this.mate.pause();
           this.runtime.cards.saveBrowserTabs(cardId, lease.tabs);
           this.session.update({ worker: cardLabel(cardId) });
-          const lineage = openers = new Set<string>();
-          proxy = this.session.proxy(() => this.lease === lease && this.drivers.get(cardId) === driver ? undefined : "Browser lease ended", id => {
-            if (!this.session.locked) lineage.add(id);
-            this.track(lease, id);
-          });
+          proxy = this.session.proxy(() => this.lease === lease && this.drivers.get(cardId) === driver ? undefined : "Browser lease ended", id => this.track(lease, id));
         }
         const host = startWorkerBrowser(worker.host.sshTarget ?? undefined, proxy);
-        driver = { epoch, host, proxy, openers };
+        driver = { epoch, host, proxy };
         this.drivers.set(cardId, driver);
         void host.exited.then(() => {
           if (this.drivers.get(cardId) === driver) this.detach(cardId);
@@ -249,11 +243,11 @@ export class BrowserService {
     if (action === "take") {
       writeFileSync(this.marker, "captain");
       this.fence();
-      if (this.lease) this.drivers.get(this.lease.cardId)?.openers?.clear();
       await this.session.take(mobile);
       return reply(this.session.state);
     }
     if (this.session.state.controller !== "captain") return reply({ error: "Take control first" }, 409);
+    if (this.session.restartRequired) return reply({ error: this.session.restartRequired }, 409);
     if (this.mate.active() || this.workerProxy?.active() || this.lease?.draining) {
       return reply({ error: "Previous browser commands are still settling. Dismiss any open dialog and try again." }, 409);
     }

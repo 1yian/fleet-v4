@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { ChromeConnection, type CdpEvent, type TargetInfo } from "./cdp.ts";
 import { ChromeHost, type DisplayFrame } from "./host.ts";
@@ -32,14 +33,40 @@ export interface BrowserState {
 
 export class BrowserSession {
   private readonly host = new ChromeHost();
-  constructor(private readonly popup: (id: string, openerId: string) => void) {}
-
   private readonly viewers = new Set<(state: BrowserState, frame?: BrowserFrame) => void>();
+  private pending = 0;
+  private recovery?: string;
 
-  get locked() { return this.state.controller === "captain" || !!this.state.handoff; }
+  constructor(private readonly marker: string, private readonly popup: (id: string, openerId: string) => void) {
+    if (existsSync(marker)) {
+      this.recovery = readFileSync(marker, "utf8");
+      this.update({ status: "error", error: this.restartRequired });
+    }
+  }
+
+  get restartRequired() {
+    if (this.recovery !== undefined) return "Chrome disconnected during a command. Take control and select Restart browser before handing back.";
+  }
+
+  get locked() { return !!this.restartRequired || this.state.controller === "captain" || !!this.state.handoff; }
+
+  private begin(cdp: ChromeConnection) {
+    if (cdp !== this.connection || this.locked) throw Error("Browser connection changed");
+    if (!this.pending) writeFileSync(this.marker, this.host.service + cdp.instance);
+    this.pending++;
+    return (confirmed: boolean) => {
+      if (cdp !== this.connection) return;
+      if (!confirmed) return this.disconnect();
+      this.pending--;
+      if (!this.pending) rmSync(this.marker, { force: true });
+    };
+  }
 
   proxy(busy: () => string | undefined, created?: (id: string) => void) {
-    return startProxy(async () => (await this.ensure()).base, () => this.locked ? "Captain is currently controlling the browser" : busy(), id => this.select(id), created);
+    return startProxy(async () => {
+      const cdp = await this.ensure();
+      return { base: cdp.base, begin: () => this.begin(cdp) };
+    }, () => this.restartRequired ?? (this.locked ? "Captain is currently controlling the browser" : busy()), id => this.select(id), created);
   }
   readonly state: BrowserState = { status: "stopped", host: this.host.name, tabs: [], controller: "agent", mobile: false, surface: crypto.randomUUID() };
   private connection?: ChromeConnection;
@@ -164,6 +191,11 @@ export class BrowserSession {
 
   private disconnect(error?: unknown) {
     clearInterval(this.refresh);
+    if (this.pending && this.connection) {
+      this.recovery = this.host.service + this.connection.instance;
+      this.pending = 0;
+      error = Error(this.restartRequired);
+    }
     this.lastTab = this.state.activeTabId ?? this.lastTab;
     this.connection?.close();
     this.connection = this.frame = this.session = undefined;
@@ -171,11 +203,12 @@ export class BrowserSession {
     this.changeSurface({ status: error ? "error" : "stopped", tabs: [], activeTabId: undefined, displayError: undefined, error: error instanceof Error ? error.message : undefined });
     void this.syncDisplay();
     clearTimeout(this.retry);
-    if (!this.stopped && this.viewers.size) this.retry = setTimeout(() => { if (this.viewers.size) void this.ensure().catch(() => {}); }, error ? 5000 : 500);
+    if (!this.stopped && !this.restartRequired && this.viewers.size) this.retry = setTimeout(() => { if (this.viewers.size) void this.ensure().catch(() => {}); }, error ? 5000 : 500);
   }
 
   ensure(restart = false): Promise<ChromeConnection> {
     if (this.stopped) return Promise.reject(Error("Fleet stopped"));
+    if (this.restartRequired && !restart) return Promise.reject(Error(this.restartRequired));
     if (this.connecting) return this.connecting;
     if (this.connection && !restart) return Promise.resolve(this.connection);
     if (restart) this.disconnect();
@@ -186,6 +219,7 @@ export class BrowserSession {
   }
 
   private async connect(restart: boolean) {
+    if (this.recovery !== undefined && !this.recovery.startsWith(`${this.host.service}/devtools/browser/`)) throw Error("Reconnect the original Chrome host to restart the browser.");
     const base = await this.host.connect(restart);
     const res = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(5000) });
     const { webSocketDebuggerUrl } = await res.json() as { webSocketDebuggerUrl: string };
@@ -194,6 +228,11 @@ export class BrowserSession {
     this.connection = cdp;
     await cdp.open();
     await cdp.send("Target.setDiscoverTargets", { discover: true });
+    if (this.recovery !== undefined) {
+      if (!restart || this.recovery === this.host.service + cdp.instance) throw Error("Could not verify Chrome restarted.");
+      rmSync(this.marker, { force: true });
+      this.recovery = undefined;
+    }
     this.refresh = setInterval(() => {
       if (!this.viewers.size) return;
       void cdp.send<{ targetInfos: TargetInfo[] }>("Target.getTargets").then(({ targetInfos }) => {
