@@ -81,7 +81,7 @@ export interface ChatMessage {
 export interface LiveStreamState {
   readonly mateId: string; readonly busy: boolean; readonly partialText: string; readonly activity?: ChatActivityBlock[];
   readonly thinkingActive?: boolean; readonly activeTools: ChatToolTrace[]; readonly turnContent?: ChatTurnBlock[];
-  readonly model?: string; readonly startedAt?: number; readonly input?: string;
+  readonly model?: string; readonly startedAt?: number; readonly input?: string; readonly wake?: boolean;
 }
 
 function extractBlocks(content: unknown, kind: "text" | "thinking"): string {
@@ -229,7 +229,9 @@ export class FleetRuntime {
     if (clientId) this.liveInputs.set(mateId, clientId); else this.liveInputs.delete(mateId);
   }
   private setLiveStream(base: LiveStreamState) {
-    const input = base.busy ? this.liveInputs.get(base.mateId) : undefined, state = input ? { ...base, input } : base;
+    const wake = base.busy && this.captainInboxes.get(base.mateId)?.wakeActive;
+    const input = base.busy && !wake ? this.liveInputs.get(base.mateId) : undefined;
+    const state = { ...base, wake, input };
     this.liveStreams.set(state.mateId, state); this.bus.publish("chat.stream", { stream: state });
   }
   private recordUsageFromMessage(provider: string, tier: string, msg: { readonly role?: string; readonly usage?: { input: number; output: number; cacheRead: number; cost?: { total: number } } } | undefined) { if (msg?.role === "assistant" && msg.usage) this.router.recordUsage(provider, { inputTokens: msg.usage.input, outputTokens: msg.usage.output, cacheReadTokens: msg.usage.cacheRead, costUsd: msg.usage.cost?.total }, tier); }
@@ -808,7 +810,7 @@ export class FleetRuntime {
     const text = attachedText(rawText, attachments ?? []); if (!text) throw new Error("Empty message.");
     if (text === "/compact") return this.compactMate(mateId, clientId); if (text === "/dream") return this.dreamMate(mateId, clientId);
     const inbox = this.captainInboxes.get(mateId), id = `captain-${crypto.randomUUID()}`;
-    if (inbox?.hiddenWake) whenBusy = "followUp";
+    if (inbox?.wakeActive) whenBusy = "followUp";
     const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, clientId, ts: this.nextChatTs(mateId), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
     if (!inbox) { this.archiveChat(mateId, "user", text); return this.mateTurns.run(() => this.runMateTurn(mateId, msg)); }
     try { await inbox.submit(id, text, whenBusy); } catch (e) { if (this.stopped) return msg; this.updateDelivery(mateId, id, "failed"); throw e; }
@@ -918,8 +920,9 @@ export class FleetRuntime {
     const resumedRunFirst = wake ? undefined : (watch.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
     const resumedRunEntry = resumedRunFirst === undefined ? undefined : watch.value.entries.find((x) => x.id === resumedRunFirst) ?? await conv.commit((tx) => tx.entry(resumedRunFirst), BACKGROUND_CONTEXT);
     let resumedWake = resumedRunEntry?.kind === "fleet.wake";
-    if (resumedWake) inbox.hiddenWake = true;
-    if (!inbox.hiddenWake) this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
+    if (resumedWake) inbox.wakeActive = true;
+    let wakeStartedAt = resumedWake ? resumedRunEntry?.model?.[0]?.timestamp : undefined;
+    this.setLiveStream({ mateId, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
     let stream = new ChatTurnStream(watch.value, this.scrubParts), activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.asOpenUi);
     const entryStartedAt = (entries: readonly (typeof watch.value.entries)[number][], first?: EntryId) =>
       first === undefined ? undefined : entries.find((e) => e.id >= first && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
@@ -927,9 +930,10 @@ export class FleetRuntime {
       if (deferredDeliveries.length > 0) return;
       activity.observe(view.entries);
       const firstEntry = segmentFirstEntry ?? (view.docs["pi.live"] as LiveState | undefined)?.run?.first;
-      const startedAt = entryStartedAt(view.entries, firstEntry), activeTools = [...liveTools.values()];
+      const entryTime = entryStartedAt(view.entries, firstEntry), activeTools = [...liveTools.values()];
+      const startedAt = inbox.wakeActive ? (wakeStartedAt ??= entryTime) : entryTime;
       const { partialText, activity: trace, thinkingActive } = stream.update(view);
-      if (!inbox.hiddenWake) this.setLiveStream({ mateId, busy: true, partialText: this.scrub(partialText), turnContent: activity.blocks(), activity: trace, thinkingActive, activeTools, model: selectionLabel, startedAt });
+      this.setLiveStream({ mateId, busy: true, partialText: this.scrub(partialText), turnContent: activity.blocks(), activity: trace, thinkingActive, activeTools, model: selectionLabel, startedAt });
     };
     watch.start(async (call) => { if (call.kind === "value") updateLive(call.value); });
     try {
@@ -945,7 +949,7 @@ export class FleetRuntime {
           const runFirst = live?.run?.first;
           let switchedSegment = false;
           if (resumedWake && runFirst !== undefined && runFirst !== resumedRunFirst) {
-            resumedWake = false; inbox.hiddenWake = false;
+            resumedWake = false; inbox.wakeActive = false;
             this.deliverChatMessage(mateId, requestId);
             this.ownLiveInput(mateId, requestId);
             liveTools.clear();
@@ -983,7 +987,7 @@ export class FleetRuntime {
               deferredDeliveries.push(e.data);
               pendingRunFirst = runFirst;
             } else {
-              inbox.hiddenWake = false;
+              inbox.wakeActive = false;
               this.deliverChatMessage(mateId, e.data);
               this.ownLiveInput(mateId, e.data);
               activeRunFirst = runFirst;
@@ -1084,7 +1088,7 @@ export class FleetRuntime {
         activeRunFirst = pendingRunFirst;
         segmentFirstEntry = pendingRunFirst;
         pendingRunFirst = undefined;
-        if (queued.length) { inbox.hiddenWake = false; this.ownLiveInput(mateId, queued[0]!); }
+        if (queued.length) { inbox.wakeActive = false; this.ownLiveInput(mateId, queued[0]!); }
         if (activeRunFirst !== undefined) updateLive(watch.value);
       };
       const finish = async (settled: typeof first, wakeRequest?: string, acknowledgeCard = false) => {
@@ -1125,7 +1129,7 @@ export class FleetRuntime {
         }
         seen.add(completionKey(settled));
         if (existing) { recordWake(); deliverDeferred(); return existing; }
-        const startedAt = watch.value.entries.find((e) => e.id === (segmentFirstEntry ?? settled.entry))?.model?.[0]?.timestamp;
+        const startedAt = (wakeRequest ? wakeStartedAt : undefined) ?? watch.value.entries.find((e) => e.id === (segmentFirstEntry ?? settled.entry))?.model?.[0]?.timestamp;
         const ts = this.nextChatTs(mateId);
         const durationMs = startedAt === undefined ? undefined : Math.max(1, ts - startedAt);
         const trace = { startedAt, durationMs, activity: stream.finish(answer), tools: toolsList.length ? toolsList : undefined };

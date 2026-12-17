@@ -112,7 +112,7 @@ function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
 const ActivityChoices = createContext<Set<string | number> | null>(null);
 function ActivityTranscript({ children }: { children: ReactNode }) { const [choices] = useState(() => new Set<string | number>()); return <ActivityChoices.Provider value={choices}>{children}</ActivityChoices.Provider>; }
 
-type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt"> & { choiceId?: number };
+type Trace = Pick<ChatMessage, "activity" | "thinking" | "tools" | "startedAt">;
 
 const visibleTools = (trace?: Trace) => trace?.tools?.filter((tool) => tool.name !== "yield") ?? [];
 
@@ -138,13 +138,13 @@ function orderedSteps(trace: Trace): (string | ChatToolTrace)[] {
   return steps;
 }
 
-function ActivityDrawer({ background = [], trace, mateName, live, localClock, thinkingActive }: {
-  background?: ChatMessage[]; trace?: Trace; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
+function ActivityDrawer({ background = [], trace, choiceId, mateName, live, localClock, thinkingActive }: {
+  background?: ChatMessage[]; trace?: Trace; choiceId?: string | number; mateName: string; live?: boolean; localClock?: boolean; thinkingActive?: boolean;
 }) {
   const choices = useContext(ActivityChoices), startedAt = trace?.startedAt, first = background[0];
   const owned = background.find((m) => !m.fleetWake && m.startedAt !== undefined);
   const backgroundId = owned?.startedAt ?? (first?.fleetWake ? first.id : first?.startedAt ?? first?.id);
-  const id = !trace ? backgroundId : live && trace.choiceId === undefined && startedAt !== undefined ? `local:${startedAt}` : trace.choiceId ?? startedAt ?? backgroundId;
+  const id = !trace ? backgroundId : choiceId ?? (localClock && startedAt !== undefined ? `local:${startedAt}` : startedAt);
   const [state, setState] = useState(() => id !== undefined && choices?.has(id) ? "open" : "initial");
   const open = state === "open";
   useEffect(() => { if (open && id !== undefined) choices?.add(id); }, [open, id, choices]);
@@ -159,11 +159,12 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
   const lastBlock = trace?.activity?.at(-1);
   useEffect(() => { if (live && open && boxRef.current) boxRef.current.scrollTop = Number.MAX_SAFE_INTEGER; }, [live, open, lastBlock?.type === "thinking" ? lastBlock.text : undefined]);
   const wakes = background.filter((m) => m.fleetWake);
-  const count = background.reduce((n, m) => n + visibleTools(m).length, visibleTools(trace).length);
+  const tools = visibleTools(trace);
+  const count = background.reduce((n, m) => n + visibleTools(m).length, tools.length);
   const hasThinking = (t: Trace) => t.thinking?.trim() || t.activity?.some((b) => b.type === "thinking");
   const thought = (trace && hasThinking(trace)) || background.some(hasThinking);
   if (!live && !thought && !count && !wakes.length) return null;
-  const active = trace?.tools?.find((t) => t.status === "running");
+  const active = tools.find((t) => t.status === "running");
   const status = active ? active.summary || active.name : thinkingActive || thought ? "Thinking" : "Working";
   const label = live ? status + (elapsed >= 1000 ? ` · ${fmtDur(elapsed)}` : "")
     : "Thinking" + (count ? ` · ${count} ${count === 1 ? "step" : "steps"}` : "");
@@ -248,7 +249,7 @@ function WithdrawButton({ id }: { id: string }) {
 }
 const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onChatUiState, onSend, sentFiles, worker }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; worker?: boolean } & Pick<ChatProps, "onOpenCard" | "onChatUiState"> & { onSend?: SubmitChat }) {
   const enter = animate ? "fleet-msg-enter" : "";
-  const drawer = (worker || msg.role === "system") && <ActivityDrawer background={background} trace={msg} mateName={mateName} />;
+  const drawer = <ActivityDrawer background={background} trace={msg} choiceId={worker ? undefined : msg.id} mateName={mateName} />;
   if (msg.role === "system") {
     return <>{drawer}<div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{displayCardRefs(msg.text)}</span></button></div></>;
   }
@@ -308,6 +309,7 @@ function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince,
       pushMessage(owner, undefined, true);
     }
     if ("msg" in row && row.background) {
+      if (live?.wake && row.msg.fleetWake?.status === "pending") flushBackground();
       background.push(row.msg);
       continue;
     }
@@ -351,7 +353,7 @@ function MateReply({ live: s, background, thinkingSince, sendId, onSend, worker,
   if (!s && thinkingSince === undefined) return background.length ? <ActivityDrawer key={background[0]!.id} background={background} mateName={mateName} /> : null;
   const atStart = !s || (!s.partialText && !s.turnContent?.length && !s.activeTools.length), local = !s || (own !== undefined && (s.startedAt === undefined || s.startedAt === anchor.current));
   return <div className="space-y-2.5 fleet-msg-enter">
-    <ActivityDrawer key={local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt, choiceId: s?.startedAt }} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live mateName={mateName} />
+    <ActivityDrawer key={local ? `local:${own ?? thinkingSince}` : `live:${s.startedAt ?? "pending"}`} background={background} trace={{ activity: s?.activity, tools: s?.activeTools, startedAt: local ? (own ?? thinkingSince) : s.startedAt }} choiceId={s?.startedAt} localClock={local} thinkingActive={s?.thinkingActive || (local && thinkingSince !== undefined && atStart)} live mateName={mateName} />
     <TurnContent blocks={s?.turnContent} text={s?.partialText} onSend={onSend} worker={worker} live />
   </div>;
 }
@@ -380,7 +382,7 @@ export function ChatView(p: ChatProps) {
     return { delivered, pending, confirmed, replied };
   }, [messages, streamStartedAt, optimistic]);
   const active = live && (p.worker || !messages.some((msg) => msg.role !== "user" && (live.input ? msg.replyTo === live.input : live.startedAt !== undefined && msg.startedAt === live.startedAt)));
-  const busy = Boolean(active);
+  const busy = Boolean(active && !live.wake);
   const storedDone = useCallback(({ message }: OptimisticSend) => {
     const saved = confirmed.get(message.clientId);
     return !!saved && !(saved.role === "user" && saved.awaitingReply);
@@ -399,7 +401,7 @@ export function ChatView(p: ChatProps) {
       return card ? <ChatCard key={id} card={card} onOpen={setOpenId} /> : null;
     },
   }), [cards]);
-  const isEmpty = delivered.length === 0 && pending.length === 0 && !busy && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
+  const isEmpty = delivered.length === 0 && pending.length === 0 && !active && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= messages.findLast((msg) => !isPendingDelivery(msg))?.id;
   const { hasEarlier, onEarlier, historyHead } = p;
   const [failedPage, setFailedPage] = useState<{ load: ChatProps["onEarlier"]; head?: string }>();

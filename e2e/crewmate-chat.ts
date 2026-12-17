@@ -192,7 +192,10 @@ try {
   const homeReply = `[...document.querySelectorAll('main [data-transcript-row]')].find(row => row.innerText.includes('First Mate chat is live and ready.'))`;
   await page.waitFor(`!!${homeReply}?.querySelector('[aria-label="Copy response"]')`, "home answer settled");
   await assertSentOnce(homePrompt);
-  assert.equal(await page.eval(`${homeReply}.querySelector('[data-activity-drawer]')`), null, "An answered home chat hides Thinking");
+  assert.equal(await page.eval(`${homeReply}.querySelector('[data-activity-drawer="history"] > button[aria-expanded=false]')?.innerText`), "Thinking · 1 step");
+  await page.clickText("main [data-activity-drawer] > button", "Thinking · 1 step");
+  await page.waitForText("Verifying home chat flow.");
+  await page.waitForText("$ echo home-chat-ok");
 
   await page.clickSelector(`aside [data-card-id="${runningCard.id}"] button[title]`);
   await page.waitFor(`document.querySelector("main header h1")?.textContent === ${JSON.stringify(runningCard.title)}`, "Running crewmate header");

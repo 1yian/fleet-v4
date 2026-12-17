@@ -264,7 +264,11 @@ try {
   lateToolRelease.resolve();
   const lateReply = page.locator("[data-transcript-row]").filter({ has: page.getByText(afterBusyAnswer, { exact: true }) });
   await lateReply.getByRole("button", { name: "Copy response" }).waitFor();
-  assert.equal(await lateReply.locator("[data-activity-drawer]").count(), 0, "an open live trace disappears when its answer settles");
+  const lateTrace = lateReply.getByRole("button", { name: "Thinking · 1 step", exact: true });
+  assert.equal(await lateTrace.getAttribute("aria-expanded"), "false", "an open live trace collapses when its answer settles");
+  await lateTrace.click();
+  await lateReply.getByText(new RegExp(`:${lateGate.port}`, "u")).first().waitFor();
+  await lateTrace.click();
   secondPost.release();
   await page.getByText(idleSecondAnswer, { exact: true }).waitFor();
   await thinking.waitFor({ state: "hidden" });

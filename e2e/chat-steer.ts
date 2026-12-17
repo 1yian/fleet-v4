@@ -271,14 +271,14 @@ try {
         for (const btn of document.querySelectorAll('main button[aria-expanded="false"]')) btn.click();
       })()`);
       await page!.waitForText(opts.gate2);
-      assert.equal(await page!.eval(`document.querySelector('main').innerText.includes(${JSON.stringify(opts.postToolMarker)})`), false, `${opts.prefix} (${stage}): the answered segment no longer exposes its tools`);
+      await page!.waitForText(opts.postToolMarker);
       await Bun.sleep(350);
       const order = await page!.eval<{
         promptTop: number;
         preCommandTop: number;
         preToolTop: number;
         steerTop: number;
-        replyHasDrawer: boolean;
+        replyHasTool: boolean;
         replyTop: number;
         hasSteeringLabel: boolean;
       }>(`(() => {
@@ -292,7 +292,7 @@ try {
           preCommandTop: preCommand.getBoundingClientRect().top,
           preToolTop: preTool.getBoundingClientRect().top,
           steerTop: steer.getBoundingClientRect().top,
-          replyHasDrawer: !!reply.closest('[data-transcript-row]').querySelector('[data-activity-drawer]'),
+          replyHasTool: reply.closest('[data-transcript-row]').querySelector('[data-activity-drawer]')?.innerText.includes(${JSON.stringify(opts.postToolMarker)}),
           replyTop: reply.getBoundingClientRect().top,
           hasSteeringLabel: document.querySelector('main').innerText.includes('Steering · delivered at next step'),
         };
@@ -302,7 +302,7 @@ try {
       assert(order.preToolTop < order.steerTop, `${opts.prefix} (${stage}): preTool (${order.preToolTop}) must be before steer (${order.steerTop})`);
       assert(order.preCommandTop < order.steerTop, `${opts.prefix} (${stage}): preCommand (${order.preCommandTop}) must be before steer (${order.steerTop})`);
       assert(order.steerTop < order.replyTop, `${opts.prefix} (${stage}): steer must be before final reply`);
-      assert.equal(order.replyHasDrawer, false, `${opts.prefix} (${stage}): no Thinking drawer on the final reply`);
+      assert.equal(order.replyHasTool, true, `${opts.prefix} (${stage}): the final reply exposes the post-steer tool`);
     };
 
     await verifyFinalOrder("delivered");
