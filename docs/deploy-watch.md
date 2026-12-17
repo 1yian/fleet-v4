@@ -6,9 +6,9 @@ The watch commands run in the managed checkout on its clone host. Only projects 
 
 ## When Fleet checks
 
-Fleet checks pending deployments as soon as a watch starts or resumes, after a successful managed checkout refresh and at startup. For local watches whose live-version command reads `deploy.log`, changes to `logs/deploy.log` under Fleet's home also request a check. These are hints only: no checkout, notification or file change can mark a deployment as landed. Fleet still runs the configured live-version, ancestry, health and smoke checks. The 15-second sweep remains in place for missed signals, other deployment agents, ongoing health checks and deadlines.
+Fleet checks pending deployments as soon as a watch starts or resumes, after a successful managed checkout refresh and at startup. For pending local watches using the bundled Maverick live-version command, changes to `~/.fleet-v4/logs/deploy.log` also request a check when `~/.fleet-v4` is Fleet's home. These are hints only: no checkout, notification or file change can mark a deployment as landed. Fleet still runs the configured live-version, ancestry, health and smoke checks. The 15-second sweep remains in place for missed signals, other deployment agents, ongoing health checks and deadlines.
 
-Checks for different watches run concurrently, with at most four on a host and never more than that host's heavy command slots. Checks within a watch stay ordered. Signals received during a sweep are combined for the next pass.
+Checks for different watches run concurrently up to each host's configured heavy command slots. Checks within a watch stay ordered and stop launching commands if the deployment target changes or becomes unavailable. Signals received during a sweep are combined for the next pass.
 
 ## Pre-landing failures and timeout resume
 

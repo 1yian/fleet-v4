@@ -22,7 +22,7 @@ import {
   VisualAnnotationSchema, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice,
   type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type DeployWatch, type Entry, type EventBus, type WorkerReport,
 } from "../board/types.ts";
-import { inspectDeploy, runDeployChecks, verifyDeploy, watchDeployLog } from "../runner/deploy.ts";
+import { deployCheck, inspectDeploy, runDeployChecks, usesBundledDeployLog, verifyDeploy, watchDeployLog } from "../runner/deploy.ts";
 import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
@@ -602,8 +602,9 @@ export class FleetRuntime {
           if (report.status === "done" && Date.now() < current.watch.endsAt) return fail("Watch window has not ended yet. Report watching with evidence if healthy, or open a revert PR and report regressed if checks still fail.");
           const target = this.deployTarget(current.project);
           if (!target) return fail("Deployment machine unavailable for fresh verification. Open a revert PR and report regressed with --pr and --evidence, or wait for host recovery.");
-          const check = await verifyDeploy(current.watch, target.host, target.path, this.scrub);
-          if (!this.deployTargetUnchanged(current, target.key)) return fail("Deployment target or watch changed during verification. Retry the report.");
+          const isCurrent = () => this.deployTargetUnchanged(current, target.key);
+          const check = await verifyDeploy(current.watch, deployCheck(target.host, target.path, isCurrent), this.scrub);
+          if (!check || !isCurrent()) return fail("Deployment target or watch changed during verification. Retry the report.");
           if (!check.ok) return fail(`Fresh deployment check failed (${check.evidence}). Open a revert PR and report regressed with --pr and --evidence instead of ${report.status === "done" ? "closing" : "re-parking"}.`);
           verifiedWatch = { live: check.live, evidence: check.evidence };
         }
@@ -1735,7 +1736,7 @@ export class FleetRuntime {
       const target = this.deployTarget(card.project);
       if (!target) { this.unavailableDeployment(card, watch); continue; }
       const id = card.id, host = target.host;
-      if (!host.sshTarget && watch.endsAt === null && watch.config.liveVersion.includes("deploy.log")) watchLog = true;
+      if (!host.sshTarget && watch.endsAt === null && usesBundledDeployLog(this.configStore.fleetHome, watch.config.liveVersion)) watchLog = true;
       checks.push({ host, run: async () => {
         if (this.stopped || this.draining) return;
         const live = this.cards.get(id), currentWatch = live?.watch;
@@ -1743,8 +1744,9 @@ export class FleetRuntime {
         const current = this.deployTarget(live.project);
         if (!current) { this.unavailableDeployment(live, currentWatch); return; }
         if (current.host.id !== host.id) return;
-        const res = await inspectDeploy(currentWatch, current.host, current.path, this.scrub);
-        if (this.stopped || this.draining || !this.deployTargetUnchanged(live, current.key)) return;
+        const isCurrent = () => !this.stopped && !this.draining && this.deployTargetUnchanged(live, current.key);
+        const res = await inspectDeploy(currentWatch, deployCheck(current.host, current.path, isCurrent), this.scrub);
+        if (!res || !isCurrent()) return;
         if (res.wake) this.cards.wakeWatch(live, res.watch);
         else this.cards.updateWatch(live, res.watch);
       } });
@@ -2186,7 +2188,7 @@ export class FleetRuntime {
     const run = this.placementLock.then(async (): Promise<{ readonly card: Card; readonly target: ExecutionTarget } | null> => {
       const live = this.cards.get(card.id);
       if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
-      const hasSlot = (host: HostConfig) => [...this.occupiedSlots(card.id).values()].filter(slot => slot.host === host.id).length < host.maxConcurrentWorkers;
+      const hasSlot = (host: HostConfig, occupied = this.occupiedSlots(card.id)) => [...occupied.values()].filter(slot => slot.host === host.id).length < host.maxConcurrentWorkers;
       if (live.worktreePath) {
         const bound = this.executionTarget(live);
         if (!bound || !bound.host.enabled || !(await probeHost(bound.host)).reachable || this.targetStale(bound)) return null;
@@ -2195,19 +2197,23 @@ export class FleetRuntime {
       }
       const stillReady = (h: HostConfig) => h.enabled && readyKeys.get(h.id) === this.liveReviewKey(repo.id, h.id);
       const eligible = this.configStore.get().hosts.filter(stillReady);
-      const choice = await choosePlacement(live, repo, eligible, () => {
+      const choices = await choosePlacement(live, repo, eligible, () => {
         const active = this.occupiedSlots(live.id);
         return { active: [...active.values()], queued: this.cards.list({ state: "queued" }).filter(c => c.id !== live.id && !active.has(c.id)) };
       }, this.decisions);
       const current = this.cards.get(card.id);
-      if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch) return null;
-      const key = readyKeys.get(choice.host), chosen = this.configStore.get().hosts.find(h => h.id === choice.host && stillReady(h));
-      if (!chosen || !key || !hasSlot(chosen)) return null;
-      const target: ExecutionTarget = { host: chosen, home: this.homeHost(repo), repoId: repo.id, key };
-      if (choice.host === current.host) return { card: current, target };
-      const placed = this.cards.updateExecution(card.id, { host: choice.host });
-      this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
-      return placed ? { card: placed, target } : null;
+      if (this.stopped || current?.state !== card.state || current.epoch !== card.epoch || current.worktreePath) return null;
+      const hosts = this.configStore.get().hosts, occupied = this.occupiedSlots(card.id);
+      for (const choice of choices) {
+        const key = readyKeys.get(choice.host), chosen = hosts.find(h => h.id === choice.host);
+        if (!key || !chosen || !stillReady(chosen) || !hasSlot(chosen, occupied)) continue;
+        const target: ExecutionTarget = { host: chosen, home: this.homeHost(repo), repoId: repo.id, key };
+        if (choice.host === current.host) return { card: current, target };
+        const placed = this.cards.updateExecution(card.id, { host: choice.host });
+        this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
+        return placed ? { card: placed, target } : null;
+      }
+      return null;
     });
     this.placementLock = run.catch(() => {}); return run;
   }

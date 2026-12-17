@@ -57,7 +57,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     const badSchema = await axiHttp(app.runtime.getOperatorToken(), ["setup", "update-repo", "--id", repo.id, "--deploy", JSON.stringify({ liveVersion: "" })]);
     assert.equal(badSchema.status, 422, badSchema.text);
 
-    const cloneHost = app.runtime.configStore.getLocalHost(), versionFile = join(fixture.root, "gated-version");
+    const cloneHost = app.runtime.configStore.getLocalHost(), versionFile = join(fixture.root, "gated-version"), checksFile = join(fixture.root, "gated-checks");
     let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), probeCount = 0;
     const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
       probeCount++;
@@ -67,7 +67,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     } });
     try {
       app.runtime.configStore.upsertHost({ ...cloneHost, heavyCommandSlots: 1 });
-      const deploy = { liveVersion: `curl -fsS ${shellQuote(gate.url.href)} >/dev/null && cat ${shellQuote(versionFile)}`, health: "true", smoke: "true", windowMinutes: 30, timeoutMinutes: 30 };
+      const deploy = { liveVersion: `curl -fsS ${shellQuote(gate.url.href)} >/dev/null && cat ${shellQuote(versionFile)}`, health: `echo health >> ${shellQuote(checksFile)}`, smoke: `echo smoke >> ${shellQuote(checksFile)}`, windowMinutes: 30, timeoutMinutes: 30 };
       await mate("setup", "update-repo", "--id", repo.id, "--deploy", JSON.stringify(deploy));
       const watches = [];
       for (const title of ["Deployment check one", "Deployment check two"]) {
@@ -99,6 +99,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
           app.runtime.configStore.upsertHost({ ...cloneHost, enabled: false, heavyCommandSlots: 1 });
         } finally { clearTimeout(deadline); release.resolve(); await sweep; }
         assert.equal(probeCount, 1, "The queued check must not probe a disabled host");
+        assert.equal(existsSync(checksFile), false, "An in-flight probe must not start health or smoke after the host is disabled");
         const cards = snapshots();
         assert(cards.every(card => card.state === "watching" && card.watch?.reason === "pending" && card.watch.live === null));
         if (version === sha) assert.deepEqual(cards.map(card => card.watch?.evidence).sort(), ["", "Deployment machine unavailable"]);
@@ -108,6 +109,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
       writeFileSync(versionFile, sha);
       await app.runtime.checkDeployments();
       assert(snapshots().every(card => card.state === "queued" && card.watch?.reason === "landed"));
+      assert.equal(readFileSync(checksFile, "utf8"), "health\nsmoke\nhealth\nsmoke\n");
       for (const id of watches) app.runtime.cards.cancelCard(id, "Deployment check completed", "captain");
       console.log("PASS: Queued checks honor a disabled host, in-flight results are discarded, and watches land on a valid target.");
     } finally {

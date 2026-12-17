@@ -17,27 +17,30 @@ export class ChatLog {
   private readonly saved = new Map<string, { positions: number[]; rows: Map<number, ChatMessage> }>();
   readonly histories = new Map<string, ChatMessage[]>();
 
-  constructor(private readonly dir: string) {
+  constructor(dir: string) {
     mkdirSync(dir, { recursive: true });
     this.db = new Database(join(dir, "history.sqlite"), { create: true });
     this.db.run(`PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS messages (mate TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (mate, position))`);
+    const legacy = join(dir, "firstmate.json");
+    if (!existsSync(legacy)) return;
+    const raw = readFileSync(legacy, "utf8");
+    let history: ChatMessage[];
+    try { history = JSON.parse(raw) as ChatMessage[]; } catch { return; }
+    if (!Array.isArray(history)) return;
+    const migrated = this.db.transaction(() => {
+      if (this.db.query("SELECT 1 FROM messages WHERE mate = 'firstmate' LIMIT 1").get()) return false;
+      const insert = this.db.query("INSERT INTO messages (mate, position, payload) VALUES ('firstmate', ?, ?)");
+      for (const [position, message] of history.entries()) insert.run(position, JSON.stringify(message));
+      return true;
+    })();
+    if (migrated) unlinkSync(legacy);
   }
 
   history(mate: string): ChatMessage[] {
     const cached = this.histories.get(mate);
     if (cached) return cached;
     const rows = this.db.query("SELECT position, payload FROM messages WHERE mate = ? ORDER BY position").all(mate) as { position: number; payload: string }[];
-    const legacy = join(this.dir, `${mate.replaceAll(/[^A-Za-z0-9_-]/gu, "_")}.json`);
-    if (!rows.length && existsSync(legacy)) {
-      const raw = readFileSync(legacy, "utf8");
-      let history: ChatMessage[];
-      try { history = JSON.parse(raw) as ChatMessage[]; } catch { return []; }
-      if (!Array.isArray(history)) return [];
-      this.persist(mate, history, new Map(history.entries()));
-      unlinkSync(legacy);
-      return history;
-    }
     const saved = new Map(rows.map(({ position, payload }) => [position, JSON.parse(payload) as ChatMessage]));
     const history = [...saved.values()];
     this.saved.set(mate, { positions: [...saved.keys()], rows: saved });

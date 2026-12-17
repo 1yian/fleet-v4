@@ -80,14 +80,27 @@ async function verifyFluidPlacement() {
   const handoffUrl = `http://127.0.0.1:${handoffGate.port}`;
   writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\ncase "$1" in *before-upload.txt*) curl -fsS ${handoffUrl}/upload >/dev/null || exit 1 ;; esac\nexport REVIEW_HOME=${shellQuote(remote)}\nexec /bin/sh -c "$1"\n`);
   chmodSync(join(bin, "ssh"), 0o755); process.env["PATH"] = `${bin}:${prevPath}`;
+  const chats = join(home, "harness", "chats"), legacy = join(chats, "firstmate.json"), retired = join(chats, "retired.json");
+  const oldMessage = { id: "legacy-message", clientId: "1".repeat(32), ts: 1234, role: "user", text: "Saved before the upgrade" };
+  const oldTranscript = JSON.stringify([oldMessage]);
+  mkdirSync(chats, { recursive: true });
+  writeFileSync(legacy, oldTranscript); writeFileSync(retired, oldTranscript);
   const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), gateHits = 0;
   const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { gateHits++; entered.resolve(); await release.promise; return new Response("ok"); } });
   let restarted: Awaited<ReturnType<typeof createFleetInstance>> | null = null, restartedServer: ReturnType<typeof startFleetHttpServer> | null = null;
   let nextPlacement = "", remotePrompt = "", remoteZoom = "", movedCheck = "";
+  const placementEntered = Promise.withResolvers<void>(), placementRelease = Promise.withResolvers<void>();
+  let pausePlacement = false;
   const originalHandoff = "Remote handoff before upload", correctedHandoff = "Use the corrected remote handoff instead", lateReply = "Keep this running-card note on the card";
   try {
+    assert(!existsSync(legacy) && readFileSync(retired, "utf8") === oldTranscript, "First Mate migrates before HTTP reads and leaves retired chat files intact");
+    const historyUrl = new URL("api/chats/firstmate", server.url);
+    const migrated = await (await fetch(historyUrl)).json() as { messages: unknown[] };
+    const receipt = await (await fetch(`${historyUrl.href}/messages/receipt/${oldMessage.clientId}`)).json() as { stored: boolean };
+    assert(JSON.stringify(migrated.messages) === oldTranscript && receipt.stored, "History and receipts reflect the migrated transcript");
+    console.log("PASS: First Mate history and receipts open on a migrated transcript; retired history remains intact.");
     installFauxE2eProviders(runtime.router.models, {
       workerCommit,
       scenario: (user, tools, ctx) => {
@@ -111,7 +124,10 @@ async function verifyFluidPlacement() {
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
     const tierDecisions: Array<{ value: string; outcome: string; fallbackCalls: number }> = [];
     runtime.decisions.decide = (async (req: Parameters<typeof prevDecide>[0]) => {
-      if (req.id === "worker-placement" && nextPlacement) return { value: nextPlacement, confidence: 0.99, outcome: "answered", source: "jev/jev-latest", abstained: false, latencyMs: 1 } as never;
+      if (req.id === "worker-placement" && nextPlacement) {
+        if (pausePlacement) { placementEntered.resolve(); await placementRelease.promise; }
+        return { value: nextPlacement, confidence: 0.99, outcome: "answered", source: "jev/jev-latest", abstained: false, latencyMs: 1 } as never;
+      }
       const calls = runtime.decisions.getStats().fallbackCalls, answer = await prevDecide(req);
       if (req.id === "task-tier") tierDecisions.push({ value: answer.value, outcome: answer.outcome, fallbackCalls: runtime.decisions.getStats().fallbackCalls - calls });
       return answer;
@@ -211,6 +227,30 @@ async function verifyFluidPlacement() {
     fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
     renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));
     runtime.cards.cancelCard(blocker.id, "done", "captain");
+    nextPlacement = local.id;
+    const pinned = await runPlaced("Pinned work before captain reply");
+    assert(pinned.host === local.id && pinned.worktreePath, "The reply fixture must have a bound local worktree");
+    runtime.configStore.upsertHost({ ...local, maxConcurrentWorkers: 1 });
+    pausePlacement = true;
+    const choosing = runPlaced("Unbound work while captain replies");
+    try {
+      let enteredPlacement = false;
+      void placementEntered.promise.then(() => { enteredPlacement = true; });
+      await until(() => enteredPlacement, "unbound placement decision");
+      runtime.cards.queue(pinned.id);
+      const response = await fetch(new URL(`api/cards/${pinned.id}/messages`, server.url), {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Continue using this worktree" }),
+      });
+      assert(response.ok && runtime.cards.get(pinned.id)?.state === "running", "Captain reply must claim the pinned card while placement is pending");
+    } finally { pausePlacement = false; placementRelease.resolve(); }
+    const alternate = await choosing;
+    assert(alternate.host === "peer" && alternate.state === "held", "Unbound placement must reserve the free peer instead of requeueing");
+    await until(() => runtime.cards.get(pinned.id)?.state !== "running", "pinned worker report");
+    assert(runtime.cards.get(pinned.id)?.worktreePath === pinned.worktreePath, "The captain reply must stay pinned to its worktree");
+    runtime.cards.cancelCard(pinned.id, "done", "captain");
+    runtime.configStore.upsertHost(local);
+    console.log("PASS: Captain reply keeps its worktree and unbound placement selects the remaining free host.");
+    nextPlacement = "peer";
     const handoffCard = await runPlaced("Remote attachment handoff");
     assert(fixture.git(child.worktreePath!, "remote", "get-url", "no-mistakes") === gatePath && readFileSync(join(gatePath, "registered"), "utf8") === "init\n", "Missing registration on the SSH replica was not repaired");
     assert(fixture.git(child.worktreePath!, "rev-parse", "refs/remotes/no-mistakes/keep") === childHead && fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt") === "--no-tags", "Repair lost unrelated state on the SSH replica remote");
@@ -1293,16 +1333,15 @@ export async function runAggregate(webBuilt: boolean) {
     if (process.argv.includes("--voice-only")) await (await import("./voice.ts")).verifyVoice(E2E_HOME);
     else if (!LIVE && !fixtureChild) await launchFastFixture(webBuilt);
     else if (process.argv.includes("--deploy-only")) await verifyDeployWatch(E2E_ROOT, SHOTS);
+    else if (process.argv.includes("--placement-only")) await verifyFluidPlacement();
     else if (process.argv.includes("--triggers-only")) await verifyTriggers(E2E_ROOT);
     else if (process.argv.includes("--bash-policy-only")) await verifyBashPolicy(E2E_ROOT);
     else if (process.argv.includes("--mate-restart-only")) await verifyMateRestart(E2E_ROOT);
     else {
       const startedAt = performance.now();
       if (!LIVE) { await verifyDeployWatch(E2E_ROOT, SHOTS); await verifyTriggers(E2E_ROOT); await verifyBashPolicy(E2E_ROOT); await verifyFluidPlacement(); await verifyJarvisCore(); }
-      if (!process.argv.includes("--placement-only")) {
-        await verifyMateRestart(E2E_ROOT); await run(webBuilt);
-        if (!process.exitCode) console.log(`[6/6] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${((performance.now() - startedAt) / 1000).toFixed(2)}s!`);
-      }
+      await verifyMateRestart(E2E_ROOT); await run(webBuilt);
+      if (!process.exitCode) console.log(`[6/6] ALL E2E ASSERTIONS PASSED WITH ZERO PAGE ERRORS in ${((performance.now() - startedAt) / 1000).toFixed(2)}s!`);
     }
   } catch (err) { console.error(err); process.exitCode = 1; } finally { fixture.close(); }
   process.exit(process.exitCode ?? 0);

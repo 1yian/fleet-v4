@@ -144,7 +144,7 @@ export function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
   });
 }
 
-export async function choosePlacement(card: Card, repo: RepoConfig, hosts: readonly HostConfig[], load: () => { active: readonly Pick<Card, "id" | "project" | "host">[]; queued: readonly Pick<Card, "host">[] }, decisions: DecisionLayer): Promise<{ readonly host: string; readonly reason: string } | null> {
+export async function choosePlacement(card: Card, repo: RepoConfig, hosts: readonly HostConfig[], load: () => { active: readonly Pick<Card, "id" | "project" | "host">[]; queued: readonly Pick<Card, "host">[] }, decisions: DecisionLayer): Promise<readonly { readonly host: string; readonly reason: string }[]> {
   const enabled = hosts.filter((h) => h.enabled);
   const probes = await Promise.all(enabled.map(async (host) => ({ host, probe: await probeHost(host) })));
   const { active, queued } = load();
@@ -155,10 +155,11 @@ export async function choosePlacement(card: Card, repo: RepoConfig, hosts: reado
     queued: queued.filter((c) => c.host === host.id).length,
   }));
   const occ = (m: (typeof machines)[number]) => (m.active.length + m.queued) / m.maxWorkers;
-  const eligible = machines.filter((m) => m.online && m.active.length < m.maxWorkers)
+  const ranked = machines.filter((m) => m.online)
     .sort((a, b) => occ(a) - occ(b) || (a.load ?? 0) / a.cpus - (b.load ?? 0) / b.cpus || Number(b.id === repo.hostId) - Number(a.id === repo.hostId) || a.id.localeCompare(b.id));
-  if (!eligible.length) return null;
-  if (eligible.length === 1) return { host: eligible[0]!.id, reason: "only eligible online machine" };
+  const eligible = ranked.filter((m) => m.active.length < m.maxWorkers);
+  const candidates = [...eligible, ...ranked.filter(m => m.active.length >= m.maxWorkers)].map(m => ({ host: m.id, reason: "least loaded eligible machine" }));
+  if (eligible.length < 2) return candidates;
   const choice = await decisions.decide<string>({
     id: "worker-placement",
     instructions: "Choose the eligible machine best suited to the card's needs, including platform, browser/local stack requirements, and balanced resource use. Preference is a tie breaker.",
@@ -167,7 +168,7 @@ export async function choosePlacement(card: Card, repo: RepoConfig, hosts: reado
     state: { machines, card: { title: card.title, body: card.body, project: repo.id, preference: repo.hostId } },
   });
   const chosen = eligible.find((m) => m.id === choice.value);
-  return chosen ? { host: chosen.id, reason: `${choice.source} (${Math.round((choice.confidence ?? 0) * 100)}%)` } : { host: eligible[0]!.id, reason: "least loaded eligible machine" };
+  return chosen ? [{ host: chosen.id, reason: `${choice.source} (${Math.round((choice.confidence ?? 0) * 100)}%)` }, ...candidates.filter(m => m.host !== chosen.id)] : candidates;
 }
 
 export async function ensureManagedClone(opts: { readonly repo: RepoConfig; readonly host: HostConfig; readonly managedPath: string }): Promise<{ readonly ok: boolean; readonly managedPath: string; readonly freshlyCloned: boolean; readonly cloneOrigin: string; readonly baseBranch: string; readonly error?: string }> {
