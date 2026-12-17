@@ -10,6 +10,8 @@ bun run build:web
 bun run dev        # starts Fleet server + Web App at http://127.0.0.1:4100
 ```
 
+The board opens without waiting for health checks. In **Settings > General > Health & Readiness**, choose **Re-check** to run a fresh check. While a check is pending or unavailable, any previous warnings remain visible as last known observations, not current results.
+
 ## Local code review
 
 Put `no-mistakes` and a supported review agent on the worker PATH on each machine. Check `no-mistakes doctor` for a passing gate validation and configure a Git author and committer identity. Fleet does not install credentials or change your model settings.

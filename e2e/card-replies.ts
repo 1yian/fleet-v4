@@ -12,7 +12,8 @@ import { markdownOpenUi } from "../src/ui/openIntelligentUi.tsx";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage } from "../src/harness/runtime.ts";
-import type { Card } from "../src/board/types.ts";
+import { CardStore } from "../src/board/store.ts";
+import { EventBus, type Card } from "../src/board/types.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -675,6 +676,10 @@ try {
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(pinCard.id)} `) && text.includes(pinComment) && text.endsWith(pinNote)), "First Mate receives the pins with the detail composer reply");
   assert.equal((fixture.runtime.cards.listEntries(pinCard.id).find((entry) => entry.by === "captain" && entry.kind === "reply")?.meta?.annotations as unknown[] | undefined)?.length, 1, "A pin added in the Inbox survives into the detail composer feedback");
   assert.equal(fixture.runtime.cards.get(pinCard.id)?.holder, "captain", "Annotated feedback from the detail composer keeps the card open like the card form");
+  const writeWithoutSse = (write: (cards: CardStore) => Card | null) => {
+    const writer = new CardStore(home, new EventBus(), () => {}, (text) => text);
+    try { assert(write(writer)); } finally { writer.close(); }
+  };
   const targetCard = fixture.runtime.cards.create({ mate: "firstmate", title: targetTitle, body: "Confirm the target.", state: "held", holder: "captain", cardUi: {
     uiState: { $target: "staging" }, openui: choices([targetLabel], '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], true)])'),
   } });
@@ -685,7 +690,7 @@ try {
   await page.clickText("main article button", "production");
   await waitUntil(() => fixture!.runtime.cards.get(targetCard.id)?.cardUi?.uiState["$target"] === "production", "The first tab saves its form edit");
   await Bun.sleep(300);
-  assert.equal((await patchForm(targetCard.id, { $target: "staging" }, targetCard.cardUi?.promptId)).status, 200);
+  writeWithoutSse((cards) => cards.updateUiState(targetCard.id, { $target: "staging" }));
   await page.clickText("main article button", targetLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(targetCard.id)} `) && text.includes('Interactive state: {"$target":"production"}')), "The state the captain confirmed is recorded even when another tab saved a newer value");
   const targetUi = (label: string) => ({
@@ -710,7 +715,7 @@ try {
   const frozenCard = fixture.runtime.cards.create({ mate: "firstmate", title: frozenTitle, body: "Confirm the lagging target.", state: "held", holder: "captain", cardUi: targetUi(frozenLabel) });
   await openDetail(frozenTitle, frozenLabel);
   await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; window.fetch = (url, init) => /\\/api\\/(bootstrap|cards\\/[^/]+\\/summary)/.test(String(url)) ? new Promise(() => {}) : send(url, init); })()`);
-  assert.equal((await patchForm(frozenCard.id, { $target: "production" }, frozenCard.cardUi?.promptId)).status, 200);
+  writeWithoutSse((cards) => cards.updateUiState(frozenCard.id, { $target: "production" }));
   await page.fill('textarea[aria-label="Send decision to First Mate"]', "Go with what I see");
   await page.clickText('main button[aria-label="Send message"]', "");
   await waitUntil(() => deliveredState(frozenCard.id, "staging"), "The detail composer records the state the captain saw, not a newer value from another tab");
@@ -846,6 +851,7 @@ try {
     };
   })()`);
   assert.equal((await patchForm(twoCard.id, { $window: "late" }, twoCard.cardUi?.promptId)).status, 200);
+  await page.waitFor(`Array.from(document.querySelectorAll("main article button")).some(b => b.innerText.trim() === "late" && b.getAttribute("aria-checked") === "true" && !b.matches(":disabled"))`, "The other tab's edit arrives over SSE before history loads");
   await page.clickText("main article button", "production");
   await waitUntil(() => fixture!.runtime.cards.get(twoCard.id)?.cardUi?.uiState["$target"] === "production", "The second tab's save reaches the card");
   await Bun.sleep(600);
@@ -970,7 +976,7 @@ try {
       return read ? new Promise((resolve) => { window.heldReads.push(() => send(url, init).then(resolve)); }) : send(url, init);
     };
   })()`);
-  fixture.runtime.cards.updateCardUi(staleCard.id, { openui: staleProgram("production") });
+  writeWithoutSse((cards) => cards.updateCardUi(staleCard.id, { openui: staleProgram("production") }));
   await page.clickText("main article button", staleLabel);
   await page.waitForText("no longer active");
   assert.equal(fixture.runtime.cards.listEntries(staleCard.id).some((entry) => entry.kind === "decision"), false, "The stale confirmation was rejected");

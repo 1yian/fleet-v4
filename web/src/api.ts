@@ -1,4 +1,4 @@
-import type { BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
+import type { AccountStatus, BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
 
 class HttpError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -55,6 +55,7 @@ export const api = {
   routing: () => req<RoutingStatus>("/api/models"),
   saveRoute: (tier: string, route: { chain?: string[] | null; useTypeSafe?: boolean }) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
+  accounts: () => req<{ accounts: AccountStatus[] }>("/api/accounts"),
   diagnostics: (probe = false) => req<{ diagnostics: DiagnosticsReport }>(`/api/diagnostics${probe ? "?probe=true" : ""}`),
   getChat: (mateId: string, page: { before?: string; from?: string } = {}) => req<{ mateId: string; messages: ChatMessage[]; hasEarlier: boolean; reset?: boolean; serverTime: number; seq: number; stream: LiveStreamState; charter: string }>(`/api/chats/${enc(mateId)}?${new URLSearchParams(page)}`),
   stopChat: (mateId: string) => send("POST", `/api/chats/${enc(mateId)}/stop`),

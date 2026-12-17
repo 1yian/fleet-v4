@@ -1,14 +1,14 @@
 import { cardStatus, type CardStatus } from "./cardStatus.ts";
-import type { Card, RepoConfig } from "./types.ts";
+import type { CardSnapshot, RepoConfig } from "./types.ts";
 
 interface Prerequisite { id: string; title: string; exists: boolean; problem?: "canceled"; }
 export interface NavNode {
-  key: string; title: string; card?: Card; project?: { id: string | null; hostId?: string };
+  key: string; title: string; card?: CardSnapshot; project?: { id: string | null; hostId?: string };
   children: NavNode[]; status?: CardStatus;
   prerequisites?: Prerequisite[]; rail?: { depth: number; through: readonly number[]; incoming?: "straight" | "branch" | "end"; outgoing: boolean };
 }
 
-export const isClosed = (card: Pick<Card, "state">) => card.state === "done" || card.state === "canceled";
+export const isClosed = (card: Pick<CardSnapshot, "state">) => card.state === "done" || card.state === "canceled";
 const rowRank = (n: NavNode) => (n.status === "running" ? 0 : n.status === "captain" ? 1 : 2);
 const compareCards = (a: NavNode, b: NavNode) => rowRank(a) - rowRank(b) || a.card!.createdAt - b.card!.createdAt || a.key.localeCompare(b.key);
 
@@ -61,7 +61,7 @@ function orderWithHistory(rows: NavNode[]): NavNode[] {
 }
 
 export function navigationTree(
-  cards: readonly Card[],
+  cards: readonly CardSnapshot[],
   repos: readonly Pick<RepoConfig, "id" | "name" | "hostId">[], showClosed = false,
 ) {
   const mk = (key: string, title: string, extra?: Partial<NavNode>): NavNode => ({ key, title, children: [], ...extra });
@@ -69,7 +69,7 @@ export function navigationTree(
   for (const repo of repos) {
     projects.set(repo.id, mk(`project:${JSON.stringify(repo.id)}`, repo.name, { project: { id: repo.id, hostId: repo.hostId } }));
   }
-  const cardsById = new Map<string, Card>();
+  const cardsById = new Map<string, CardSnapshot>();
   for (const c of cards) { const prev = cardsById.get(c.id); if (!prev || c.updatedAt >= prev.updatedAt) cardsById.set(c.id, c); }
   const now = Date.now();
   for (const c of cardsById.values()) {

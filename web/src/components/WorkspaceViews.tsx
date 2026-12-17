@@ -4,14 +4,14 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../api.ts";
 import { isClosed } from "../navigationTree.ts";
-import type { Card, FleetConfig, SecretMeta } from "../types.ts";
+import type { CardSnapshot, FleetConfig, SecretMeta } from "../types.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
 import { Button, errorMessage, SettingSection, SidebarOpenButton, Textarea } from "./ui.tsx";
 
 interface NavProps { onSelect: (view: NavView) => void; }
 
-const WorkspaceCards = ({ title, empty, cards, onSelect }: { title: string; empty: string; cards: Card[]; onSelect: NavProps["onSelect"] }) => (
+const WorkspaceCards = ({ title, empty, cards, onSelect }: { title: string; empty: string; cards: CardSnapshot[]; onSelect: NavProps["onSelect"] }) => (
   <SettingSection title={`${title} · ${cards.length}`}>
     {cards.length === 0 && <p className="p-4 text-[var(--text-muted)]">{empty}</p>}
     {cards.map((c) => <button key={c.id} type="button" className="w-full px-4 py-2.5 flex justify-between gap-3 text-left hover:bg-[var(--bg-hover)] cursor-pointer transition-colors" onClick={() => onSelect({ kind: "card", cardId: c.id })}><span className="text-[var(--text-primary)]">{displayCardRefs(c.title)}</span><CardStatusLabel card={c} /></button>)}
@@ -53,7 +53,7 @@ export function InstructionsSection({ charterPath, name, charterRevision, title 
   );
 }
 
-export const ProjectView = memo(function ProjectView({ id, config, cards, secrets, onSelect }: { id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: Card[]; secrets: Pick<SecretMeta, "scope" | "name">[] } & NavProps) {
+export const ProjectView = memo(function ProjectView({ id, config, cards, secrets, onSelect }: { id: string; config: Pick<FleetConfig, "repos" | "hosts">; cards: CardSnapshot[]; secrets: Pick<SecretMeta, "scope" | "name">[] } & NavProps) {
   const repo = config.repos.find((r) => r.id === id), hostId = repo?.hostId, machine = config.hosts.find((h) => h.id === hostId)?.label ?? (hostId || "Automatic");
   const { active, recent } = useMemo(() => { const pc = cards.filter((c) => c.project === id).sort((a, b) => b.updatedAt - a.updatedAt); return { active: pc.filter((c) => !isClosed(c)), recent: pc.filter(isClosed).slice(0, 10) }; }, [id, cards]);
   const secretNames = [...new Set(secrets.filter((s) => s.scope === "global" || s.scope === id).map((s) => s.name))].sort();

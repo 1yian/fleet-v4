@@ -33,7 +33,8 @@ export class DiagnosticsEngine {
   private reportWrittenAt = 0;
   private readonly probeStamp = new Map<string, number>();
   private readonly probeSignature = new Map<string, string>();
-  private reportConfig = "";
+  private reportConfig?: ReturnType<ConfigStore["get"]>;
+  private pending?: { config: ReturnType<ConfigStore["get"]>; promise: Promise<DiagnosticsReport> };
 
   constructor(private readonly deps: { readonly configStore: ConfigStore; readonly router: ModelRouter; readonly decisions: DecisionLayer; readonly secretStore: SecretStore; readonly cards: CardStore; readonly peerDiscovery?: PeerDiscovery }) {}
 
@@ -46,7 +47,6 @@ export class DiagnosticsEngine {
     return host ? JSON.stringify([host.id, host.enabled, host.sshTarget, host.fleetHome, cfg.repos.map((r) => [r.id, r.hostId, r.cloneHostId, r.path])]) : "";
   };
   signatureOf = (hostId: string): string => this.signatureIn(this.deps.configStore.get(), hostId);
-  private configKey = () => this.deps.configStore.get().hosts.map((h) => this.signatureOf(h.id)).join("\n");
   private cached = (hostId: string) => { const probe = this.hostProbes.get(hostId); return probe && this.probeSignature.get(hostId) === this.signatureOf(hostId) ? probe : undefined; };
   observe = (hostId: string): HostObservation => ({ stamp: ++this.clock, signature: this.signatureOf(hostId) });
   recordHostProbe(probe: HostProbeResult, observation: HostObservation, repair: boolean): boolean {
@@ -58,7 +58,23 @@ export class DiagnosticsEngine {
     return true;
   }
   getCachedHostProbes = () => this.deps.configStore.get().hosts.flatMap((h) => this.cached(h.id) ?? []);
-  current = (): Promise<DiagnosticsReport> => { const last = this.lastReport; return last && this.reportWrites === this.writes && this.reportConfig === this.configKey() && Date.now() - last.checkedAt < 30_000 ? Promise.resolve(last) : this.run(); };
+  current(probe = false): Promise<DiagnosticsReport> {
+    const config = this.deps.configStore.get(), last = this.lastReport;
+    let promise = !probe && this.pending?.config === config ? this.pending.promise : undefined;
+    if (!promise) {
+      if (!probe && last && this.reportWrites === this.writes && this.reportConfig === config && Date.now() - last.checkedAt < 30_000) return Promise.resolve(last);
+      const sweep = this.run({ probeRemoteHosts: probe }).finally(() => {
+        if (this.pending?.promise === sweep) this.pending = undefined;
+      });
+      this.pending = { config, promise: sweep };
+      promise = sweep;
+    }
+    return promise.then((report) => {
+      if (config !== this.deps.configStore.get()) return this.current(probe);
+      if (this.pending || this.lastReport !== report || this.reportWrites !== this.writes) return this.current();
+      return report;
+    });
+  }
 
   discoverPeers(onError?: (detail: string) => void): DiscoveredPeer[] {
     try {
@@ -73,7 +89,7 @@ export class DiagnosticsEngine {
   }
 
   async run(opts?: { readonly probeRemoteHosts?: boolean; readonly setupReview?: boolean; readonly signal?: AbortSignal }): Promise<DiagnosticsReport> {
-    const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), writesAtStart = this.writes, configAtStart = this.configKey(), sweep = ++this.clock, [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
+    const cfg = this.deps.configStore.get(), localHost = this.deps.configStore.getLocalHost(), writesAtStart = this.writes, sweep = ++this.clock, [accounts] = await Promise.all([this.deps.router.getAccountStatuses(), refreshTailscaleStatus()]);
     const jevStats = this.deps.decisions.getStats(), secrets = this.deps.secretStore.listMeta(), hostProbes: HostProbeResult[] = [], now = Date.now(), probedAt: number[] = [now];
     let own = 0;
     for (const host of cfg.hosts) {
@@ -126,7 +142,7 @@ export class DiagnosticsEngine {
       setupProgress: { completed: steps.filter((s) => s.done).length, total: steps.length, steps },
       issues, hosts: hostProbes, discoveredPeers, repos: repoHealths, checkedAt: Math.min(...probedAt),
     };
-    if (this.writes - writesAtStart === own && configAtStart === this.configKey() && sweep > this.reportWrittenAt) { this.lastReport = report; this.reportWrites = this.writes; this.reportConfig = configAtStart; this.reportWrittenAt = sweep; }
+    if (this.writes - writesAtStart === own && cfg === this.deps.configStore.get() && sweep > this.reportWrittenAt) { this.lastReport = report; this.reportWrites = this.writes; this.reportConfig = cfg; this.reportWrittenAt = sweep; }
     return report;
   }
 

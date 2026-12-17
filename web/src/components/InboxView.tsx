@@ -15,7 +15,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { DeferringCards } from "../deferralLock.ts";
-import type { Card, InboxRowIcon } from "../types.ts";
+import type { DecisionCard, InboxRowIcon } from "../types.ts";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
@@ -39,7 +39,7 @@ type InboxActions = Required<Pick<ComponentProps<typeof DecisionCardSurface>,
   "onRefresh" | "onSnooze" | "onUnsnooze" | "onUiStateChange" | "onOpenCard"
 >>;
 type Popover = "snooze" | "menu";
-const promptKey = (card: Card) => card.cardUi?.promptId ?? card.id;
+const promptKey = (card: DecisionCard) => card.cardUi?.promptId ?? card.id;
 
 function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
   if (!showDot) return <>{title}</>;
@@ -57,7 +57,7 @@ function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
 }
 
 function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onTogglePopover, actions }: {
-  card: Card;
+  card: DecisionCard;
   snoozedTab: boolean;
   first: boolean;
   last: boolean;
@@ -245,8 +245,8 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
 }
 
 export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions }: InboxActions & {
-  inbox: Card[];
-  snoozed: Card[];
+  inbox: DecisionCard[];
+  snoozed: DecisionCard[];
   updatedAt: number;
   refreshFailed: boolean;
 }) {
