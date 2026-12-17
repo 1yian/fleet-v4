@@ -167,9 +167,12 @@ export class CardStore {
     return this.get(id);
   }
 
+  private recordEvent(type: string, cardId: string | null, payload: Record<string, unknown>) {
+    return this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), Date.now()).lastInsertRowid;
+  }
+
   private emit(type: string, cardId: string | null, payload: Record<string, unknown>, wake?: { readonly mate: string; readonly note: string; readonly coalesceKind?: string; readonly quiet?: boolean; readonly terminal?: boolean }) {
-    const ts = Date.now();
-    const { lastInsertRowid } = this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), ts);
+    const lastInsertRowid = this.recordEvent(type, cardId, payload);
     if (wake && wake.mate !== "captain") {
       if (wake.coalesceKind) {
         const match = cardId ? "card_id = ?" : "card_id IS NULL";
@@ -638,18 +641,22 @@ export class CardStore {
   }
 
   claimCard(id: string, leaseMs = WORKER_ACTIVE_LEASE_MS): Card | null {
-    return this.db.transaction(() => {
+    const claim = this.db.transaction(() => {
       const now = Date.now();
       if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
       const card = this.get(id)!;
-      this.emit("card.claimed", card.id, { card, hostId: card.host });
-      return card;
+      const payload = { card, hostId: card.host };
+      this.recordEvent("card.claimed", id, payload);
+      return payload;
     })();
+    if (!claim) return null;
+    this.bus.publish("card.claimed", { cardId: id, ...claim });
+    return claim.card;
   }
 
-  runningHosts() {
-    const rows = this.db.query("SELECT id, host FROM cards WHERE state = 'running'").all() as { id: string; host: string | null }[];
-    return new Map(rows.map(({ id, host }) => [id, host]));
+  runningSlots() {
+    const rows = this.db.query("SELECT id, host, project FROM cards WHERE state = 'running'").all() as Pick<Card, "id" | "host" | "project">[];
+    return new Map(rows.map(slot => [slot.id, slot]));
   }
 
   renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'running'").run(Date.now() + leaseMs, Date.now(), id).changes > 0;

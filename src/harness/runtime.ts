@@ -20,7 +20,7 @@ import { cardLabel, displayCardRefs, referencedCards } from "../board/cardIds.ts
 import { browserDoneRequired, MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   VisualAnnotationSchema, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice,
-  type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type Entry, type EventBus, type WorkerReport,
+  type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type DeployWatch, type Entry, type EventBus, type WorkerReport,
 } from "../board/types.ts";
 import { inspectDeploy, runDeployChecks, verifyDeploy, watchDeployLog } from "../runner/deploy.ts";
 import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
@@ -184,6 +184,14 @@ export class FleetRuntime {
   private deployHost(repo: RepoConfig): HostConfig | undefined {
     const id = repo.cloneHostId ?? repo.hostId;
     return id ? this.configStore.get().hosts.find(host => host.id === id) : this.configStore.getLocalHost();
+  }
+  private deployTarget(project: Card["project"]) {
+    const repo = project ? this.configStore.getRepo(project) : undefined, host = repo && this.deployHost(repo);
+    return repo && host?.enabled ? { host, path: repo.path, key: JSON.stringify([repo.id, repo.path, host.id, host.sshTarget, host.fleetHome]) } : null;
+  }
+  private deployTargetUnchanged(card: Card, key: string) {
+    const live = this.cards.get(card.id);
+    return live?.state === card.state && live.epoch === card.epoch && JSON.stringify(live.watch) === JSON.stringify(card.watch) && this.deployTarget(live.project)?.key === key;
   }
   private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
   private captainArchive(): readonly OptChatEntry[] {
@@ -592,9 +600,10 @@ export class FleetRuntime {
         if ((report.status === "watching" || report.status === "done") && current.watch?.reason === "unhealthy" && current.watch.endsAt !== null) {
           if (!clean.evidence) return fail(report.status === "done" ? "The live version and health must be confirmed at window end; include smoke evidence" : "Include verification evidence before re-parking into watching");
           if (report.status === "done" && Date.now() < current.watch.endsAt) return fail("Watch window has not ended yet. Report watching with evidence if healthy, or open a revert PR and report regressed if checks still fail.");
-          const host = repo && this.deployHost(repo);
-          if (!repo || !host || !host.enabled) return fail("Deployment machine unavailable for fresh verification. Open a revert PR and report regressed with --pr and --evidence, or wait for host recovery.");
-          const check = await verifyDeploy(current.watch, host, repo.path, this.scrub);
+          const target = this.deployTarget(current.project);
+          if (!target) return fail("Deployment machine unavailable for fresh verification. Open a revert PR and report regressed with --pr and --evidence, or wait for host recovery.");
+          const check = await verifyDeploy(current.watch, target.host, target.path, this.scrub);
+          if (!this.deployTargetUnchanged(current, target.key)) return fail("Deployment target or watch changed during verification. Retry the report.");
           if (!check.ok) return fail(`Fresh deployment check failed (${check.evidence}). Open a revert PR and report regressed with --pr and --evidence instead of ${report.status === "done" ? "closing" : "re-parking"}.`);
           verifiedWatch = { live: check.live, evidence: check.evidence };
         }
@@ -1711,28 +1720,34 @@ export class FleetRuntime {
     return sweep;
   }
 
+  private unavailableDeployment(card: Card, watch: DeployWatch) {
+    if (watch.endsAt !== null) this.cards.wakeWatch(card, { ...watch, reason: "unhealthy", evidence: "Deployment machine unavailable" });
+    else if (Date.now() < watch.timeoutAt) this.cards.updateWatch(card, { ...watch, reason: "pending", evidence: "Deployment machine unavailable" });
+    else this.cards.wakeWatch(card, { ...watch, reason: "timeout", evidence: `Expected ${watch.commit} or descendant. Deployment machine unavailable.` });
+  }
+
   private async inspectDeployments(pendingOnly: boolean) {
     const checks = [];
     let watchLog = false;
     for (const card of this.cards.list({ state: "watching" })) {
       const watch = card.watch;
       if (!watch || (pendingOnly && watch.endsAt !== null)) continue;
-      const repo = card.project && this.configStore.getRepo(card.project);
-      const host = repo && this.deployHost(repo);
-      if (repo && host && host.enabled) {
-        if (!host.sshTarget && watch.endsAt === null && watch.config.liveVersion.includes("deploy.log")) watchLog = true;
-        checks.push({ host, run: async () => {
-          if (this.stopped || this.draining) return;
-          const res = await inspectDeploy(watch, host, repo.path, this.scrub);
-          if (res.wake) this.cards.wakeWatch(card, res.watch);
-          else this.cards.updateWatch(card, res.watch);
-        } });
-      } else if (!watch.endsAt) {
-        if (Date.now() < watch.timeoutAt) this.cards.updateWatch(card, { ...watch, reason: "pending", evidence: "Deployment machine unavailable" });
-        else this.cards.wakeWatch(card, { ...watch, reason: "timeout", evidence: `Expected ${watch.commit} or descendant. Deployment machine unavailable.` });
-      } else {
-        this.cards.wakeWatch(card, { ...watch, reason: "unhealthy", evidence: "Deployment machine unavailable" });
-      }
+      const target = this.deployTarget(card.project);
+      if (!target) { this.unavailableDeployment(card, watch); continue; }
+      const id = card.id, host = target.host;
+      if (!host.sshTarget && watch.endsAt === null && watch.config.liveVersion.includes("deploy.log")) watchLog = true;
+      checks.push({ host, run: async () => {
+        if (this.stopped || this.draining) return;
+        const live = this.cards.get(id), currentWatch = live?.watch;
+        if (live?.state !== "watching" || !currentWatch || (pendingOnly && currentWatch.endsAt !== null)) return;
+        const current = this.deployTarget(live.project);
+        if (!current) { this.unavailableDeployment(live, currentWatch); return; }
+        if (current.host.id !== host.id) return;
+        const res = await inspectDeploy(currentWatch, current.host, current.path, this.scrub);
+        if (this.stopped || this.draining || !this.deployTargetUnchanged(live, current.key)) return;
+        if (res.wake) this.cards.wakeWatch(live, res.watch);
+        else this.cards.updateWatch(live, res.watch);
+      } });
     }
     if (watchLog && this.pollTimer) this.stopDeployLog ??= watchDeployLog(this.configStore.fleetHome, this.signalDeployment);
     else { this.stopDeployLog?.(); this.stopDeployLog = undefined; }
@@ -1808,18 +1823,24 @@ export class FleetRuntime {
     });
   }
 
-  private occupiedSlots() {
-    const running = this.cards.runningHosts();
+  private occupiedSlots(excludeId?: string) {
+    const slots = this.cards.runningSlots();
     for (const id of this.activeWorkers.keys()) {
-      if (!running.has(id)) running.set(id, this.activeTargets.get(id)?.host.id ?? this.cards.get(id)?.host ?? null);
+      if (id === excludeId) continue;
+      const running = slots.get(id), bound = this.activeTargets.get(id);
+      if (!running || (bound && running.host !== bound.host.id)) {
+        const card = running ?? this.cards.get(id);
+        slots.set(id, { id, host: bound?.host.id ?? card?.host ?? null, project: bound?.repoId ?? card?.project ?? null });
+      }
     }
-    return running;
+    if (excludeId) slots.delete(excludeId);
+    return slots;
   }
 
   private drainWorkers() {
     const slots = new Map(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => [h.id, h.maxConcurrentWorkers]));
     let unplaced = 0;
-    for (const host of this.occupiedSlots().values()) {
+    for (const { host } of this.occupiedSlots().values()) {
       if (!host) unplaced++;
       else if (slots.has(host)) slots.set(host, Math.max(0, slots.get(host)! - 1));
     }
@@ -2160,27 +2181,30 @@ export class FleetRuntime {
     return new Map(checked.flatMap(({ host, key }, i) => ready[i] && key ? [[host.id, key] as const] : []));
   }
 
-  private async placeWorker(card: Card, repo: RepoConfig): Promise<{ readonly card: Card; readonly target: ExecutionTarget | null } | null> {
+  private async placeWorker(card: Card, repo: RepoConfig) {
     const readyKeys = this.cards.get(card.id)?.worktreePath ? new Map<string, string>() : await this.readyHosts(repo);
-    const run = this.placementLock.then(async (): Promise<{ readonly card: Card; readonly target: ExecutionTarget | null } | null> => {
+    const run = this.placementLock.then(async (): Promise<{ readonly card: Card; readonly target: ExecutionTarget } | null> => {
       const live = this.cards.get(card.id);
       if (!live || live.state !== card.state || live.epoch !== card.epoch) return null;
+      const hasSlot = (host: HostConfig) => [...this.occupiedSlots(card.id).values()].filter(slot => slot.host === host.id).length < host.maxConcurrentWorkers;
       if (live.worktreePath) {
         const bound = this.executionTarget(live);
         if (!bound || !bound.host.enabled || !(await probeHost(bound.host)).reachable || this.targetStale(bound)) return null;
-        const current = this.cards.get(card.id);
-        return !this.stopped && current?.state === live.state && current.epoch === live.epoch ? { card: current, target: bound } : null;
+        const current = this.cards.get(card.id), host = this.configStore.get().hosts.find(h => h.id === bound.host.id);
+        return !this.stopped && current?.state === live.state && current.epoch === live.epoch && current.host === live.host && current.worktreePath === live.worktreePath && host?.enabled && hasSlot(host) ? { card: current, target: bound } : null;
       }
       const stillReady = (h: HostConfig) => h.enabled && readyKeys.get(h.id) === this.liveReviewKey(repo.id, h.id);
       const eligible = this.configStore.get().hosts.filter(stillReady);
-      const choice = await choosePlacement(live, repo, eligible, () => [...this.cards.list({ state: "running" }).filter((c) => c.id !== live.id), ...this.cards.list({ state: "queued" })], this.decisions), current = this.cards.get(card.id);
-      if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch || !this.configStore.get().hosts.some((h) => h.id === choice.host && stillReady(h))) return null;
-      const key = readyKeys.get(choice.host), chosen = eligible.find((h) => h.id === choice.host);
-      const occupied = this.occupiedSlots();
-      occupied.delete(card.id);
-      if (!chosen || [...occupied.values()].filter((host) => host === choice.host).length >= chosen.maxConcurrentWorkers) return null;
-      const target: ExecutionTarget | null = key ? { host: chosen, home: this.homeHost(repo), repoId: repo.id, key } : null;
-      if (choice.host === live.host) return { card: live, target };
+      const choice = await choosePlacement(live, repo, eligible, () => {
+        const active = this.occupiedSlots(live.id);
+        return { active: [...active.values()], queued: this.cards.list({ state: "queued" }).filter(c => c.id !== live.id && !active.has(c.id)) };
+      }, this.decisions);
+      const current = this.cards.get(card.id);
+      if (!choice || this.stopped || current?.state !== card.state || current.epoch !== card.epoch) return null;
+      const key = readyKeys.get(choice.host), chosen = this.configStore.get().hosts.find(h => h.id === choice.host && stillReady(h));
+      if (!chosen || !key || !hasSlot(chosen)) return null;
+      const target: ExecutionTarget = { host: chosen, home: this.homeHost(repo), repoId: repo.id, key };
+      if (choice.host === current.host) return { card: current, target };
       const placed = this.cards.updateExecution(card.id, { host: choice.host });
       this.cards.addEntry(card.id, { kind: "status", by: "system:placement", text: `${choice.host}: ${choice.reason}` });
       return placed ? { card: placed, target } : null;
@@ -2200,13 +2224,13 @@ export class FleetRuntime {
     try {
       const canonical = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!canonical) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
-      const placement = await this.placeWorker(card, canonical), placed = placement?.card;
-      if (!placed) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
-      const placedTarget = placement!.target ?? this.executionTarget(placed);
-      const settled = await this.settleRename(placed.id, placedTarget) ?? placed; card = settled; workspace = settled;
-      const host = placement!.target?.host ?? this.configStore.getHost(card.host), repo = this.configStore.executionRepo(canonical, host.id), home = this.homeHost(canonical), reviewed = placement!.target?.key ?? this.reviewKey(canonical, host);
+      const placement = await this.placeWorker(card, canonical);
+      if (!placement) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
+      const { target } = placement, { host, home, key: reviewed } = target;
+      card = workspace = await this.settleRename(card.id, target) ?? placement.card;
+      const repo = this.configStore.executionRepo(canonical, host.id);
       const moved = !!card.branchName && (!card.worktreePath || (!host.sshTarget && !existsSync(card.worktreePath)));
-      checkpointTarget = { host, home, repoId: canonical.id, key: reviewed }; this.activeTargets.set(card.id, checkpointTarget);
+      checkpointTarget = target; this.activeTargets.set(card.id, target);
       const requeue = () => { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } };
       if (this.targetStale(checkpointTarget)) { requeue(); return; }
       const managed = this.configStore.isManagedRepo(canonical);

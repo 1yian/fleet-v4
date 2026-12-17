@@ -57,6 +57,64 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
     const badSchema = await axiHttp(app.runtime.getOperatorToken(), ["setup", "update-repo", "--id", repo.id, "--deploy", JSON.stringify({ liveVersion: "" })]);
     assert.equal(badSchema.status, 422, badSchema.text);
 
+    const cloneHost = app.runtime.configStore.getLocalHost(), versionFile = join(fixture.root, "gated-version");
+    let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), probeCount = 0;
+    const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
+      probeCount++;
+      entered.resolve();
+      await release.promise;
+      return new Response("ok");
+    } });
+    try {
+      app.runtime.configStore.upsertHost({ ...cloneHost, heavyCommandSlots: 1 });
+      const deploy = { liveVersion: `curl -fsS ${shellQuote(gate.url.href)} >/dev/null && cat ${shellQuote(versionFile)}`, health: "true", smoke: "true", windowMinutes: 30, timeoutMinutes: 30 };
+      await mate("setup", "update-repo", "--id", repo.id, "--deploy", JSON.stringify(deploy));
+      const watches = [];
+      for (const title of ["Deployment check one", "Deployment check two"]) {
+        const task = app.runtime.cards.create({ title, body: "Stage release", project: repo.id, mate: "firstmate", state: "queued" });
+        const db = new Database(app.runtime.cards.dbPath, { readonly: true });
+        let publishedClaim: unknown;
+        const unsubscribe = app.runtime.bus.subscribe(event => {
+          if (event.type !== "card.claimed" || event.data.cardId !== task.id) return;
+          publishedClaim = db.query("SELECT c.state, e.type FROM cards c JOIN events e ON e.card_id = c.id WHERE c.id = ? AND e.type = 'card.claimed'").get(task.id);
+        });
+        try {
+          assert.equal((await run(task.id)).workerStatus, "ready-to-merge");
+          assert.deepEqual(publishedClaim, { state: "running", type: "card.claimed" }, "Claim and event must be durable when broadcast");
+        } finally { unsubscribe(); db.close(); }
+        await mate("card", "return", task.id, "--approve", "--summary", "Ship approved release");
+        const parked = await run(task.id);
+        assert.equal(parked.state, "watching");
+        watches.push(parked.id);
+      }
+      const sha = fixture.git(repo.path, "rev-parse", "main");
+      const snapshots = () => watches.map(id => app.runtime.cards.get(id)!);
+      for (const version of [sha, "not-yet-deployed"]) {
+        entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>(); probeCount = 0;
+        writeFileSync(versionFile, version);
+        const sweep = app.runtime.checkDeployments();
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([entered.promise, new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error("Deployment check did not acquire its slot")), 10_000); })]);
+          app.runtime.configStore.upsertHost({ ...cloneHost, enabled: false, heavyCommandSlots: 1 });
+        } finally { clearTimeout(deadline); release.resolve(); await sweep; }
+        assert.equal(probeCount, 1, "The queued check must not probe a disabled host");
+        const cards = snapshots();
+        assert(cards.every(card => card.state === "watching" && card.watch?.reason === "pending" && card.watch.live === null));
+        if (version === sha) assert.deepEqual(cards.map(card => card.watch?.evidence).sort(), ["", "Deployment machine unavailable"]);
+        else assert(cards.every(card => ["", "Deployment machine unavailable"].includes(card.watch!.evidence)), "A stale result must not overwrite pending evidence");
+        app.runtime.configStore.upsertHost({ ...cloneHost, heavyCommandSlots: 1 });
+      }
+      writeFileSync(versionFile, sha);
+      await app.runtime.checkDeployments();
+      assert(snapshots().every(card => card.state === "queued" && card.watch?.reason === "landed"));
+      for (const id of watches) app.runtime.cards.cancelCard(id, "Deployment check completed", "captain");
+      console.log("PASS: Queued checks honor a disabled host, in-flight results are discarded, and watches land on a valid target.");
+    } finally {
+      gate.stop(true);
+      app.runtime.configStore.upsertHost(cloneHost);
+    }
+
     for (const mode of ["clean", "transient", "transient-elapsed", "regressed", "timeout", "unwatched"] as const) {
       unhealthyAction = mode === "transient" ? "watching" : mode === "transient-elapsed" ? "done" : "regressed";
       rmSync(join(repo.path, "unhealthy"), { force: true });

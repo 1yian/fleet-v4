@@ -144,15 +144,15 @@ export function initializeReplica(to: HostRepo, from: HostRepo): Promise<void> {
   });
 }
 
-export async function choosePlacement(card: Card, repo: RepoConfig, hosts: readonly HostConfig[], activeCards: () => readonly Card[], decisions: DecisionLayer): Promise<{ readonly host: string; readonly reason: string } | null> {
+export async function choosePlacement(card: Card, repo: RepoConfig, hosts: readonly HostConfig[], load: () => { active: readonly Pick<Card, "id" | "project" | "host">[]; queued: readonly Pick<Card, "host">[] }, decisions: DecisionLayer): Promise<{ readonly host: string; readonly reason: string } | null> {
   const enabled = hosts.filter((h) => h.enabled);
   const probes = await Promise.all(enabled.map(async (host) => ({ host, probe: await probeHost(host) })));
-  const cards = activeCards();
+  const { active, queued } = load();
   const machines = probes.map(({ host, probe }) => ({
     id: host.id, online: probe.reachable, platform: probe.platform, cpus: probe.cpus, load: probe.loadAvg1m ?? null, freeMemoryGb: probe.freeMemoryGb ?? null,
     tags: host.tags, maxWorkers: host.maxConcurrentWorkers,
-    active: cards.filter((c) => c.host === host.id && c.state === "running").map((c) => ({ id: c.id, project: c.project })),
-    queued: cards.filter((c) => c.host === host.id && c.state === "queued").length,
+    active: active.filter((c) => c.host === host.id).map(({ id, project }) => ({ id, project })),
+    queued: queued.filter((c) => c.host === host.id).length,
   }));
   const occ = (m: (typeof machines)[number]) => (m.active.length + m.queued) / m.maxWorkers;
   const eligible = machines.filter((m) => m.online && m.active.length < m.maxWorkers)
