@@ -215,6 +215,7 @@ try {
           return el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight * 0.8;
         }, selector).catch(async () => assert.fail(`${label}: PageUp did not scroll back one page; ${JSON.stringify(await position())}`));
         await detached();
+        await scrollSettled();
         await jump.press("Enter");
         await atBoundary("jumping after PageUp");
 
