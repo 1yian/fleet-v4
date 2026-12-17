@@ -12,6 +12,12 @@ bun run dev        # starts Fleet server + Web App at http://127.0.0.1:4100
 
 The board opens without waiting for health checks. In **Settings > General > Health & Readiness**, choose **Re-check** to run a fresh check. While a check is pending or unavailable, any previous warnings remain visible as last known observations, not current results.
 
+## First Mate chat activity
+
+Open the activity row to see Thinking and tool steps as they happen, whether First Mate is answering you or handling a wake such as a browser handback, a worker update, or a scheduled check. The row can be labeled **Working**, **Thinking**, or with the running tool's label. Expand a tool step to inspect its details.
+
+A finished reply with activity has a collapsed **Thinking** row you can open. Its label includes a count when there are tool steps to inspect. A quiet wake folds into a compact activity row without adding an empty reply.
+
 ## Local code review
 
 Put `no-mistakes` and a supported review agent on the worker PATH on each machine. Check `no-mistakes doctor` for a passing gate validation and configure a Git author and committer identity. Fleet does not install credentials or change your model settings.

@@ -82,6 +82,10 @@ try {
     const wake = waitForGate("wake"), visible = waitForGate("visible");
     releaseCard = runtime.cards.create({ mate: "firstmate", createdBy: "worker:release", title: "Review release checks", body: "Close after verification." }).id;
     await wake.wait();
+    const wakeCommand = `$ curl -fsS ${gateServer.url.href}wake`;
+    await page.clickText('main [data-activity-drawer="live"] > button', wakeCommand);
+    await page.waitForText("Review release checks");
+    await page.waitFor(`document.querySelector('[data-activity-drawer="live"] button:not([aria-expanded])')?.innerText.includes(${JSON.stringify(wakeCommand)})`, "running command in the expanded wake");
     await send(question);
     await page.waitForSelector("main small button");
     const history = () => runtime.getChatHistory("firstmate");
@@ -94,6 +98,9 @@ try {
     assert.equal(runtime.cards.get(releaseCard)?.result, "Release verified");
     const quiet = history().find((m) => m.fleetWake?.status === "quiet");
     assert.deepEqual(quiet?.tools?.map((tool) => tool.name), ["bash", "bash", "yield"]);
+    await page.waitForSelector('main [data-activity-drawer="history"] > button[aria-expanded=false]');
+    assert.equal(await page.eval(`document.querySelector('main').innerText.includes(${JSON.stringify(wakeCommand)})`), false, "The wake folds away before the queued turn");
+    assert.equal(history().filter((m) => m.role === "assistant").length, 0, "A quiet wake creates no empty reply");
     assert.equal(history().at(-1)?.delivery, undefined);
     assert.equal(history().at(-1)?.text, question);
     assert.deepEqual(runtime.getLiveStream("firstmate").activeTools.map((t) => t.name), ["bash"]);
@@ -108,7 +115,7 @@ try {
     assert(timeline.includes(question) && timeline.indexOf(question) < timeline.indexOf(progress) && timeline.indexOf(progress) < timeline.indexOf(correction) && timeline.indexOf(correction) < timeline.indexOf(answer), timeline);
     assert.doesNotMatch(JSON.stringify(history().slice(history().indexOf(quiet!) + 1)), /Release verified|\/wake\b|"yield"/u);
     if (shots) await page.screenshot(join(shots, "visible-reply.png"));
-    console.log("PASS: Normal chat waits for a hidden card wake to finish, streams separately and accepts visible steers.");
+    console.log("PASS: Normal chat waits for a live card wake to fold away, streams separately and accepts visible steers.");
 
     const { cards } = runtime, handoffs = waitForGate("handoffs");
     const hold = (title: string) => cards.create({ mate: "firstmate", createdBy: "worker:release", initiativeSource: "manual", title, body: "Review the release." }).id;

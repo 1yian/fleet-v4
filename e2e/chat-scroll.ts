@@ -68,9 +68,10 @@ try {
         await floatingDecision.getByRole("button", { name: "Open" }).waitFor();
         const table = page.getByRole("table");
         await table.getByRole("cell", { name: "Release checkpoint 32", exact: true }).waitFor();
-        const wakes = page.locator("[data-activity-drawer] > button");
+        const drawers = page.locator("[data-activity-drawer] > button");
+        const wakes = drawers.filter({ hasText: /^Thinking\d/u });
         await wakes.getByText("Thinking", { exact: true }).waitFor();
-        assert.equal(await wakes.count(), 1, "Only the standalone wakes show Thinking, not the answered decision prompt");
+        assert.equal(await drawers.count(), 2, "The decision prompt and the standalone wakes have separate Thinking drawers");
         const jump = page.getByRole("button", { name: "Jump to latest" });
         const scroller = page.locator(selector);
         await page.evaluate((frame) => {
@@ -214,6 +215,7 @@ try {
           return el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight * 0.8;
         }, selector).catch(async () => assert.fail(`${label}: PageUp did not scroll back one page; ${JSON.stringify(await position())}`));
         await detached();
+        await scrollSettled();
         await jump.press("Enter");
         await atBoundary("jumping after PageUp");
 
@@ -512,6 +514,7 @@ try {
         await page.getByText(settled.text, { exact: true }).waitFor();
         await page.getByText("Live release update 40").waitFor({ state: "detached" });
         assert.equal(await wakes.count(), 0, `${label}: the settled answer replaces the live drawer and its grouped wakes`);
+        assert.equal(await drawers.last().getAttribute("aria-expanded"), "false", `${label}: the settled reply keeps its own Thinking collapsed`);
         await atBoundary();
         if (shots) await page.screenshot({ path: join(shots, `${label}-settled.png`) });
         const shortened = `Shortened below the reading position\n\n\`\`\`text\n${"wide-example-".repeat(20)}\n\`\`\``;

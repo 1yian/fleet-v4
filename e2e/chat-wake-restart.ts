@@ -77,14 +77,21 @@ if (process.argv[2] === "--server") {
   try {
     const port = await listening(), chatUrl = `http://127.0.0.1:${port}/api/chats/firstmate`;
     const read = async () => (await (await fetch(chatUrl)).json()) as { messages: ChatMessage[]; stream: LiveStreamState };
-    const post = async (text: string, whenBusy: "steer" | "followUp") => ((await (await fetch(`${chatUrl}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, whenBusy }) })).json()) as { message: ChatMessage }).message;
+    const post = async (text: string, whenBusy: "steer" | "followUp") => ((await (await fetch(`${chatUrl}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, whenBusy, clientId: crypto.randomUUID().replaceAll("-", "") }) })).json()) as { message: ChatMessage }).message;
     const until = async (check: () => Promise<boolean>, label: string) => {
       for (let i = 0; i < 400; i++) { if (await check()) return; await Bun.sleep(50); }
       throw new Error(`Timed out waiting for ${label}`);
     };
     await wake.wait();
-    assert.equal((await post(question, "steer")).delivery, "followUp", "A message sent during a hidden wake queues behind it");
-    assert.equal((await read()).stream.busy, false);
+    const queued = await post(question, "steer");
+    assert.equal(queued.delivery, "followUp", "A message sent during a live wake queues behind it");
+    const running = (await read()).stream;
+    assert.equal(running.busy, true);
+    const wakeId = (await read()).messages.find((m) => m.fleetWake?.status === "pending")?.id;
+    assert(wakeId, "The live wake has a durable pending row");
+    assert.equal(running.wakeId, wakeId);
+    assert.equal(running.activeTools.at(-1)?.input, `curl -fsS ${wake.url}`);
+    assert.equal(running.input, undefined, "The queued captain message does not own the wake");
     fleet.kill("SIGKILL");
     await fleet.exited;
 
@@ -92,19 +99,24 @@ if (process.argv[2] === "--server") {
     assert.equal(await listening(), port);
     await restartedWake.wait();
     let state = await read();
-    assert.equal(state.stream.busy, false, "A resumed wake stays out of the visible stream while the queued captain message waits");
+    assert.equal(state.stream.busy, true, "The resumed wake streams while the queued captain message waits");
+    assert.equal(state.stream.activeTools.at(-1)?.input, `curl -fsS ${restartedWake.url}`);
+    assert.equal(state.stream.input, undefined, "The resumed wake is not the captain reply");
     assert.equal(state.messages.find((m) => m.text === question)?.delivery, "followUp");
-    assert.equal((await post(correction, "steer")).delivery, "followUp", "A second captain message cannot steer the resumed wake");
+    const corrected = await post(correction, "steer");
+    assert.equal(corrected.delivery, "followUp", "A second captain message cannot steer the resumed wake");
     state = await read();
-    assert.equal(state.stream.busy, false);
+    assert.equal(state.stream.wakeId, wakeId, "The resumed wake keeps its identity");
 
     restartedWake.release();
     await visible.wait();
-    await until(async () => (await read()).stream.busy, "the captain turn to stream");
     state = await read();
+    assert.equal(state.stream.busy, true);
+    assert.equal(state.stream.wakeId, undefined);
+    assert.equal(state.stream.input, corrected.clientId, "The captain turn belongs to the latest queued input");
     assert.equal(state.stream.partialText.includes(progress) || JSON.stringify(state.stream).includes(progress), true, "The captain turn streams visibly");
     assert.deepEqual(state.stream.activeTools.map((tool) => tool.name), ["bash"], "Only the captain turn's tool is visible");
-    assert(!JSON.stringify(state.stream).includes(restartedWake.url), "No wake trace in the visible stream");
+    assert(!JSON.stringify(state.stream).includes(restartedWake.url), "No wake trace in the captain turn");
     assert.equal(state.messages.find((m) => m.text === question)?.delivery, undefined, "The captain message is delivered once its own run starts");
     visible.release();
     await until(async () => { const { messages, stream } = await read(); return !stream.busy && messages.some((m) => m.role === "assistant" && m.text.includes(answer)); }, "the captain reply");

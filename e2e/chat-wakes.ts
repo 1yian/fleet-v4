@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
-import type { ChatMessage } from "../src/harness/runtime.ts";
+import type { ChatMessage, LiveStreamState } from "../src/harness/runtime.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
@@ -13,21 +13,27 @@ import { screenshot } from "./screenshot.ts";
 const shots = process.argv[2];
 const quietThinking = "Checking the refreshed project index.", quietCommand = "printf 'Project index is current'";
 const delivered = "Release checks ready for review", skipped = "Routine noise: check still running";
-const quiet = "Routine housekeeping: refreshed project index", published = "Release artifacts published";
+const quiet = "Routine housekeeping: refreshed project index", published = "The captain handed back the browser. Verify the published release artifacts.";
 const review = "Quiet release review", models = "Quiet model check", followup = "Follow-up release published", late = "Quiet late check", lateCommand = "printf 'Late check'";
 const followupReply = "The follow-up release is ready.";
+const draft = "I will verify the build before reporting back.";
 const reply = "Release checks passed and the build is ready for review.";
+const releaseReply = Promise.withResolvers<void>();
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-wakes-"));
 let cardId: string;
 const start = async () => {
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
+      async *textChunks(text) {
+        yield text;
+        if (text === reply) await releaseReply.promise;
+      },
       scenario(text, round) {
         if (text.startsWith("Fleet inbox") && text.includes(delivered)) inst.cards.addEntry(cardId, { by: "firstmate", kind: "status", text: "Reviewed release checks." });
         if (text.includes("Routine housekeeping") && !round) return fauxAssistantMessage([fauxThinking(quietThinking), fauxToolCall("bash", { command: quietCommand })], { stopReason: "toolUse" });
         if (text.includes(published)) {
-          if (!round) return fauxAssistantMessage([fauxThinking("Verifying the build."), fauxToolCall("bash", { command: "printf 'Build verified'" })], { stopReason: "toolUse" });
+          if (!round) return fauxAssistantMessage([fauxThinking("Verifying the build."), fauxText(draft), fauxToolCall("bash", { command: "printf 'Build verified'" })], { stopReason: "toolUse" });
           return fauxAssistantMessage([fauxThinking("All checks passed."), fauxText(reply)]);
         }
         if (text.includes(followup)) return fauxAssistantMessage([fauxThinking("Confirming the follow-up."), fauxText(followupReply)]);
@@ -80,11 +86,48 @@ try {
     });
     const timeout = setTimeout(() => settled.reject(new Error(`Wake did not settle: ${note}`)), 15_000);
     try {
-      cards.enqueueSystemWake("firstmate", "release.check", note, {}, { terminal: status !== "skipped" });
+      const enqueue = () => cards.enqueueSystemWake("firstmate", note === published ? "browser.done" : "release.check", note, {}, { terminal: status !== "skipped" });
+      if (note === published) {
+        try {
+          await page!.waitFor(`fetch('/api/chats/firstmate').then(r => r.json()).then(({ stream }) => !stream.busy)`, "previous wake stream idle");
+          const liveButton = 'main [data-activity-drawer="live"] > button';
+          const frame = (wakeId: string, updates: Partial<LiveStreamState> = {}) => bus.publish("chat.stream", { stream: { mateId: "firstmate", busy: true, wakeId, partialText: "", activeTools: [], ...updates } });
+          const startedAt = Date.now();
+          frame("before-gap", { startedAt, activeTools: [{ id: "quiet-yield", name: "yield", summary: "yield", input: "", output: "", status: "running", startedAt }] });
+          await page!.clickText(liveButton, "yield");
+          await page!.waitForSelector(`${liveButton}[aria-expanded="true"]`);
+          frame("after-gap");
+          await page!.clickText(`${liveButton}[aria-expanded="false"]`, "Working");
+          await page!.waitForSelector(`${liveButton}[aria-expanded="true"]`);
+          const thought = "Checking a new wake after reconnect.";
+          frame("after-gap", { startedAt, activity: [{ type: "thinking", text: thought }] });
+          await page!.waitForText(thought);
+          enqueue();
+          await page!.clickText(`${liveButton}[aria-expanded="false"]`, "Thinking");
+          await page!.waitForText("Verifying the build.");
+          await page!.clickText(`${expanded} button`, "$ printf 'Build verified'");
+          await page!.waitFor(`Array.from(document.querySelectorAll('main pre')).some(el => !el.closest('[inert]') && el.innerText.trim() === 'Build verified')`, "live wake command output");
+          await page!.waitForText("All checks passed.");
+          const { stream } = await (await fetch(`${fixture!.url}/api/chats/firstmate`)).json() as { stream: LiveStreamState };
+          assert(stream.wakeId && stream.busy, "The browser handback is still active");
+          assert.equal(stream.partialText, "", "The live wake snapshot omits provisional reply text");
+          assert.equal(stream.turnContent, undefined, "The live wake snapshot omits retained reply blocks");
+          const visible = await page!.eval<string>("document.querySelector('main').innerText");
+          assert(!visible.includes(draft) && !visible.includes(reply), "The live drawer shows activity without reply prose");
+        } finally { releaseReply.resolve(); }
+      } else enqueue();
       await settled.promise;
     } finally { clearTimeout(timeout); unsubscribe(); }
   };
   await wake(published, "delivered");
+  await page.waitForText(reply);
+  const replyToggle = 'main [data-transcript-row]:has([aria-label="Copy response"]) [data-activity-drawer="history"] > button';
+  await page.waitFor(`document.querySelectorAll('${replyToggle}').length === 2`, "legacy and new replies show Thinking");
+  assert.equal(await page.eval(`Array.from(document.querySelectorAll('${replyToggle}')).at(-1).getAttribute('aria-expanded')`), "false", "An expanded live wake collapses on reply");
+  await page.eval(`Array.from(document.querySelectorAll('${replyToggle}')).at(-1).click()`);
+  await page.waitForText("All checks passed.");
+  assert.match(await page.eval<string>(`document.querySelector('${expanded}').innerText`), /Verifying the build\.[\s\S]+\$ printf 'Build verified'[\s\S]+All checks passed\./u);
+  await page.clickSelector(`${expanded} > button`);
   await wake(skipped, "skipped");
   await wake(quiet, "quiet");
   await wake(review, "quiet");
@@ -98,11 +141,13 @@ try {
   const verifyCollapsed = async () => {
     await page!.waitForText(reply);
     await page!.waitForText(followupReply);
-    await page!.waitForText("Thinking · 1 step");
+    await page!.waitFor(`Array.from(document.querySelectorAll('${labels}')).at(-1)?.innerText.match(/^Thinking · 1 step\\s*\\d/u)`, "late wake folded into history");
     const drawers = await page!.eval<string[]>(`Array.from(document.querySelectorAll('${labels}'), el => el.innerText)`);
-    assert.equal(drawers.length, 2, "Only the standalone wake groups have drawers");
-    assert.match(drawers[0]!, /^Thinking · 3 steps\s*\d{1,2}:\d{2}/u);
-    assert.match(drawers[1]!, /^Thinking · 1 step\s*\d{1,2}:\d{2}/u);
+    assert.equal(drawers.length, 5, "Three replies with activity and two standalone groups, without empty replies");
+    assert.deepEqual(drawers.slice(0, 2), ["Thinking · 1 step", "Thinking · 1 step"]);
+    assert.match(drawers[2]!, /^Thinking · 3 steps\s*\d{1,2}:\d{2}/u);
+    assert.equal(drawers[3], "Thinking");
+    assert.match(drawers[4]!, /^Thinking · 1 step\s*\d{1,2}:\d{2}/u);
     const lines = await page!.eval<string>("document.querySelector('main').innerText");
     let last = -1;
     for (const line of ["The release is queued.", captain, firstReply, reply, "Thinking · 3 steps", followupReply, "Thinking · 1 step"]) {
@@ -127,10 +172,10 @@ try {
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded} [data-activity-drawer]').length`), 0);
   };
   await verifyCollapsed();
-  await page.clickText(labels, "Thinking · 1 step");
+  await page.clickText(labels, /^Thinking · 1 step\d/u);
   const lateLines = await page.eval<string>(`document.querySelector('${expanded}').innerText`);
   assert(lateLines.includes(late) && lateLines.includes(`$ ${lateCommand}`), `Expected the late wake details: ${lateLines}`);
-  await page.clickText(labels, "Thinking · 1 step");
+  await page.clickSelector(`${expanded} > button`);
   await page.waitFor(`!document.querySelector('main').innerText.includes(${JSON.stringify(late)})`, "late wake details hidden after collapse");
   await verifyCollapsed();
   await expandWakes();
@@ -163,7 +208,7 @@ try {
   assert.equal(await page.eval("innerWidth === 390 && document.documentElement.scrollWidth === innerWidth"), true, "Phone chat fits viewport");
   if (shots) await page.screenshot(join(shots, "after-phone-expanded.png"));
   assert.deepEqual(page.errors, []);
-  console.log("PASS: Replies hide Thinking while standalone wake details remain inspectable after restart and on phones.");
+  console.log("PASS: Live wake Thinking and tool output collapse on reply. Replies and quiet groups remain inspectable after restart and on phones.");
 } finally {
   await page?.close();
   await fixture?.close();
