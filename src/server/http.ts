@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
-import { snapshotCard } from "../board/snapshot.ts";
+import { createCardSnapshotter } from "../board/snapshot.ts";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../config/schema.ts";
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
@@ -84,6 +84,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const notifyCfg = async (kind: string, id?: string) => { await runtime.runDiagnostics(); runtime.bus.publish("config.updated", id ? { kind, id } : { kind }); };
   const sourceChanged = (id: string) => runtime.bus.publish("config.updated", { kind: "source", id });
   const signIn = new AccountSignIn(runtime.router, runtime.scrubber.scrubText);
+  const snapshotCard = createCardSnapshotter();
 
   const voice = voiceService(runtime);
   const trustedVoiceOrigin = (() => { try { const parsed = new URL(process.env.FLEET_VOICE_ORIGIN ?? ""); return parsed.protocol === "https:" || (parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)) ? parsed.origin : undefined; } catch { return undefined; } })();
