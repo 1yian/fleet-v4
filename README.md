@@ -67,9 +67,9 @@ With a [project deploy setting](docs/deploy-watch.md), the merged card enters **
 
 For browser tests or tasks that do not need your logins, ask the worker to run `browser-use`. By default, Fleet starts a disposable headless Chrome on the worker machine. Parallel cards get separate profiles, and Fleet clears each profile when its worker run ends. Worker machines need Python 3.8 or later and either `browser-use` on PATH or `uvx`, which runs Fleet's pinned version. Install Chrome or Chromium on worker machines that run isolated sessions.
 
-For a task that needs your Fleet logins, ask First Mate to opt in with `--shared-browser` on `fleet card create --dispatch`, `fleet card dispatch`, or `fleet card return`. Opt in again on later manual dispatches or returns that need the shared session. The first browser command acquires the lease if the shared session is free. First Mate and other workers requesting the shared session get a busy error while the lease is held. Local and SSH workers use a per-driver CDP capability; SSH workers reach the proxy over a loopback reverse forward. This is not an OS sandbox; only run trusted workers on Fleet machines.
+For a task that needs your Fleet logins, ask First Mate to opt in with `--shared-browser` on `fleet card create --dispatch`, `fleet card dispatch`, or `fleet card return`. Opt in again on later manual dispatches or returns that need the shared session. The worker's first `browser-use` command acquires the lease if the shared session is free, or returns a busy error if First Mate or another worker is driving. Once leased, the session is busy for First Mate and other workers requesting shared access. Local and SSH workers use a per-driver CDP capability; SSH workers reach the proxy over a loopback reverse forward. This is not an OS sandbox; only run trusted workers on Fleet machines.
 
-When a worker needs a sign-in or other manual step, its card waits while you handle the Browser task in Inbox. Choose **Take control** in **Browser**, finish the step, leave the tab you want the worker to use visible, and select **Done (hand back)**. Fleet verifies the visible tab before resuming the same worker. A reply or `fleet card close` cannot complete a browser handoff. The same Browser controls apply to First Mate handoffs.
+Only shared sessions support captain handoff. When a worker requests help with a sign-in or other manual step, its card waits and a Browser task appears in Inbox. Open **Browser** from the task and choose **Take control**. Finish the step, leave the tab you want the worker to use visible, and select **Done (hand back)**. Fleet verifies the visible tab before resuming the same worker. A reply or `fleet card close` cannot complete a browser handoff. The same Browser controls apply to First Mate handoffs.
 
 **Take control** disconnects automation and switches from the active page preview to Chrome's private Xvfb display over SSH, including the toolbar and native dialogs. The Linux Chrome host needs `uv` for the display helper. If handback reports that commands are still settling, dismiss any open dialog and retry **Done (hand back)**. Automation stays blocked until accepted commands settle and handback succeeds. On a phone, taking control resizes the Chrome window to 500 × 900 pixels; use the viewport button to switch between phone and desktop. Select **Zoom in**, then drag to pan. **Esc** and **Done (hand back)** stay outside the browser image. Fleet restores the window on handback.
 
@@ -113,13 +113,15 @@ The suite requires Chrome or Chromium. On macOS, run `bunx playwright install we
 bun run e2e        # builds the web bundle; runs fixture models and browser checks
 bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
 bun run e2e:browser # live takeover check on p620 with SSH to maverick
-bun e2e/crew-browser.ts # live local + SSH worker check on maverick with SSH to p620 (build:web first)
+bun e2e/crew-browser.ts # live local + SSH worker browser check (build:web first)
 bun run e2e:live   # opt in to real model accounts and local discovery
 ```
 
 The suite exercises the HTTP/SSE server, SQLite durable harness, real OptChat folding and `captain_zoom`, Jev wake screening and stale-card resurfacing, Git worktrees and SSH placement with host-pinned resume, `ready-to-merge` mate-authorized landing, secret scrubbing, QuickJS codemode, AXI shims, and the React web UI in real Chrome.
 
-To probe an SSH host in live mode, set `FLEET_E2E_SSH_TARGET` to a target you control. `bun run e2e:live --shots` saves images to a temporary directory; live captures can include personal setup details and should not be committed.
+The worker browser check runs both browser modes locally and over SSH. It needs `browser-use` on the local PATH for its First Mate steps. The SSH target defaults to `p620` and runs the shared Chrome and SSH worker.
+
+Set `FLEET_E2E_SSH_TARGET` to a target you control to override that default or to probe an SSH host in live mode. `bun run e2e:live --shots` saves images to a temporary directory; live captures can include personal setup details and should not be committed.
 
 ## License
 
