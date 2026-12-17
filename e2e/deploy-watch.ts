@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import bundledDeploy from "../docs/fleet-v4-maverick-deploy.json";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
@@ -12,7 +13,7 @@ import { screenshot } from "./screenshot.ts";
 import { CdpPage } from "./cdp.ts";
 
 export async function verifyDeployWatch(root: string, shots: boolean) {
-  const fixture = createGitFixture(root), home = join(fixture.root, "fleet"), source = join(fixture.root, "source");
+  const fixture = createGitFixture(root), home = join(fixture.root, ".fleet-v4"), source = join(fixture.root, "source");
   mkdirSync(source); fixture.init(source); fixture.git(source, "commit", "--allow-empty", "-m", "Initial release");
   let unhealthyAction: "regressed" | "watching" | "done" = "regressed";
   let publishViaOrigin = "";
@@ -59,6 +60,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
 
     const cloneHost = app.runtime.configStore.getLocalHost(), versionFile = join(fixture.root, "gated-version"), checksFile = join(fixture.root, "gated-checks");
     let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), probeCount = 0;
+    release.resolve();
     const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
       probeCount++;
       entered.resolve();
@@ -69,16 +71,22 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
       app.runtime.configStore.upsertHost({ ...cloneHost, heavyCommandSlots: 1 });
       const deploy = { liveVersion: `curl -fsS ${shellQuote(gate.url.href)} >/dev/null && cat ${shellQuote(versionFile)}`, health: `echo health >> ${shellQuote(checksFile)}`, smoke: `echo smoke >> ${shellQuote(checksFile)}`, windowMinutes: 30, timeoutMinutes: 30 };
       await mate("setup", "update-repo", "--id", repo.id, "--deploy", JSON.stringify(deploy));
-      const watches = [];
+      const watches: string[] = [];
       for (const title of ["Deployment check one", "Deployment check two"]) {
         const task = app.runtime.cards.create({ title, body: "Stage release", project: repo.id, mate: "firstmate", state: "queued" });
-        const db = new Database(app.runtime.cards.dbPath, { readonly: true });
+        const db = new Database(app.runtime.cards.dbPath);
         let publishedClaim: unknown;
         const unsubscribe = app.runtime.bus.subscribe(event => {
           if (event.type !== "card.claimed" || event.data.cardId !== task.id) return;
           publishedClaim = db.query("SELECT c.state, e.type FROM cards c JOIN events e ON e.card_id = c.id WHERE c.id = ? AND e.type = 'card.claimed'").get(task.id);
         });
         try {
+          db.run("CREATE TRIGGER reject_claim BEFORE INSERT ON events WHEN NEW.type = 'card.claimed' BEGIN SELECT RAISE(ABORT, 'event unavailable'); END");
+          try {
+            assert.throws(() => app.runtime.cards.claimCard(task.id), /event unavailable/u);
+            assert.deepEqual(db.query("SELECT state, epoch FROM cards WHERE id = ?").get(task.id), { state: "queued", epoch: task.epoch });
+            assert.equal(publishedClaim, undefined);
+          } finally { db.run("DROP TRIGGER reject_claim"); }
           assert.equal((await run(task.id)).workerStatus, "ready-to-merge");
           assert.deepEqual(publishedClaim, { state: "running", type: "card.claimed" }, "Claim and event must be durable when broadcast");
         } finally { unsubscribe(); db.close(); }
@@ -87,11 +95,42 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
         assert.equal(parked.state, "watching");
         watches.push(parked.id);
       }
+      const previousHome = process.env["HOME"]!;
+      const log = join(home, "logs", "deploy.log");
+      mkdirSync(join(home, "logs"), { recursive: true });
+      writeFileSync(log, "Deploying\n");
+      assert.equal(previousHome, join(root, "..", "fixture-home"));
+      const shellHome = join(previousHome, ".fleet-v4");
+      symlinkSync(home, shellHome);
+      process.env["HOME"] = fixture.root;
+      try {
+        await mate("setup", "update-repo", "--id", repo.id, "--deploy", JSON.stringify({ ...deploy, liveVersion: bundledDeploy.liveVersion, health: "true", smoke: "true" }));
+        const task = app.runtime.cards.create({ title: "Deployment log signal", body: "Stage release", project: repo.id, mate: "firstmate", state: "queued" });
+        await run(task.id);
+        await mate("card", "return", task.id, "--approve", "--summary", "Ship approved release");
+        const parked = await run(task.id);
+        await app.runtime.checkDeployments();
+        assert.equal(app.runtime.cards.get(task.id)?.watch?.reason, "pending");
+        const priorProbes = probeCount;
+        const woke = Promise.withResolvers<void>();
+        const unsubscribe = app.runtime.bus.subscribe(event => { if (event.type === "card.queued" && event.data.cardId === task.id) woke.resolve(); });
+        const deadline = setTimeout(() => woke.reject(new Error("Deployment log did not wake the watch before repair polling")), 10_000);
+        try {
+          writeFileSync(log, `Fleet restarted on ${parked.watch!.commit}\n`);
+          await woke.promise;
+        } finally { clearTimeout(deadline); unsubscribe(); }
+        assert.equal(app.runtime.cards.get(task.id)?.watch?.reason, "landed");
+        assert.equal(probeCount, priorProbes, "Deployment log must not probe watches with unrelated live-version commands");
+        app.runtime.cards.cancelCard(task.id, "Verified log signal", "captain");
+        console.log("PASS: Only the matching watch woke from the deployment log before repair polling.");
+      } finally { process.env["HOME"] = previousHome; unlinkSync(shellHome); }
+      rmSync(checksFile, { force: true });
       const sha = fixture.git(repo.path, "rev-parse", "main");
       const snapshots = () => watches.map(id => app.runtime.cards.get(id)!);
       for (const version of [sha, "not-yet-deployed"]) {
         entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>(); probeCount = 0;
         writeFileSync(versionFile, version);
+        const [inFlight, queued] = app.runtime.cards.list({ state: "watching" });
         const sweep = app.runtime.checkDeployments();
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -102,8 +141,8 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
         assert.equal(existsSync(checksFile), false, "An in-flight probe must not start health or smoke after the host is disabled");
         const cards = snapshots();
         assert(cards.every(card => card.state === "watching" && card.watch?.reason === "pending" && card.watch.live === null));
-        if (version === sha) assert.deepEqual(cards.map(card => card.watch?.evidence).sort(), ["", "Deployment machine unavailable"]);
-        else assert(cards.every(card => ["", "Deployment machine unavailable"].includes(card.watch!.evidence)), "A stale result must not overwrite pending evidence");
+        assert.equal(app.runtime.cards.get(queued!.id)?.watch?.evidence, "Deployment machine unavailable");
+        assert.deepEqual(app.runtime.cards.get(inFlight!.id)?.watch, inFlight!.watch, "A stale result must not overwrite pending evidence");
         app.runtime.configStore.upsertHost({ ...cloneHost, heavyCommandSlots: 1 });
       }
       writeFileSync(versionFile, sha);
@@ -426,31 +465,28 @@ done
           app.runtime.configStore.update({ hosts: hosts.filter(host => host.sshTarget) });
         }
         const completed = Promise.withResolvers<void>();
+        let reported: Awaited<ReturnType<typeof run>> | undefined;
         const unsubscribe = app.runtime.bus.subscribe((event) => {
-          if (event.type === "card.entry" && event.data.cardId === task.id && app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:"))) completed.resolve();
+          if (event.data.cardId !== task.id) return;
+          if (event.type === "card.watching") reported = app.runtime.cards.get(task.id) ?? undefined;
+          if (event.type === "card.queued" && mode === "clean") completed.resolve();
+          if (event.type === "card.entry" && app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:"))) completed.resolve();
         });
-        let deployment: ReturnType<typeof setInterval> | undefined;
-        let reported: Awaited<ReturnType<typeof run>>;
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
-          reported = await run(task.id);
-          if (mode === "clean") {
-            deployment = setInterval(() => {
-              if (readFileSync(deployedFile, "utf8").trim() !== before) completed.resolve();
-            }, 25);
-          }
+          await run(task.id);
           if (mode === "other") await app.runtime.stop();
           else await Promise.race([completed.promise, new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error(`Checkout refresh did not finish for ${mode}`)), 15_000); })]);
         } finally {
           clearTimeout(deadline);
-          clearInterval(deployment);
           unsubscribe();
           if (existsSync(offline)) renameSync(offline, source);
         }
         const upstream = fixture.git(source, "rev-parse", base);
         assert.notEqual(upstream, before);
-        assert.equal(reported.state, "watching");
-        assert.equal(reported.watch?.commit, upstream);
+        assert.equal(reported?.state, "watching");
+        assert.equal(reported?.watch?.commit, upstream);
+        assert.equal(app.runtime.cards.get(task.id)?.state, mode === "clean" ? "queued" : "watching");
         const expectedLive = mode === "clean" ? upstream : before;
         assert.equal(fixture.git(live, "rev-parse", base), expectedLive, `Unexpected checkout SHA for ${mode}`);
         assert.equal(readFileSync(deployedFile, "utf8").trim(), expectedLive);
@@ -482,7 +518,6 @@ done
           fixture.git(live, "switch", base);
         } else if (mode === "clean") {
           if (shots) await screenshot(app.server.url.href, resolve("artifacts/p620-merge-watching.png"), `aside [data-card-id="${task.id}"]`);
-          await app.runtime.checkDeployments();
           const landed = app.runtime.cards.get(task.id)!;
           assert.equal(landed.watch?.reason, "landed");
           assert.equal(landed.watch?.live, upstream);

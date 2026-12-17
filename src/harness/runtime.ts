@@ -102,6 +102,7 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
 }
 
 const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, STALE_CARD_SWEEP_MS = 45 * 60_000;
+type DeploySignal = "all" | "pending" | "log" | `watch:${string}`;
 type CardAnswerInput = { readonly promptId?: string; readonly clientId?: string; readonly context?: unknown; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly VisualAnnotation[]; readonly mode?: "iterate" | "resolve" };
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
 const handoffAuthor = (by: string) => by !== "captain" && !by.startsWith("worker:") && !by.startsWith("system:");
@@ -343,7 +344,8 @@ export class FleetRuntime {
     };
   }
 
-  async start(beforeResume?: () => void, scheduling: "automatic" | "manual" = "automatic"): Promise<void> {
+  async start(beforeResume?: () => void, claims: "automatic" | "manual" = "automatic"): Promise<void> {
+    this.chatLog.migrateFirstMate();
     for (const repo of this.configStore.get().repos) {
       const home = this.homeHost(repo);
       if (!home.sshTarget && this.configStore.isManagedRepo(repo)) await protectManagedCheckout(home, repo.path);
@@ -454,18 +456,17 @@ export class FleetRuntime {
       if ((e.type === "card.created" && (e.data.card as Card)?.state === "queued") ||
           e.type === "card.queued" || e.type === "card.held" || e.type === "card.done" ||
           e.type === "card.canceled" || e.type === "card.watching" || e.type === "config.updated") this.scheduleWorkers();
-      if (e.type === "card.watching" && (e.data.card as Card)?.watch?.reason === "pending") this.signalDeployment();
+      if (e.type === "card.watching" && (e.data.card as Card)?.watch?.reason === "pending") void this.checkDeployments(`watch:${e.data.cardId}`);
       if (this.stopped || (e.type !== "card.done" && e.type !== "card.canceled")) return;
       const card = typeof e.data["cardId"] === "string" ? this.cards.get(e.data["cardId"]) : undefined;
       if (card && this.dreaming.recordCardClosed(card.mate, this.dreamEveryNCards)) this.scheduleMateDream(card.mate);
     });
     this.stopGrouping = new InitiativeGrouping(this.cards, this.decisions, this.router, this.bus, this.scrubber).start();
     this.cleanOldAttachments();
-    if (scheduling === "automatic") {
-      this.pollTimer = setInterval(() => { void this.tick(); }, this.pollIntervalMs);
-      this.scheduleWorkers();
-      this.signalDeployment();
-    }
+    this.pollTimer = setInterval(() => { void this.tick(); }, this.pollIntervalMs);
+    this.automaticClaims = claims === "automatic";
+    this.scheduleWorkers();
+    void this.checkDeployments("pending");
   }
 
   getRegisteredTools = (role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] => this.roleToolNames[role];
@@ -625,7 +626,7 @@ export class FleetRuntime {
             if (!this.configStore.isManagedRepo(repo)) return;
             const result = await fetchOriginBase(repo, host, true);
             if (!result.ok) throw new Error(result.reason);
-            this.signalDeployment();
+            void this.checkDeployments(`watch:${card.id}`);
           }).catch((err: unknown) => {
             this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(err instanceof Error ? err.message : String(err))}` });
           }).catch((err: unknown) => { this.bus.publish("deploy.error", { reason: this.scrub(String(err)) }); })
@@ -1698,20 +1699,19 @@ export class FleetRuntime {
   private nextDeployCheck = 0;
   private stopDeployLog?: () => void;
   private deploySweep?: Promise<void>;
-  private deployRequest?: "pending" | "all";
+  private deploySignals = new Set<DeploySignal>();
   private deployError = (error: unknown) => { this.bus.publish("deploy.error", { reason: this.scrub(String(error)) }); };
-  private signalDeployment = () => { if (this.pollTimer) void this.checkDeployments(true); };
 
-  checkDeployments(pendingOnly = false): Promise<void> {
+  checkDeployments(signal: DeploySignal = "all"): Promise<void> {
     if (this.stopped || this.draining) return Promise.resolve();
-    if (this.deployRequest !== "all") this.deployRequest = pendingOnly ? "pending" : "all";
+    this.deploySignals.add(signal);
     if (this.deploySweep) return this.deploySweep;
     const sweep = Promise.resolve().then(async () => {
       try {
-        while (this.deployRequest && !this.stopped && !this.draining) {
-          const pending = this.deployRequest === "pending";
-          this.deployRequest = undefined;
-          await this.inspectDeployments(pending);
+        while (this.deploySignals.size && !this.stopped && !this.draining) {
+          const signals = this.deploySignals;
+          this.deploySignals = new Set();
+          await this.inspectDeployments(signals);
         }
       } catch (error) { this.deployError(error); }
       finally { this.deploySweep = undefined; this.backgroundTicks.delete(sweep); }
@@ -1727,23 +1727,25 @@ export class FleetRuntime {
     else this.cards.wakeWatch(card, { ...watch, reason: "timeout", evidence: `Expected ${watch.commit} or descendant. Deployment machine unavailable.` });
   }
 
-  private async inspectDeployments(pendingOnly: boolean) {
-    const checks = [];
+  private async inspectDeployments(signals: Set<DeploySignal>) {
+    const checks = [], pendingOnly = !signals.has("all");
     let watchLog = false;
     for (const card of this.cards.list({ state: "watching" })) {
       const watch = card.watch;
       if (!watch || (pendingOnly && watch.endsAt !== null)) continue;
       const target = this.deployTarget(card.project);
+      const usesLog = !!target && !target.host.sshTarget && watch.endsAt === null && usesBundledDeployLog(this.configStore.fleetHome, watch.config.liveVersion);
+      watchLog ||= usesLog;
+      if (pendingOnly && !signals.has("pending") && !signals.has(`watch:${card.id}`) && !(signals.has("log") && usesLog)) continue;
       if (!target) { this.unavailableDeployment(card, watch); continue; }
       const id = card.id, host = target.host;
-      if (!host.sshTarget && watch.endsAt === null && usesBundledDeployLog(this.configStore.fleetHome, watch.config.liveVersion)) watchLog = true;
       checks.push({ host, run: async () => {
         if (this.stopped || this.draining) return;
         const live = this.cards.get(id), currentWatch = live?.watch;
-        if (live?.state !== "watching" || !currentWatch || (pendingOnly && currentWatch.endsAt !== null)) return;
+        if (live?.state !== "watching" || !currentWatch || live.epoch !== card.epoch || currentWatch.commit !== watch.commit || (pendingOnly && currentWatch.endsAt !== null)) return;
         const current = this.deployTarget(live.project);
         if (!current) { this.unavailableDeployment(live, currentWatch); return; }
-        if (current.host.id !== host.id) return;
+        if (current.key !== target.key) return;
         const isCurrent = () => !this.stopped && !this.draining && this.deployTargetUnchanged(live, current.key);
         const res = await inspectDeploy(currentWatch, deployCheck(current.host, current.path, isCurrent), this.scrub);
         if (!res || !isCurrent()) return;
@@ -1751,9 +1753,9 @@ export class FleetRuntime {
         else this.cards.updateWatch(live, res.watch);
       } });
     }
-    if (watchLog && this.pollTimer) this.stopDeployLog ??= watchDeployLog(this.configStore.fleetHome, this.signalDeployment);
+    if (watchLog && this.pollTimer) this.stopDeployLog ??= watchDeployLog(this.configStore.fleetHome, () => void this.checkDeployments("log"));
     else { this.stopDeployLog?.(); this.stopDeployLog = undefined; }
-    await runDeployChecks(checks, this.deployError);
+    await runDeployChecks(checks, id => this.configStore.get().hosts.find(host => host.id === id)?.heavyCommandSlots ?? 1, this.deployError);
   }
 
   private async tick(): Promise<void> {
@@ -1813,9 +1815,10 @@ export class FleetRuntime {
     this.scheduleWorkers();
   }
 
+  private automaticClaims = false;
   private workerDrainPending = false;
   private scheduleWorkers() {
-    if (!this.pollTimer || this.workerDrainPending || this.stopped || this.draining) return;
+    if (!this.automaticClaims || this.workerDrainPending || this.stopped || this.draining) return;
     this.workerDrainPending = true;
     queueMicrotask(() => {
       this.workerDrainPending = false;
@@ -1839,20 +1842,24 @@ export class FleetRuntime {
     return slots;
   }
 
-  private drainWorkers() {
+  private workerCapacity() {
     const slots = new Map(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => [h.id, h.maxConcurrentWorkers]));
     let unplaced = 0;
     for (const { host } of this.occupiedSlots().values()) {
       if (!host) unplaced++;
       else if (slots.has(host)) slots.set(host, Math.max(0, slots.get(host)! - 1));
     }
+    return { slots, remaining: [...slots.values()].reduce((sum, n) => sum + n, 0) - unplaced };
+  }
+
+  private drainWorkers() {
+    const { slots, remaining } = this.workerCapacity();
     const now = Date.now(), skip = [...this.activeWorkers.keys()];
     for (const [id, until] of this.placementRetries) {
       if (until > now) skip.push(id);
       else this.placementRetries.delete(id);
     }
-    let remaining = [...slots.values()].reduce((sum, n) => sum + n, 0) - unplaced;
-    while (remaining-- > 0) {
+    for (let i = 0; i < remaining; i++) {
       const available = [...slots.keys()].filter((id) => slots.get(id)! > 0);
       const next = this.cards.claimNextQueued(available, WORKER_ACTIVE_LEASE_MS, skip);
       if (!next) break;
@@ -2044,8 +2051,11 @@ export class FleetRuntime {
         const stopped = latest?.report.status === "stopped" && card.holder === card.mate && card.holder !== "captain" && !card.snoozeUntil && !card.watch;
         if (stopped) this.cards.queue(cardId, { resetAttempts: true, holder: "worker" });
         if (stopped || card.state === "queued") {
-          const claimed = this.cards.claimCard(cardId);
-          if (claimed) void this.runWorkerCard(claimed);
+          const { slots, remaining } = this.workerCapacity();
+          if (remaining > 0 && (!card.host || slots.get(card.host))) {
+            const claimed = this.cards.claimCard(cardId);
+            if (claimed) void this.runWorkerCard(claimed);
+          }
         }
       }
     }
@@ -2183,7 +2193,7 @@ export class FleetRuntime {
     return new Map(checked.flatMap(({ host, key }, i) => ready[i] && key ? [[host.id, key] as const] : []));
   }
 
-  private async placeWorker(card: Card, repo: RepoConfig) {
+  private async placeWorker(card: Card, repo: RepoConfig, restored: boolean) {
     const readyKeys = this.cards.get(card.id)?.worktreePath ? new Map<string, string>() : await this.readyHosts(repo);
     const run = this.placementLock.then(async (): Promise<{ readonly card: Card; readonly target: ExecutionTarget } | null> => {
       const live = this.cards.get(card.id);
@@ -2193,7 +2203,7 @@ export class FleetRuntime {
         const bound = this.executionTarget(live);
         if (!bound || !bound.host.enabled || !(await probeHost(bound.host)).reachable || this.targetStale(bound)) return null;
         const current = this.cards.get(card.id), host = this.configStore.get().hosts.find(h => h.id === bound.host.id);
-        return !this.stopped && current?.state === live.state && current.epoch === live.epoch && current.host === live.host && current.worktreePath === live.worktreePath && host?.enabled && hasSlot(host) ? { card: current, target: bound } : null;
+        return !this.stopped && current?.state === live.state && current.epoch === live.epoch && current.host === live.host && current.worktreePath === live.worktreePath && host?.enabled && (restored || hasSlot(host)) ? { card: current, target: bound } : null;
       }
       const stillReady = (h: HostConfig) => h.enabled && readyKeys.get(h.id) === this.liveReviewKey(repo.id, h.id);
       const eligible = this.configStore.get().hosts.filter(stillReady);
@@ -2230,7 +2240,7 @@ export class FleetRuntime {
     try {
       const canonical = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!canonical) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
-      const placement = await this.placeWorker(card, canonical);
+      const placement = await this.placeWorker(card, canonical, restored);
       if (!placement) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
       const { target } = placement, { host, home, key: reviewed } = target;
       card = workspace = await this.settleRename(card.id, target) ?? placement.card;

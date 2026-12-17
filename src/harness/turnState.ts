@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -17,24 +17,34 @@ export class ChatLog {
   private readonly saved = new Map<string, { positions: number[]; rows: Map<number, ChatMessage> }>();
   readonly histories = new Map<string, ChatMessage[]>();
 
-  constructor(dir: string) {
+  constructor(private readonly dir: string) {
     mkdirSync(dir, { recursive: true });
-    this.db = new Database(join(dir, "history.sqlite"), { create: true });
+    const path = join(dir, "history.sqlite");
+    closeSync(openSync(path, "a", 0o600));
+    for (const file of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(file)) chmodSync(file, 0o600);
+    this.db = new Database(path);
     this.db.run(`PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS messages (mate TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (mate, position))`);
-    const legacy = join(dir, "firstmate.json");
-    if (!existsSync(legacy)) return;
+  }
+
+  migrateFirstMate() {
+    const legacy = join(this.dir, "firstmate.json");
+    const existing = this.db.query("SELECT 1 FROM messages WHERE mate = 'firstmate' LIMIT 1");
+    if (!existsSync(legacy) || existing.get()) return;
     const raw = readFileSync(legacy, "utf8");
     let history: ChatMessage[];
     try { history = JSON.parse(raw) as ChatMessage[]; } catch { return; }
     if (!Array.isArray(history)) return;
     const migrated = this.db.transaction(() => {
-      if (this.db.query("SELECT 1 FROM messages WHERE mate = 'firstmate' LIMIT 1").get()) return false;
+      if (existing.get()) return false;
       const insert = this.db.query("INSERT INTO messages (mate, position, payload) VALUES ('firstmate', ?, ?)");
       for (const [position, message] of history.entries()) insert.run(position, JSON.stringify(message));
       return true;
     })();
-    if (migrated) unlinkSync(legacy);
+    if (!migrated) return;
+    this.histories.delete("firstmate");
+    this.saved.delete("firstmate");
+    try { unlinkSync(legacy); } catch {}
   }
 
   history(mate: string): ChatMessage[] {

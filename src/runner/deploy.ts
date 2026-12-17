@@ -16,7 +16,7 @@ export function watchDeployLog(home: string, signal: () => void) {
   return () => unwatchFile(path, changed);
 }
 
-export async function runDeployChecks(checks: { host: HostConfig; run: () => Promise<void> }[], failed: (error: unknown) => void) {
+export async function runDeployChecks(checks: { host: HostConfig; run: () => Promise<void> }[], slots: (id: string) => number, failed: (error: unknown) => void) {
   const groups = new Map<string, typeof checks>();
   for (const check of checks) {
     const group = groups.get(check.host.id);
@@ -24,15 +24,16 @@ export async function runDeployChecks(checks: { host: HostConfig; run: () => Pro
     else groups.set(check.host.id, [check]);
   }
   const workers: Promise<void>[] = [];
-  for (const queue of groups.values()) {
-    const jobs = queue.values();
+  for (const [id, queue] of groups) {
+    const jobs = queue.values(), count = Math.min(queue.length, slots(id));
+    let active = count;
     const run = async () => {
       for (const check of jobs) {
         try { await check.run(); } catch (error) { failed(error); }
+        if (active > slots(id)) { active--; return; }
       }
     };
-    const slots = Math.min(queue.length, queue[0]!.host.heavyCommandSlots);
-    for (let i = 0; i < slots; i++) workers.push(run());
+    for (let i = 0; i < count; i++) workers.push(run());
   }
   await Promise.all(workers);
 }
