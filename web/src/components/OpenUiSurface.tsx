@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { BuiltinActionType, Renderer, type ActionEvent } from "@openuidev/react-lang";
+import { CheckCircle2, Lock } from "lucide-react";
+import { ACTION_STEPS, BuiltinActionType, Renderer, type ActionEvent, type ActionPlan } from "@openuidev/react-lang";
 import { ThemeProvider } from "@openuidev/intelligent-ui-library";
 import { fleetOpenUiLibrary, parseOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { runLibraryAction } from "../../../src/ui/actions.ts";
@@ -11,13 +12,24 @@ import "../intelligent-ui-theme.css";
 type UiState = Record<string, unknown>;
 export type OpenUiReply = { message: string; context?: unknown; uiState: UiState; annotations: VisualAnnotation[] };
 const noState: UiState = {};
+const reviewLibrary = fleetOpenUiLibrary.extend({ components: { override: [
+  "Input", "TextArea", "Select", "SegmentedControl", "Slider", "Checkbox", "RadioGroup", "DatePicker", "Button", "IconButton", "Pressable",
+].map((name) => {
+  const binding = fleetOpenUiLibrary.components[name]!, Control = binding.component;
+  return { ...binding, component: (args: Parameters<typeof Control>[0]) => {
+    const action = args.props.action as ActionPlan | undefined;
+    const control = <Control {...args} />;
+    if (action?.steps?.length && action.steps.every((step) => step.type === ACTION_STEPS.OpenUrl || (step.type === "custom_action" && step.name === "CopyToClipboard"))) return control;
+    return <fieldset disabled inert className="contents [&_button]:opacity-50">{control}</fieldset>;
+  } };
+}) } });
 const pauseOnUnmount = (node: HTMLDivElement | null) => {
   if (node) return () => node.querySelectorAll<HTMLMediaElement>("video, audio").forEach((el) => el.pause());
 };
 const themeMode = () => document.documentElement.classList.contains("dark") ? "dark" as const : "light" as const;
 
-export function OpenUiSurface({ response, isStreaming, inert, uiState = noState, onStateChange, onReply, frame, footer, managedState, pins: controlledPins }: {
-  response: string; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
+export function OpenUiSurface({ response, isStreaming, inert, reviewStatus, uiState = noState, onStateChange, onReply, frame, footer, managedState, pins: controlledPins }: {
+  response: string; reviewStatus?: "Already answered" | "Read only"; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
   onReply?: (reply: OpenUiReply) => Promise<void>;
   frame?: (body: ReactNode, annotate: ReactNode) => ReactNode;
   footer?: (pins: VisualAnnotation[], snapshot: () => UiState) => ReactNode;
@@ -76,11 +88,15 @@ export function OpenUiSurface({ response, isStreaming, inert, uiState = noState,
     if (event.type === BuiltinActionType.ContinueConversation) send(event.humanFriendlyMessage, (event.params as { context?: unknown }).context, event.formState);
   };
   const toggle = canAnnotate && <AnnotateToggle enabled={annotateMode} onChange={(next) => { if (!next) cancelPin(); setAnnotateMode(next); }} />;
+  const StatusIcon = reviewStatus === "Already answered" ? CheckCircle2 : Lock;
   const content = <>
+    {reviewStatus && <div role="status" className="flex items-center gap-2 rounded-lg bg-[var(--bg-elevated)] px-3 py-2 text-[13px] font-medium text-[var(--text-secondary)]">
+      <StatusIcon className="size-4" />{reviewStatus}
+    </div>}
     <div {...annotator.bindings} data-fleet-openui inert={frozen || undefined} className="relative min-w-0">
       <div data-theme={theme} ref={pauseOnUnmount}>
         <ThemeProvider mode={theme}>
-          <Renderer response={response} library={fleetOpenUiLibrary} isStreaming={isStreaming} initialState={state} onStateUpdate={update} onAction={action} />
+          <Renderer key={reviewStatus && initialStateKey} response={response} library={reviewStatus ? reviewLibrary : fleetOpenUiLibrary} isStreaming={isStreaming} initialState={state} onStateUpdate={update} onAction={action} />
         </ThemeProvider>
       </div>
       {active && annotator.overlay}

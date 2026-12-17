@@ -17,6 +17,7 @@ interface Props {
   card: Card; onDismiss?: () => void; onRefresh: () => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
+  submittedState?: Record<string, unknown>;
   navigation?: CardNavigation;
   onOpenCard?: (cardId: string) => void;
 }
@@ -41,7 +42,7 @@ export function DecisionCardSurface(props: Props) {
 
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
 
-function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, navigation, onOpenCard }: Props) {
+function CardPrompt({ card, submittedState, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, navigation, onOpenCard }: Props) {
   const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId(), snoozeId = useId();
   const composer = useComposerDraft(draftKey), { draft } = composer;
   const deferring = useContext(DeferringCards).has(card.id);
@@ -54,7 +55,18 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
   const held = isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
   useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
-  const uiState = cardUiState(card, draft);
+  const modalReview = Boolean(onDismiss && !held && card.cardUi?.openui && promptId);
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof api.getCardDetail>>>();
+  const program = card.cardUi?.openui;
+  useEffect(() => {
+    if (!modalReview) return;
+    let active = true;
+    void api.getCardDetail(card.id).then((detail) => { if (active) setSnapshot(detail); }, () => {});
+    return () => { active = false; };
+  }, [modalReview, card.id, program]);
+  const answer = submittedState ?? (snapshot?.card.cardUi?.promptId === promptId && snapshot?.card.cardUi?.openui === program ? snapshot?.submittedState : undefined)
+    ?? (program && program === card.plan?.openui ? card.plan.uiState : undefined);
+  const uiState = held ? cardUiState(card, draft) : answer ?? card.cardUi?.uiState;
   const edit = (patch: Record<string, unknown>) => {
     if (!held) return;
     const id = nextFormEditId();
@@ -111,7 +123,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     },
     secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
   } : {}}>
-    <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState
+    <OpenUiSurface reviewStatus={held ? undefined : answer ? "Already answered" : "Read only"} response={response} uiState={uiState} onStateChange={edit} managedState
       pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }}
       frame={frame} onReply={held ? send : undefined} footer={(pins, snapshot) => <>
         {held && <>

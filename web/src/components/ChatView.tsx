@@ -457,6 +457,13 @@ export function ChatView(p: ChatProps) {
     if (vp) stick.scrollTop = vp.scrollHeight;
     void scrollToBottom("instant");
   }, [scrollRef, scrollToBottom, stick]);
+  const [followSubmission, setFollowSubmission] = useState(false);
+  useLayoutEffect(() => {
+    if (followSubmission) {
+      jumpToLatest();
+      setFollowSubmission(false);
+    }
+  }, [followSubmission, jumpToLatest]);
   const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
   const stopChat = p.onStop ?? defaultStop;
   useEffect(() => {
@@ -584,6 +591,6 @@ export function ChatView(p: ChatProps) {
       {isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
   </ThreadPrimitive.Root></FleetOpenUiHost.Provider>
-    {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <DecisionCardSurface card={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={onCardRefresh} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}
+    {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <DecisionCardSurface card={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={() => { setFollowSubmission(true); return onCardRefresh(); }} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}
   </AssistantRuntimeProvider>;
 }

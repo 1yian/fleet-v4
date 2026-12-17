@@ -44,6 +44,8 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
       if (text === "Show the conditional") return fauxAssistantMessage('$show = true\nroot = $show ? Title("Conditional ready") : Title("Conditional waiting")');
       if (text === "Show the release review") return fauxAssistantMessage(`root = Col([Markdown("Here is the live release review."), CardEmbed(${JSON.stringify(cardId)})])`);
       if (text.startsWith("Use this reviewer count") || text.startsWith("Captain message from card ")) {
+        if (text.includes("Confirm zone")) return fauxAssistantMessage(markdownOpenUi("Zone confirmed."));
+        if (text.includes("Explain this zone")) return fauxAssistantMessage(markdownOpenUi("Zone feedback noted."));
         seen.push(text);
         return fauxAssistantMessage(markdownOpenUi("Received and recorded."));
       }
@@ -232,6 +234,10 @@ try {
   const plan = page.locator("details").filter({ hasText: "Approved Plan" });
   await plan.locator("summary").click();
   await plan.getByText("Approved selections").waitFor();
+  await plan.getByText("Already answered").waitFor();
+  assert(await plan.locator('input[type="radio"]').nth(1).isChecked());
+  assert(await plan.getByText("Confirm release").isDisabled());
+  await plan.locator("video").evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); el.pause(); });
   assert.equal(await plan.getByRole("button", { name: "Expand" }).count(), 0, "Approved plans stay inline");
   const secretProgram = 'root = Col([Markdown("Paste the deployment token."), SecretInput("global", "DEMO_INPUT", "Deployment token")])';
   const secretEmitted = await runtime.executeAxi(token, ["card", "create", "--title", "Deployment token", "--ask", "--openui", secretProgram]);
@@ -371,6 +377,45 @@ try {
   writeFileSync(bare, 'root = Col([Markdown("An extensionless program file.")])');
   const fromBare = await runtime.executeAxi(token, ["card", "create", "--title", "Extensionless program", "--ask", "--file", bare]);
   assert.equal(fromBare.exitCode, 0, "A readable program file is validated by content, not by its suffix");
+  const zone = runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Deployment zone", body: "Select a zone." });
+  runtime.cards.hold(zone.id, "captain", { by: "firstmate", cardUi: {
+    uiState: {}, openui: '$zone = ""\nroot = Col([Title("Choose a zone"), RadioGroup($zone, ["East", "West"], "Zone", "pills"), Button("Confirm zone"), Button("Zone details", @OpenUrl("https://example.invalid/notes"))])',
+  } });
+  const checkpoints = Array.from({ length: 36 }, (_, i) => [`Check ${i}`, "Ready"]);
+  runtime.getChatHistory("firstmate").push({ id: "zone-review", mateId: "firstmate", role: "assistant", ts: Date.now(), text: `root = Col([CardEmbed("${zone.id}"), Table(["Check", "Status"], ${JSON.stringify(checkpoints)})])` });
+  await page.goto(url);
+  const openZone = page.getByRole("article", { name: zone.title }).getByRole("button", { name: "Open" });
+  const modal = page.getByRole("dialog", { name: zone.title });
+  for (const annotate of [true, false]) {
+    await openZone.click();
+    await modal.getByText("Choose a zone").waitFor();
+    if (annotate) {
+      await modal.getByRole("switch", { name: "Annotate" }).click();
+      await modal.getByText("Choose a zone").click();
+      await page.getByRole("textbox", { name: "Annotation comment" }).fill("Explain this zone");
+      await page.getByRole("button", { name: "Add pin" }).click();
+      await modal.getByRole("button", { name: "Send", exact: true }).click();
+    } else {
+      await modal.getByText("West").click();
+      await modal.getByText("Confirm zone").click();
+    }
+    await modal.waitFor({ state: "hidden" });
+    await page.getByText(annotate ? "Zone feedback noted." : "Zone confirmed.").waitFor();
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".fleet-chat .overflow-y-auto.overscroll-y-none")!;
+      return !document.getElementById("root")!.inert && el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+    });
+  }
+  await openZone.click();
+  await modal.getByText("Already answered").waitFor();
+  assert(await modal.locator('input[type="radio"]').nth(1).isChecked());
+  assert(await modal.locator('input[type="radio"]').first().isDisabled());
+  assert(await modal.getByText("Confirm zone").isDisabled());
+  const [details] = await Promise.all([context.waitForEvent("page"), modal.getByText("Zone details").click()]);
+  await details.close();
+  await modal.getByRole("button", { name: "Inspect" }).click();
+  await page.getByText("Already answered").waitFor();
+  assert(await page.getByRole("article", { name: zone.title }).getByText("Confirm zone", { exact: true }).isDisabled());
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, attachment images, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {

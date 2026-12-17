@@ -207,7 +207,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/cards\/([^/]+)(?:\/(summary|diff|worker-logs))?$/u, async ({ m }) => {
       const id = dec(m), card = runtime.cards.get(id); if (!card) return notFound("Card not found");
       if (m[2] === "worker-logs") return json({ workerLogs: runtime.getWorkerLogs(id) });
-      const sum = () => ({ card, entries: runtime.cards.listEntries(id, true), initiative: card.initiativeId ? runtime.cards.getInitiative(card.initiativeId) : null, needsCards: card.needs.map((n) => runtime.cards.get(n)).filter((c): c is NonNullable<typeof c> => Boolean(c)), unblocksCards: runtime.cards.listDependents(id) });
+      const sum = () => {
+        const entries = runtime.cards.listEntries(id, true), promptId = card.cardUi?.promptId;
+        const decision = promptId && entries.findLast((e) => e.by === "captain" && e.kind === "decision" && e.meta?.promptId === promptId);
+        const snapshot = decision ? runtime.cards.decisionSnapshot(decision.id) : undefined;
+        const submittedState = snapshot && snapshot.openui === card.cardUi?.openui ? snapshot.state ?? {} : undefined;
+        return { card, entries, submittedState, initiative: card.initiativeId ? runtime.cards.getInitiative(card.initiativeId) : null, needsCards: card.needs.map((n) => runtime.cards.get(n)).filter((c): c is NonNullable<typeof c> => Boolean(c)), unblocksCards: runtime.cards.listDependents(id) };
+      };
       if (m[2] === "summary") return json(sum());
       const repo = card.project ? runtime.configStore.getRepo(card.project) : undefined;
       const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", runtime.configStore.getHost(card.host ?? repo?.cloneHostId)) : null;
