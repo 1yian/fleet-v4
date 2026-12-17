@@ -14,7 +14,7 @@ import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi, openUiText } from "../../../src/ui/openIntelligentUi.tsx";
 import { CardHeading, DecisionCardSurface } from "./DecisionCardSurface.tsx";
-import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot } from "./ui.tsx";
+import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot, WorkingSignal } from "./ui.tsx";
 import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
 
 interface ChatProps {
@@ -85,8 +85,9 @@ const provisionalComponents: StreamdownProps["components"] = {
   img: ({ node: _node, alt }) => alt ? <span className="text-[var(--text-muted)]">{alt}</span> : null,
 };
 
+const wordReveal = { duration: 155, stagger: 16, maxBacklogMs: 80 };
 const MarkdownProse = memo(function MarkdownProse({ text, streaming = false, provisional = false }: { text: string; streaming?: boolean; provisional?: boolean }) {
-  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} parseIncompleteMarkdown={streaming}>{displayCardRefs(text)}</Streamdown>;
+  return <Streamdown className="fleet-prose" components={provisional ? provisionalComponents : markdownComponents} controls={false} linkSafety={{ enabled: false }} isAnimating={streaming} animated={streaming && wordReveal} parseIncompleteMarkdown={streaming}>{displayCardRefs(text)}</Streamdown>;
 });
 
 function ToolDetails({ tool }: { tool: ChatToolTrace }) {
@@ -180,7 +181,7 @@ function ActivityDrawer({ background = [], trace, mateName, live, localClock, th
   });
   return <div data-activity-drawer={live ? "live" : "history"} className={trace ? "mb-2.5" : undefined}>
     <button type="button" onClick={toggle} aria-expanded={open} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-left text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer ${time ? "w-[calc(100%+1.25rem)]" : "max-w-full"}`}>
-      {live ? <StatusDot tone="brand" pulse /> : <Chevron open={open} />}
+      {live ? <WorkingSignal /> : <Chevron open={open} />}
       <ShimmerText active={Boolean(live)} className="truncate">{label}</ShimmerText>
       {live && <Chevron open={open} />}
       {time && <span className="ml-auto max-w-[52%] shrink-0 truncate pl-1.5 text-[11.5px] font-normal tabular-nums">{time}</span>}
@@ -409,15 +410,14 @@ export function ChatView(p: ChatProps) {
     void onEarlier(mateId).then(() => setFailedPage(undefined), () => setFailedPage({ load: onEarlier, head: historyHead })).finally(() => { loadingEarlier.current = false; });
   }, [hasEarlier, onEarlier, mateId, historyHead, earlierFailed]);
   const { scrollRef, contentRef, scrollToBottom, state: stick } = useStickToBottom({ initial: "instant", resize: "instant", nearBottomOffset: 47 });
-  const [scrolled, setScrolled] = useState(false), [viewportNearBottom, setViewportNearBottom] = useState(true);
+  const [scrolled, setScrolled] = useState(false);
   useLayoutEffect(() => {
     const vp = scrollRef.current, content = contentRef.current;
     if (!vp || !content) { setScrolled(false); return; }
     void scrollToBottom("instant");
     const observer = new ResizeObserver((entries) => {
-      if (stick.isAtBottom && entries.some((entry) => entry.target === vp)) void scrollToBottom({ animation: "instant", preserveScrollPosition: true, wait: true });
+      if (stick.isAtBottom && entries.some((entry) => entry.target === vp)) stick.scrollTop = stick.calculatedTargetScrollTop;
       setScrolled(vp.scrollTop > 4);
-      setViewportNearBottom(stick.isNearBottom);
     });
     observer.observe(vp);
     observer.observe(content);
@@ -449,15 +449,14 @@ export function ChatView(p: ChatProps) {
   }, [isEmpty, scrollRef, contentRef, stick]);
   const onTranscriptScroll = (vp: HTMLDivElement) => {
     setScrolled(vp.scrollTop > 4);
-    setViewportNearBottom(stick.isNearBottom);
     if (vp.scrollTop < 240 && !stick.isNearBottom) loadEarlier();
   };
-  const showScrollBottom = !stick.isAtBottom && !viewportNearBottom;
+  const showScrollBottom = !stick.isAtBottom;
   const jumpToLatest = useCallback(() => {
     const vp = scrollRef.current;
-    vp?.scrollTo({ top: vp.scrollHeight, behavior: "instant" });
+    if (vp) stick.scrollTop = vp.scrollHeight;
     void scrollToBottom("instant");
-  }, [scrollRef, scrollToBottom]);
+  }, [scrollRef, scrollToBottom, stick]);
   const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
   const stopChat = p.onStop ?? defaultStop;
   useEffect(() => {
@@ -472,7 +471,17 @@ export function ChatView(p: ChatProps) {
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
   const [sendError, setSendError] = useState<string>();
   const { onSend, retryClientId } = p;
+  const dock = useRef<HTMLDivElement>(null), launchTop = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const top = launchTop.current;
+    launchTop.current = undefined;
+    const form = dock.current?.querySelector("form");
+    if (!form || top === undefined || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const offset = top - form.getBoundingClientRect().top;
+    form.animate([{ translate: `0 ${offset}px` }, { translate: "0 0" }], { duration: 360, easing: "cubic-bezier(.22,.8,.2,1)" });
+  }, [isEmpty]);
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
+    if (isEmpty) launchTop.current = dock.current?.querySelector("form")?.getBoundingClientRect().top;
     jumpToLatest();
     const clientId = retryClientId?.(text, attachments?.map((file) => file.id)) ?? newChatClientId(), started = performance.now();
     const message = { id: clientId, clientId, mateId, role: "user", text: attachedText(text, attachments ?? []), attachments, ts: Date.now() } as const;
@@ -485,7 +494,7 @@ export function ChatView(p: ChatProps) {
       setOptimistic((prev) => prev.filter((send) => send.message.clientId !== clientId));
       throw error;
     }
-  }, [mateId, onSend, retryClientId, p.streamKey, jumpToLatest]);
+  }, [mateId, onSend, retryClientId, p.streamKey, jumpToLatest, isEmpty]);
   const draftComposer = useComposerDraft(composerKey);
   const submitDraft = (text: string) => {
     const sent = draftComposer.getSnapshot();
@@ -543,7 +552,7 @@ export function ChatView(p: ChatProps) {
         )}
       </header>
     )}
-    <div className={`flex min-h-0 flex-1 flex-col ${isEmpty ? "fleet-view-enter items-center justify-center gap-6 overflow-y-auto px-5 pb-14 sm:px-7" : ""}`}>
+    <div className={`flex min-h-0 flex-1 flex-col ${isEmpty ? "fleet-welcome items-center justify-center gap-6 overflow-y-auto px-5 pb-14 sm:px-7" : ""}`}>
       {isEmpty ? (
         p.emptyState !== undefined ? p.emptyState : (
           <div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center">
@@ -558,7 +567,7 @@ export function ChatView(p: ChatProps) {
           </div>
         )
       ) : <ThreadPrimitive.Viewport ref={scrollRef} autoScroll={false} scrollToBottomOnRunStart={false} scrollToBottomOnInitialize={false} scrollToBottomOnThreadSwitch={false} onScroll={(e) => onTranscriptScroll(e.currentTarget)} style={{ overflowAnchor: stick.isAtBottom ? "none" : "auto" }} tabIndex={0} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
-        <div ref={contentRef} className="mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
+        <div ref={contentRef} className="fleet-transcript mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
             <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">{rowById.get(message.id)?.element}</MessagePrimitive.Root>}</ThreadPrimitive.Messages>
@@ -569,10 +578,10 @@ export function ChatView(p: ChatProps) {
           <button type="button" onClick={jumpToLatest} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
         </div>
       </ThreadPrimitive.Viewport>}
-      <div className="relative w-full shrink-0">
+      <div ref={dock} className="relative w-full shrink-0">
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>
-      {isEmpty && isFirstMate && <div className="flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+      {isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
   </ThreadPrimitive.Root></FleetOpenUiHost.Provider>
     {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <DecisionCardSurface card={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={onCardRefresh} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "streamdown/styles.css";
 
 :root {
   color-scheme: light;
@@ -25,8 +26,8 @@
   --inbox-list-border: rgba(13, 13, 13, 0.08); --inbox-divider: rgba(13, 13, 13, 0.08);
   --inbox-pill-bg: #e3eeff; --inbox-pill-hover: #d2e3ff; --inbox-pill-fg: #1a56db; --inbox-pill-border: rgba(37, 99, 235, 0.18);
   --inbox-chip-bg: #eaecef; --inbox-refresh-bg: #f1f2f5;
-  --ease-enter: cubic-bezier(0.19, 1, 0.22, 1); --ease-exit-snappy: cubic-bezier(0.65, 0, 0.4, 1);
-  --ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1); --dur-fast: 150ms; --dur-enter: 320ms;
+  --ease-enter: cubic-bezier(.2,.8,.18,1); --ease-exit-snappy: cubic-bezier(.4,0,.8,.3);
+  --ease-spring: cubic-bezier(.24,1.32,.38,1); --dur-fast: 140ms; --dur-enter: 300ms;
 }
 
 .dark {
@@ -76,9 +77,13 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 
 @keyframes pulse-soft { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.38; transform: scale(0.88); } }
 @keyframes fleet-shimmer { 0% { background-position: -120% top; } 70%, 100% { background-position: 260% top; } }
-@keyframes fleet-msg-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes fleet-view-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes fleet-pop-in { from { opacity: 0; transform: scale(0.84); } to { opacity: 1; transform: scale(1); } }
+@keyframes fleet-msg-in { from { opacity: 0; translate: 0 11px; } }
+@keyframes fleet-view-in { from { opacity: 0; translate: 0 7px; } }
+@keyframes fleet-pop-in { from { opacity: 0; scale: .76; } }
+@keyframes fleet-menu-in { from { opacity: 0; scale: .94; translate: 0 -3px; } }
+@keyframes fleet-signal { 0%, 100% { scale: 1 .38; } 50% { scale: 1 1; } }
+@keyframes fleet-fade-in { from { opacity: 0; } }
+@keyframes fleet-send-ready { from { translate: 0 5px; scale: .65; opacity: 0; } }
 @keyframes fleet-mark-glide {
   0% { transform: translate3d(var(--dx), var(--dy), 0) scale(1); }
   38% { transform: translate3d(calc(var(--dx) * 0.32), calc(var(--dy) * 0.32 - 3px), 0) scale(1.16); }
@@ -110,22 +115,62 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 }
 
 .animate-pulse-soft { animation: pulse-soft 2s ease-in-out 2; }
-.fleet-msg-enter { animation: fleet-msg-in var(--dur-enter) var(--ease-enter) both; }
-.fleet-view-enter { animation: fleet-view-in 240ms var(--ease-enter) both; }
-.fleet-pop-in { animation: fleet-pop-in 220ms var(--ease-spring) both; }
+.fleet-msg-enter { animation: fleet-msg-in var(--dur-enter) var(--ease-enter); }
+.fleet-view-enter { animation: fleet-view-in 240ms var(--ease-enter); }
+.fleet-pop-in { animation: fleet-pop-in 280ms var(--ease-spring); }
+.fleet-signal { display: inline-flex; align-items: center; gap: 2px; height: 12px; }
+.fleet-signal i { width: 2px; height: 9px; border-radius: 2px; background: currentColor; animation: fleet-signal 900ms ease-in-out infinite; }
+.fleet-signal i:nth-child(2) { height: 12px; animation-delay: -600ms; }
+.fleet-signal i:last-child { animation-delay: -300ms; }
 .fleet-shimmer {
   display: inline-block; color: var(--text-muted);
   background: currentColor linear-gradient(110deg, currentColor 25%, var(--shimmer-highlight) 50%, currentColor 75%) -120% top / 55% 200% no-repeat;
-  background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; animation: fleet-shimmer 2.4s linear 2;
+  background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; animation: fleet-shimmer 2.4s linear infinite;
 }
-.fleet-press { transition: transform var(--dur-fast) var(--ease-enter), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, opacity var(--dur-fast) ease; }
-.fleet-press:active:not(:disabled) { transform: scale(0.97); }
+.fleet-press { transition: scale 240ms var(--ease-spring), translate 200ms var(--ease-enter), rotate 240ms var(--ease-enter), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, opacity var(--dur-fast) ease; }
+@media (prefers-reduced-motion: no-preference) {
+  .fleet-press:active:not(:disabled) { scale: .965; transition-duration: 75ms; }
+  ::view-transition-group(root) { animation-duration: 300ms; animation-timing-function: var(--ease-enter); }
+}
 .fleet-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 260ms var(--ease-enter), opacity 200ms var(--ease-enter); }
 .fleet-collapse[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
 .fleet-collapse-inner { overflow: hidden; min-height: 0; }
-.fleet-popover { opacity: 0; transform: translateY(4px) scale(0.95); transform-origin: bottom right; transition: opacity 200ms var(--ease-enter), transform 240ms var(--ease-enter); will-change: opacity, transform; }
-.fleet-popover[data-state="open"] { opacity: 1; transform: translateY(0) scale(1); }
-.fleet-popover[data-state="exiting"] { opacity: 0; transform: translateY(4px) scale(0.96); transition: opacity 140ms var(--ease-exit-snappy), transform 150ms var(--ease-exit-snappy); }
+.fleet-menu { transform-origin: top right; animation: fleet-menu-in 200ms var(--ease-enter); }
+.fleet-popover { transition: opacity 140ms ease, scale 200ms var(--ease-enter); }
+.fleet-popover[data-state="exiting"] { opacity: 0; scale: .95; transition-duration: 140ms; }
+@starting-style { .fleet-popover { opacity: 0; scale: .95; } }
+
+.fleet-dialog {
+  transform-origin: top center; transform: translateY(-14px) scale(.96); opacity: 0;
+  transition: opacity 140ms ease, transform 150ms var(--ease-exit-snappy), display 150ms allow-discrete, overlay 150ms allow-discrete;
+}
+.fleet-dialog[open] { transform: none; opacity: 1; transition: opacity 180ms ease, transform var(--dur-enter) var(--ease-enter); }
+.fleet-dialog::backdrop {
+  opacity: 0;
+  transition: opacity 150ms ease, display 150ms allow-discrete, overlay 150ms allow-discrete;
+}
+.fleet-dialog[open]::backdrop { opacity: 1; }
+@starting-style {
+  .fleet-dialog[open] { transform: translateY(-14px) scale(.96); opacity: 0; }
+  .fleet-dialog[open]::backdrop { opacity: 0; }
+}
+
+.fleet-nav { position: relative; isolation: isolate; }
+.fleet-nav > [aria-current] { background: transparent; }
+.fleet-nav::before {
+  content: ""; position: absolute; z-index: -1; inset: 0 0 auto; height: 100%; grid-area: 1 / 1 / 2 / 2;
+  background: var(--bg-active); border-radius: var(--radius-lg); opacity: 0;
+  transition: top 280ms var(--ease-enter), opacity var(--dur-fast) ease;
+}
+.fleet-nav:has(> [aria-current])::before { opacity: 1; }
+.fleet-nav:has(> :nth-child(2)[aria-current])::before { top: calc(100% + var(--spacing) * .5); }
+.fleet-nav:has(> :nth-child(3)[aria-current])::before { top: calc(200% + var(--spacing)); }
+.fleet-nav:has(> :nth-child(4)[aria-current])::before { top: calc(300% + var(--spacing) * 1.5); }
+.fleet-theme svg, .fleet-nav svg { transition: rotate 300ms var(--ease-spring), scale 280ms var(--ease-spring); }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .fleet-nav button:hover svg { scale: 1.12; }
+  .fleet-theme:hover svg { rotate: 35deg; }
+}
 
 .fleet-mobile-drawer { --drawer-progress: 0; touch-action: pan-y pinch-zoom; }
 .fleet-mobile-drawer:not([open]) { display: block; z-index: 50; }
@@ -143,6 +188,10 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-sidebar-shell[data-resizing="true"] { transition: opacity 200ms var(--ease-enter); }
 .fleet-sidebar-shell[data-collapsed="true"] { width: 0; opacity: 0; pointer-events: none; }
 .fleet-sidebar-shell > .fleet-sidebar { width: var(--sidebar-width); padding-right: 8px; }
+@media (max-height: 420px) {
+  .fleet-mobile-drawer > .fleet-sidebar { overflow-y: auto; overscroll-behavior-y: contain; }
+  .fleet-mobile-drawer > .fleet-sidebar > [data-sidebar-scroll="workspace"] { flex: none; overflow: visible; }
+}
 .fleet-sidebar-handle::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 1px; background: var(--border-hairline); }
 .fleet-sidebar-handle:is(:hover, :focus-visible)::after, .fleet-sidebar-shell[data-resizing="true"] .fleet-sidebar-handle::after { width: 2px; background: var(--brand); }
 .fleet-sidebar-handle:focus-visible { outline-offset: -2px; }
@@ -165,6 +214,13 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-scroll-btn[data-visible="true"] { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: auto; }
 
 .fleet-chat { background: var(--chat-canvas); color: var(--chat-ink); }
+.fleet-transcript { animation: fleet-fade-in 240ms var(--ease-enter); }
+.fleet-welcome > :first-child { animation: fleet-view-in 420ms var(--ease-enter) 60ms backwards; }
+.fleet-welcome .fleet-composer { animation: fleet-view-in 400ms var(--ease-enter) 100ms backwards; }
+.fleet-prompts button { animation: fleet-view-in 360ms var(--ease-enter) 150ms backwards; }
+.fleet-prompts button:nth-child(2) { animation-delay: 185ms; }
+.fleet-prompts button:nth-child(3) { animation-delay: 220ms; }
+.fleet-send:enabled > * { animation: fleet-send-ready 280ms var(--ease-spring); }
 .fleet-composer-fade { background: linear-gradient(to top, var(--chat-canvas) 62%, color-mix(in srgb, var(--chat-canvas) 82%, transparent) 84%, transparent 100%); }
 .fleet-composer { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px 10px 16px; border-radius: 26px; border: 1px solid var(--border-subtle); background: var(--chat-input); box-shadow: var(--shadow-composer); transition: border-color 180ms ease, box-shadow 240ms var(--ease-enter), background-color 180ms ease; }
 .fleet-composer:focus-within { border-color: var(--border-strong); box-shadow: var(--shadow-composer-focus); }
@@ -204,7 +260,7 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 
 @media (prefers-reduced-transparency: reduce) { .fleet-composer-fade { background: var(--chat-canvas); } }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  *, *::before, *::after, *::marker, dialog::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .fleet-shimmer { animation: none; background: none; -webkit-text-fill-color: currentColor; }
   .fleet-sidebar-toggle:hover .fleet-mark-needle, .fleet-sidebar-toggle:hover .fleet-mark-fins { transform: none; }
   .fleet-sidebar-shell[data-collapsed="true"] .fleet-brand-wordmark { transform: none; }

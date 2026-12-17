@@ -71,8 +71,8 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState<string | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null), snoozeTriggerRef = useRef<HTMLButtonElement>(null), menuTriggerRef = useRef<HTMLButtonElement>(null);
-  const snoozePresence = usePresence(openPopover === "snooze", 150);
-  const menuPresence = usePresence(openPopover === "menu", 150);
+  const snoozePresence = usePresence(openPopover === "snooze");
+  const menuPresence = usePresence(openPopover === "menu");
 
   useEffect(() => {
     if (!openPopover) return;
@@ -152,7 +152,7 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
       <div
         data-state={presence.state}
         inert={openPopover !== kind}
-        className={`fleet-popover absolute right-0 top-10 z-30 ${kind === "snooze" ? "w-56" : "w-52"} rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5`}
+        className={`fleet-popover origin-top-right absolute right-0 top-10 z-30 ${kind === "snooze" ? "w-56" : "w-52"} rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5`}
         style={{ boxShadow: "var(--shadow-popover)" }}
       >
         {content()}

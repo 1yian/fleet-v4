@@ -4,15 +4,26 @@ import { Cpu, FolderGit2, Globe, House, Inbox, Brain, Moon, Repeat, Search, Serv
 import type { Card, RepoConfig } from "../types.ts";
 import { cardStatus, CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
+import { usePresence } from "./ui.tsx";
 import type { NavView } from "./Sidebar.tsx";
 
 interface Props { open: boolean; onClose: () => void; repos: RepoConfig[]; cards: Card[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onToggleTheme: () => void; }
-export function CommandPalette({ open, ...props }: Props) { return open ? <PaletteDialog {...props} /> : null; }
+export function CommandPalette(props: Props) {
+  const { mounted } = usePresence(props.open);
+  return mounted ? <PaletteDialog {...props} /> : null;
+}
 
-function PaletteDialog({ onClose, repos, cards, theme, onSelect, onToggleTheme }: Omit<Props, "open">) {
+function PaletteDialog({ open, onClose, repos, cards, theme, onSelect, onToggleTheme }: Props) {
   const [query, setQuery] = useState(""), [index, setIndex] = useState(0);
   const dialogRef = useRef<HTMLDialogElement>(null), inputRef = useRef<HTMLInputElement>(null), activeRef = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => { const d = dialogRef.current!; d.showModal(); inputRef.current?.focus(); return () => d.close(); }, []);
+  useLayoutEffect(() => {
+    if (!open) return;
+    setQuery(""); setIndex(0);
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    inputRef.current?.focus();
+    return () => dialog.close();
+  }, [open]);
 
   const q = query.trim().toLowerCase(), key = cardKey(q);
   const matches = (label: string, meta: string) => !q || label.toLowerCase().includes(q) || meta.toLowerCase().includes(q);
@@ -46,8 +57,8 @@ function PaletteDialog({ onClose, repos, cards, theme, onSelect, onToggleTheme }
   useLayoutEffect(() => { activeRef.current?.scrollIntoView({ block: "nearest" }); }, [activeId]);
 
   return (
-    <dialog ref={dialogRef} aria-label="Command palette" onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} className="fixed inset-x-0 top-[min(14dvh,6rem)] mx-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[75dvh] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/45">
-      <div className="fleet-view-enter flex max-h-[75dvh] flex-col">
+    <dialog ref={dialogRef} inert={!open} aria-label="Command palette" onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} className="fleet-dialog fixed inset-x-0 top-[min(14dvh,6rem)] mx-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[75dvh] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/45">
+      <div className="flex max-h-[75dvh] flex-col">
         <div className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-4.5 py-3.5">
           <Search className="h-4.5 w-4.5 text-[var(--text-muted)]" />
           <input ref={inputRef} role="combobox" aria-label="Search commands" aria-expanded="true" aria-controls="fleet-palette-results" aria-activedescendant={activeId ? `fleet-command-${activeId}` : undefined} value={query} onChange={(e) => { setQuery(e.target.value); setIndex(0); }} onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === "ArrowDown") { e.preventDefault(); setIndex(Math.min(Math.max(0, filtered.length - 1), clamped + 1)); } else if (e.key === "ArrowUp") { e.preventDefault(); setIndex(Math.max(0, clamped - 1)); } else if (e.key === "Enter" && filtered[clamped]) { e.preventDefault(); filtered[clamped]!.run(); onClose(); } }} placeholder="Jump to chat, card, or setting..." className="w-full bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none" />

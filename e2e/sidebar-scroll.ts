@@ -120,6 +120,10 @@ try {
     await page.waitFor('!document.documentElement.classList.contains("dark")', "light mode applied");
     await verifyMode("desktop-light", false);
 
+    await page.setViewport(1024, 400);
+    await page.waitFor('innerWidth === 1024 && innerHeight === 400', "short desktop viewport");
+    await verifyMode("short-desktop", false);
+
     await page.setViewport(390, 844);
     await page.waitFor('innerWidth === 390', "phone viewport");
     await page.clickSelector('button[aria-label="Open navigation"]');
@@ -131,8 +135,27 @@ try {
     await page.waitFor('document.documentElement.classList.contains("dark")', "dark mode applied");
     await verifyMode("phone-dark", true);
 
+    await page.setViewport(568, 300);
+    const drawer = 'dialog[open] aside';
+    await page.waitFor('innerWidth === 568 && innerHeight === 300', "short landscape viewport");
+    const short = await measure(true);
+    assert.equal(short.scrollableCount, 1, "Landscape drawer must have one vertical scroll surface");
+    assert.equal(short.dialogScrollable, false, "Landscape dialog must not scroll outside the drawer");
+    assert.equal(short.docScrollable, false, "Landscape document must not scroll behind the drawer");
+    await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 150, y: 195, deltaX: 0, deltaY: 5000 });
+    const reachable = (selector: string) => `(() => {
+      const el = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).at(-1);
+      const r = el?.getBoundingClientRect();
+      return !!r && r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })()`;
+    await page.waitFor(reachable(`${drawer} [data-card-id]`), "last workspace card fully visible and tappable");
+    await page.waitFor(reachable(`${drawer} button[title="Switch to light mode"]`), "theme control fully visible and tappable");
+    assert((await measure(true)).headerRect.bottom < 0, "Landscape header must scroll with Workspace");
+    await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 150, y: 195, deltaX: 0, deltaY: -5000 });
+    await page.waitFor(reachable(`${drawer} button[aria-label="Close navigation"]`), "close drawer control fully visible and tappable after scrolling back");
+
     assert.deepEqual(page.errors, [], "Browser errors");
-    console.log("PASS: Sidebar pins header and primary nav while only Workspace scrolls across desktop and phone in dark and light themes.");
+    console.log("PASS: Sidebar keeps navigation pinned on desktop and in the tall phone drawer, and makes Workspace and footer reachable in the short landscape drawer.");
   } finally {
     await page?.close();
     server.stop(true);

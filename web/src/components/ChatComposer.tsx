@@ -5,7 +5,7 @@ import type { useComposerDraft } from "../composerDrafts.ts";
 import { AttachmentChips, AttachmentPicker } from "./Attachments.tsx";
 import { VoiceMic, type VoiceMicHandle, type VoicePhase } from "./VoiceMic.tsx";
 
-const sendButtonStyle = "fleet-press grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer";
+const sendButtonStyle = "fleet-press fleet-send grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer";
 
 export function ChatComposer({ composer, runtime, label, busy, notice, submit, sendVoice }: {
   composer: ReturnType<typeof useComposerDraft>; runtime: AssistantRuntime; label: string; busy: boolean; notice?: string;

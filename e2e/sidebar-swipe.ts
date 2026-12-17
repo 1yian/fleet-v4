@@ -159,7 +159,7 @@ try {
     await touch("touchMove", { x: 230, y: 460 });
     await touch("touchEnd");
     await page.getByRole("button", { name: "Jump to latest" }).waitFor();
-    assert((await transcript.evaluate((el) => el.scrollTop)) < top - 80, "Vertical swipes scroll the transcript");
+    await page.waitForFunction(({ el, top }) => el.scrollTop < top - 80, { el: (await transcript.elementHandle())!, top });
     assert.equal(await drawer.isVisible(), false);
 
     for (const dismissing of [false, true]) {

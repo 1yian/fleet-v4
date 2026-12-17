@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import { useMobileDrawer } from "./useMobileDrawer.ts";
@@ -98,7 +99,7 @@ export function App() {
     }
   }, []);
 
-  useEffect(() => { document.documentElement.classList.toggle("dark", theme === "dark"); localStorage.setItem("fleet-theme", theme); }, [theme]);
+  useLayoutEffect(() => { document.documentElement.classList.toggle("dark", theme === "dark"); localStorage.setItem("fleet-theme", theme); }, [theme]);
   useEffect(() => { void refreshBootstrap(); }, [refreshBootstrap]);
   const loadEarlier = useCallback(async (mateId: string) => {
     const before = oldest.current[mateId], gen = generation.current; if (!before) return;
@@ -221,7 +222,12 @@ export function App() {
   if (error && !data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[13px] text-[var(--danger)]">Failed to connect to Fleet: {error}</div>;
   if (!data) return <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-muted)]">Connecting to Fleet...</div>;
 
-  const toggleTheme = () => setTheme((t) => t === "dark" ? "light" : "dark");
+  const changeTheme = (next: typeof theme) => {
+    if (theme === next) return;
+    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) setTheme(next);
+    else void document.startViewTransition(() => flushSync(() => setTheme(next))).ready.catch(() => {});
+  };
+  const toggleTheme = () => changeTheme(theme === "dark" ? "light" : "dark");
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, cards: data.cards,
     repos: data.config.repos, hosts: data.config.hosts, navigationPrefs, diagnostics: data.diagnostics, theme,
@@ -257,7 +263,7 @@ export function App() {
               {view.kind === "browser" && <Suspense fallback={null}><BrowserView /></Suspense>}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} />}
               {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} cardId={view.cardId} refreshTick={refreshTick} onBack={returnHome} onOpenCard={openCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} />}
-              {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onToggleTheme={setTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
+              {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onToggleTheme={changeTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
             </div>
           </main>
           {sidebarToggle.overlay}

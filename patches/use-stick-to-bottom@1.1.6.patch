@@ -11,31 +11,47 @@ index d30cdd9..768fcf4 100644
  }
  export type ScrollToBottomOptions = ScrollBehavior | {
 diff --git a/dist/useStickToBottom.js b/dist/useStickToBottom.js
-index 7d659ed..5b394f4 100644
+index 7d659ed..31cdee0 100644
 --- a/dist/useStickToBottom.js
 +++ b/dist/useStickToBottom.js
-@@ -38,6 +38,11 @@ globalThis.document?.addEventListener("mouseup", () => {
+@@ -38,6 +38,18 @@ globalThis.document?.addEventListener("mouseup", () => {
  globalThis.document?.addEventListener("click", () => {
      mouseDown = false;
  });
-+const USER_INPUT_EVENTS = ["keydown", "pointerdown", "touchstart", "touchmove", "wheel", "focusin"];
++const USER_INPUT_EVENTS = ["keydown", "pointerdown", "touchstart", "touchmove", "focusin"];
 +const USER_RELEASE_EVENTS = ["pointerup", "pointercancel", "touchend", "touchcancel"];
 +const USER_SCROLL_KEYS = ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "];
-+const USER_SCROLL_IDLE_MS = 150;
-+const isUserScrolling = (state) => state.heldInputs.size > 0 || performance.now() - state.userActiveAt < USER_SCROLL_IDLE_MS;
++const USER_SCROLL_IDLE_MS = 500;
++const scrollOwner = (element, viewport) => {
++    for (; element && element !== viewport; element = element.parentElement) {
++        if (element.scrollHeight > element.clientHeight && ["scroll", "auto"].includes(getComputedStyle(element).overflowY)) {
++            return element;
++        }
++    }
++    return element;
++};
  export const useStickToBottom = (options = {}) => {
      const [escapedFromLock, updateEscapedFromLock] = useState(false);
      const [isAtBottom, updateIsAtBottom] = useState(options.initial !== false);
-@@ -74,6 +79,8 @@ export const useStickToBottom = (options = {}) => {
+@@ -49,7 +61,7 @@ export const useStickToBottom = (options = {}) => {
+             return false;
+         }
+         const selection = window.getSelection();
+-        if (!selection || !selection.rangeCount) {
++        if (!selection || selection.isCollapsed || !selection.rangeCount) {
+             return false;
+         }
+         const range = selection.getRangeAt(0);
+@@ -74,6 +86,8 @@ export const useStickToBottom = (options = {}) => {
              accumulated: 0,
              velocity: 0,
              listeners: new Set(),
-+            heldInputs: new Set(),
 +            userActiveAt: -Infinity,
++            userDirection: 0,
              get scrollTop() {
                  return scrollRef.current?.scrollTop ?? 0;
              },
-@@ -124,7 +131,7 @@ export const useStickToBottom = (options = {}) => {
+@@ -124,7 +138,7 @@ export const useStickToBottom = (options = {}) => {
                  return this.calculatedTargetScrollTop - this.scrollTop;
              },
              get isNearBottom() {
@@ -44,11 +60,48 @@ index 7d659ed..5b394f4 100644
              },
          };
      }, []);
-@@ -242,6 +249,16 @@ export const useStickToBottom = (options = {}) => {
+@@ -133,6 +147,10 @@ export const useStickToBottom = (options = {}) => {
+             scrollOptions = { animation: scrollOptions };
+         }
+         if (!scrollOptions.preserveScrollPosition) {
++            state.userActiveAt = -Infinity;
++            state.userDirection = 0;
++            state.returnRange = undefined;
++            setEscapedFromLock(false);
+             setIsAtBottom(true);
+         }
+         const waitElapsed = Date.now() + (Number(scrollOptions.wait) || 0);
+@@ -161,7 +179,7 @@ export const useStickToBottom = (options = {}) => {
+                 if (state.animation.behavior === behavior) {
+                     state.lastTick = tick;
+                 }
+-                if (isSelecting()) {
++                if (isSelecting() || state.heldPointer !== undefined) {
+                     return next();
+                 }
+                 if (waitElapsed > Date.now()) {
+@@ -221,7 +239,7 @@ export const useStickToBottom = (options = {}) => {
+             return state.animation.promise;
+         }
+         return next();
+-    }, [setIsAtBottom, isSelecting, state]);
++    }, [setEscapedFromLock, setIsAtBottom, isSelecting, state]);
+     const stopScroll = useCallback(() => {
+         setEscapedFromLock(true);
+         setIsAtBottom(false);
+@@ -242,7 +260,30 @@ export const useStickToBottom = (options = {}) => {
               */
              lastScrollTop = ignoreScrollToTop;
          }
-+        const userScroll = isUserScrolling(state);
++        const recentInput = performance.now() - state.userActiveAt < USER_SCROLL_IDLE_MS;
++        const userScroll = recentInput || state.heldPointer !== undefined || state.touchY !== undefined;
++        const rangeAtEvent = state.targetScrollTop;
++        const movingDown = scrollTop > lastScrollTop && scrollTop !== ignoreScrollToTop;
++        const downwardIntent = recentInput && state.userDirection > 0;
++        const returning = downwardIntent && (state.returnRange === undefined || state.returnRange === rangeAtEvent);
++        if (downwardIntent && movingDown) {
++            state.returnRange = rangeAtEvent;
++        }
 +        const gapAtEvent = state.scrollDifference;
 +        if (userScroll &&
 +            scrollTop < lastScrollTop &&
@@ -59,21 +112,28 @@ index 7d659ed..5b394f4 100644
 +            setIsAtBottom(false);
 +        }
          setIsNearBottom(state.isNearBottom);
++        if (movingDown && state.thumbRange === rangeAtEvent && state.isNearBottom &&
++            !state.isAtBottom && !state.animation?.ignoreEscapes) {
++            void scrollToBottom({ animation: optionsRef.current.resize });
++            return;
++        }
          /**
           * Scroll events may come before a ResizeObserver event,
-@@ -254,7 +271,7 @@ export const useStickToBottom = (options = {}) => {
+          * so in order to ignore resize events correctly we use a
+@@ -254,7 +295,7 @@ export const useStickToBottom = (options = {}) => {
              /**
               * When theres a resize difference ignore the resize event.
               */
 -            if (state.resizeDifference || scrollTop === ignoreScrollToTop) {
-+            if ((state.resizeDifference && !userScroll) || scrollTop === ignoreScrollToTop) {
++            if (target !== scrollRef.current || state.scrollTop !== scrollTop || (state.resizeDifference && !userScroll) || scrollTop === ignoreScrollToTop) {
                  return;
              }
              if (isSelecting()) {
-@@ -263,12 +280,11 @@ export const useStickToBottom = (options = {}) => {
+@@ -262,50 +303,160 @@ export const useStickToBottom = (options = {}) => {
+                 setIsAtBottom(false);
                  return;
              }
-             const isScrollingDown = scrollTop > lastScrollTop;
+-            const isScrollingDown = scrollTop > lastScrollTop;
 -            const isScrollingUp = scrollTop < lastScrollTop;
              if (state.animation?.ignoreEscapes) {
                  state.scrollTop = lastScrollTop;
@@ -84,82 +144,168 @@ index 7d659ed..5b394f4 100644
                  setEscapedFromLock(true);
                  setIsAtBottom(false);
              }
-@@ -276,13 +292,60 @@ export const useStickToBottom = (options = {}) => {
-                 setEscapedFromLock(false);
-             }
-             if (!state.escapedFromLock && state.isNearBottom) {
+-            if (isScrollingDown) {
+-                setEscapedFromLock(false);
+-            }
+-            if (!state.escapedFromLock && state.isNearBottom) {
 -                setIsAtBottom(true);
-+                if (isScrollingDown && !state.isAtBottom) {
-+                    void scrollToBottom({ animation: optionsRef.current.resize });
-+                }
-+                else {
-+                    setIsAtBottom(true);
-+                }
++            const movedCloserToBottom = movingDown && scrollTop - lastScrollTop > Math.max(0, state.resizeDifference);
++            if (returning && state.userDirection > 0 &&
++                state.targetScrollTop >= rangeAtEvent && movedCloserToBottom && state.isNearBottom && !state.isAtBottom) {
++                void scrollToBottom({ animation: optionsRef.current.resize });
              }
          }, 1);
 -    }, [setEscapedFromLock, setIsAtBottom, isSelecting, state]);
+-    const handleWheel = useCallback(({ target, deltaY }) => {
+-        let element = target;
+-        while (!["scroll", "auto"].includes(getComputedStyle(element).overflow)) {
+-            if (!element.parentElement) {
 +    }, [setEscapedFromLock, setIsAtBottom, isSelecting, state, scrollToBottom]);
-+    const handleInput = useCallback((event) => {
-+        let up = false;
-+        if (event.type === "keydown") {
-+            if (!USER_SCROLL_KEYS.includes(event.key) ||
-+                event.target.closest?.("input, textarea, select, [contenteditable]")) {
-+                return;
-+            }
-+            up = ["PageUp", "Home", "ArrowUp"].includes(event.key) || (event.key === " " && event.shiftKey);
++    const handleScrollEnd = useCallback(() => {
++        const inputAt = state.userActiveAt;
++        if (state.returnRange !== undefined) {
++            setTimeout(() => {
++                if (state.userActiveAt === inputAt) {
++                    state.userDirection = 0;
++                    state.returnRange = undefined;
++                }
++            }, 1);
 +        }
++    }, [state]);
++    const recordScrollIntent = useCallback((direction) => {
++        state.returnRange = undefined;
++        state.userDirection = direction;
++        state.userActiveAt = performance.now();
++        if (state.animation?.ignoreEscapes) {
++            return;
++        }
++        if (direction < 0 && scrollRef.current.scrollHeight > scrollRef.current.clientHeight) {
++            stopScroll();
++        }
++        else if (direction > 0 && !state.isAtBottom && state.scrollDifference <= 0) {
++            void scrollToBottom({ animation: optionsRef.current.resize });
++        }
++    }, [state, stopScroll, scrollToBottom]);
++    const handleInput = useCallback((event) => {
++        const viewport = scrollRef.current;
++        if (event.type === "keydown") {
++            if (event.defaultPrevented || !USER_SCROLL_KEYS.includes(event.key) ||
++                event.target.closest?.("input, textarea, select, [contenteditable]") ||
++                (event.key === " " && event.target.closest?.("button, [role=button]")) ||
++                scrollOwner(event.target, viewport) !== viewport) {
+                 return;
+             }
+-            element = element.parentElement;
++            const up = ["PageUp", "Home", "ArrowUp"].includes(event.key) || (event.key === " " && event.shiftKey);
++            recordScrollIntent(up ? -1 : 1);
+         }
+-        /**
+-         * The browser may cancel the scrolling from the mouse wheel
+-         * if we update it from the animation in meantime.
+-         * To prevent this, always escape when the wheel is scrolled up.
+-         */
+-        if (element === scrollRef.current &&
+-            deltaY < 0 &&
+-            scrollRef.current.scrollHeight > scrollRef.current.clientHeight &&
+-            !state.animation?.ignoreEscapes) {
+-            setEscapedFromLock(true);
+-            setIsAtBottom(false);
 +        else if (event.type === "pointerdown") {
-+            if (event.target !== scrollRef.current) {
++            if (event.target !== viewport || event.pointerType === "touch" || event.button !== 0 || !event.isPrimary) {
 +                return;
 +            }
-+            state.heldInputs.add("pointer");
++            state.heldPointer = event.pointerId;
++            const x = event.clientX - viewport.getBoundingClientRect().left;
++            if (x < viewport.clientLeft || x >= viewport.clientLeft + viewport.clientWidth) {
++                state.thumbRange = state.targetScrollTop;
++            }
++            recordScrollIntent(0);
 +        }
 +        else if (event.type === "focusin") {
-+            const frame = scrollRef.current.getBoundingClientRect();
++            const frame = viewport.getBoundingClientRect();
 +            const box = event.target.getBoundingClientRect();
-+            if (box.top >= frame.top && box.bottom <= frame.bottom) {
-+                return;
++            const up = box.top < frame.top || (state.scrollDifference > 0 && state.scrollTop < (state.ignoreScrollToTop ?? state.lastScrollTop));
++            if (up) {
++                recordScrollIntent(-1);
++            }
++            else {
++                state.userDirection = 0;
 +            }
 +        }
 +        else if (event.type === "touchstart") {
-+            state.heldInputs.add("touch");
-+            state.touchY = event.touches[0]?.clientY;
++            if (scrollOwner(event.target, viewport) === viewport) {
++                state.touchY = event.touches[0]?.clientY;
++                recordScrollIntent(0);
++            }
 +        }
-+        else if (event.type === "touchmove") {
++        else if (state.touchY !== undefined) {
 +            const touchY = event.touches[0]?.clientY;
-+            up = touchY !== undefined && state.touchY !== undefined && touchY > state.touchY;
++            const direction = Math.sign(state.touchY - touchY);
 +            state.touchY = touchY;
++            if (direction) {
++                recordScrollIntent(direction);
++            }
 +        }
-+        state.userActiveAt = performance.now();
-+        if (up &&
-+            scrollRef.current.scrollHeight > scrollRef.current.clientHeight &&
-+            !state.animation?.ignoreEscapes) {
-+            stopScroll();
-+        }
-+    }, [state, stopScroll]);
++    }, [state, recordScrollIntent]);
 +    const handleRelease = useCallback((event) => {
-+        state.heldInputs.delete(event.type.startsWith("touch") ? "touch" : "pointer");
-+        state.userActiveAt = performance.now();
++        if (event.type.startsWith("touch")) {
++            if (state.touchY === undefined) {
++                return;
++            }
++            state.touchY = event.touches[0]?.clientY;
++            if (event.type === "touchcancel") {
++                state.userDirection = 0;
++            }
++        }
++        else if (state.heldPointer === event.pointerId) {
++            state.heldPointer = undefined;
++            const thumbRange = state.thumbRange;
++            if (thumbRange !== undefined) {
++                requestAnimationFrame(() => requestAnimationFrame(() => {
++                    if (state.heldPointer === undefined && state.thumbRange === thumbRange) {
++                        state.thumbRange = undefined;
++                    }
++                }));
++            }
++        }
 +    }, [state]);
-     const handleWheel = useCallback(({ target, deltaY }) => {
-         let element = target;
--        while (!["scroll", "auto"].includes(getComputedStyle(element).overflow)) {
-+        while (!["scroll", "auto"].includes(getComputedStyle(element).overflowY)) {
-             if (!element.parentElement) {
-                 return;
-             }
-@@ -304,8 +367,23 @@ export const useStickToBottom = (options = {}) => {
-     const scrollRef = useRefCallback((scroll) => {
-         scrollRef.current?.removeEventListener("scroll", handleScroll);
-         scrollRef.current?.removeEventListener("wheel", handleWheel);
-+        for (const type of USER_INPUT_EVENTS) {
-+            scrollRef.current?.removeEventListener(type, handleInput);
++    const resetInput = useCallback(() => {
++        state.heldPointer = undefined;
++        state.thumbRange = undefined;
++        state.returnRange = undefined;
++        state.touchY = undefined;
++        state.userActiveAt = -Infinity;
++        state.userDirection = 0;
++    }, [state]);
++    const handleBlur = useCallback(() => {
++        mouseDown = false;
++        resetInput();
++    }, [resetInput]);
++    const handleWheel = useCallback(({ target, deltaY, defaultPrevented, ctrlKey }) => {
++        if (!defaultPrevented && !ctrlKey && deltaY && scrollOwner(target, scrollRef.current) === scrollRef.current) {
++            recordScrollIntent(Math.sign(deltaY));
 +        }
-+        for (const type of USER_RELEASE_EVENTS) {
-+            document.removeEventListener(type, handleRelease);
-+        }
-+        state.heldInputs.clear();
++    }, [recordScrollIntent]);
++    const scrollRef = useRefCallback((scroll, previous) => {
++        if (previous) {
++            previous.removeEventListener("scroll", handleScroll);
++            previous.removeEventListener("scrollend", handleScrollEnd);
++            previous.removeEventListener("wheel", handleWheel);
++            for (const type of USER_INPUT_EVENTS) {
++                previous.removeEventListener(type, handleInput);
++            }
++            for (const type of USER_RELEASE_EVENTS) {
++                document.removeEventListener(type, handleRelease);
++            }
++            window.removeEventListener("blur", handleBlur);
++            resetInput();
+         }
+-    }, [setEscapedFromLock, setIsAtBottom, state]);
+-    const scrollRef = useRefCallback((scroll) => {
+-        scrollRef.current?.removeEventListener("scroll", handleScroll);
+-        scrollRef.current?.removeEventListener("wheel", handleWheel);
          scroll?.addEventListener("scroll", handleScroll, { passive: true });
++        scroll?.addEventListener("scrollend", handleScrollEnd);
          scroll?.addEventListener("wheel", handleWheel, { passive: true });
 +        for (const type of USER_INPUT_EVENTS) {
 +            scroll?.addEventListener(type, handleInput, { passive: true });
@@ -168,16 +314,47 @@ index 7d659ed..5b394f4 100644
 +            for (const type of USER_RELEASE_EVENTS) {
 +                document.addEventListener(type, handleRelease, { passive: true });
 +            }
++            window.addEventListener("blur", handleBlur);
 +        }
      }, []);
      const contentRef = useRefCallback((content) => {
          state.resizeObserver?.disconnect();
-@@ -347,7 +425,7 @@ export const useStickToBottom = (options = {}) => {
-                  * if we are want to un-escape from the lock, because the resize
-                  * could have caused the container to be at the bottom.
-                  */
+@@ -324,5 +475,7 @@ export const useStickToBottom = (options = {}) => {
+              */
+-            if (state.scrollTop > state.targetScrollTop) {
+-                state.scrollTop = state.targetScrollTop;
++            const target = state.targetScrollTop;
++            const clampOnShrink = difference < 0 && (state.isAtBottom || state.lastScrollTop > target);
++            if (state.scrollTop > target || clampOnShrink) {
++                state.scrollTop = target;
+             }
+             setIsNearBottom(state.isNearBottom);
+@@ -341,17 +494,6 @@ export const useStickToBottom = (options = {}) => {
+                     duration: animation === "instant" ? undefined : RETAIN_ANIMATION_DURATION_MS,
+                 });
+             }
+-            else {
+-                /**
+-                 * Else if it's a negative resize, check if we're near the bottom
+-                 * if we are want to un-escape from the lock, because the resize
+-                 * could have caused the container to be at the bottom.
+-                 */
 -                if (state.isNearBottom) {
-+                if (state.scrollDifference <= 1) {
-                     setEscapedFromLock(false);
-                     setIsAtBottom(true);
-                 }
+-                    setEscapedFromLock(false);
+-                    setIsAtBottom(true);
+-                }
+-            }
+             previousHeight = height;
+             /**
+              * Reset the resize difference after the scroll event
+@@ -384,8 +524,9 @@ export const useStickToBottom = (options = {}) => {
+ function useRefCallback(callback, deps) {
+     // biome-ignore lint/correctness/useExhaustiveDependencies: not needed
+     const result = useCallback((ref) => {
++        const previous = result.current;
+         result.current = ref;
+-        return callback(ref);
++        return callback(ref, previous);
+     }, deps);
+     return result;
+ }

@@ -167,23 +167,18 @@ export const Chevron = ({ open, className = "", size }: { open: boolean; classNa
   <ChevronRight size={size} aria-hidden className={`${size ? "" : "h-3.5 w-3.5"} shrink-0 transition-transform duration-200 ease-[var(--ease-enter)] ${open ? "rotate-90" : ""} ${className}`} />
 );
 
-export function usePresence(open: boolean, exitMs = 180): { mounted: boolean; state: "entering" | "open" | "exiting" } {
+export function usePresence(open: boolean) {
   const [mounted, setMounted] = useState(open);
-  const [state, setState] = useState<"entering" | "open" | "exiting">(open ? "open" : "exiting");
   useEffect(() => {
-    if (open) {
-      setMounted(true); setState("entering");
-      let raf2 = 0;
-      const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => setState("open")); });
-      return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
-    }
+    if (open || matchMedia("(prefers-reduced-motion: reduce)").matches) { setMounted(open); return; }
     if (!mounted) return;
-    setState("exiting");
-    const timer = window.setTimeout(() => setMounted(false), exitMs);
+    const timer = window.setTimeout(() => setMounted(false), 160);
     return () => window.clearTimeout(timer);
-  }, [open, exitMs, mounted]);
-  return { mounted, state };
+  }, [open, mounted]);
+  return { mounted: open || mounted, state: open ? "open" : "exiting" };
 }
+
+export const WorkingSignal = () => <span aria-hidden className="fleet-signal"><i /><i /><i /></span>;
 
 export const Collapsible = ({ open, children }: { open: boolean; children: ReactNode }) => (
   <div className="fleet-collapse" data-open={open ? "true" : "false"} inert={!open}><div className="fleet-collapse-inner">{children}</div></div>

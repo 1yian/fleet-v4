@@ -39,7 +39,7 @@ function SidebarOptionsMenu({ options }: { options: Array<{ label: string; check
     <div ref={root} className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
       <button ref={trigger} type="button" title="Workspace options" aria-label="Workspace options" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} className="fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer" onClick={() => { focusLast.current = false; setOpen(!open); }} onKeyDown={(e) => { if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return; e.preventDefault(); focusLast.current = e.key === "ArrowUp"; setOpen(true); }}><Ellipsis className="h-4 w-4" aria-hidden /></button>
       {open && (
-        <div ref={menu} id={id} role="menu" aria-label="Workspace options" className="absolute right-0 top-full z-20 mt-1 min-w-max rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-lg" onKeyDown={(e) => {
+        <div ref={menu} id={id} role="menu" aria-label="Workspace options" className="fleet-menu absolute right-0 top-full z-20 mt-1 min-w-max rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-lg" onKeyDown={(e) => {
           if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
           const items = Array.from(e.currentTarget.querySelectorAll("button")), cur = items.indexOf(document.activeElement as HTMLButtonElement);
           const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : e.key === "ArrowDown" ? (cur + 1) % items.length : e.key === "ArrowUp" ? (cur - 1 + items.length) % items.length : null;
@@ -88,7 +88,7 @@ export function DesktopSidebar({ collapsed, ...props }: Props & { collapsed: boo
 function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: boolean; hasRunningCards: boolean }) {
   const busy = useMateStream("firstmate", (s) => !!s?.busy);
   if (needsAttention) return <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium leading-none text-[var(--warn)]">Needs attention</span>;
-  if (busy || hasRunningCards) return <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-[11.5px] font-medium leading-none text-[var(--ok)]">Working</span>;
+  if (busy || hasRunningCards) return <span className="fleet-pop-in rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-[11.5px] font-medium leading-none text-[var(--ok)]">Working</span>;
   return null;
 }
 
@@ -127,7 +127,7 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
         </div>
       </div>
 
-      <nav aria-label="Main navigation" className="shrink-0 px-2.5 pt-1.5 pb-3.5 grid gap-0.5">
+      <nav aria-label="Main navigation" className="fleet-nav shrink-0 px-2.5 pt-1.5 pb-3.5 grid gap-0.5">
         <button type="button" aria-current={homeActive ? "page" : undefined} onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className={navBtn(homeActive)}>
           <span className="flex items-center gap-2.5"><House aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Home</span>
           <HomeStatusBadge needsAttention={needsAttention} hasRunningCards={hasRunningCards} />
@@ -160,7 +160,7 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
           <span className="flex items-center gap-2.5"><Settings className="h-4 w-4 text-[var(--text-muted)]" /> Settings</span>
           {issues.length > 0 && <StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} />}
         </button>
-        <button type="button" onClick={onToggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} className="fleet-press rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">{theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</button>
+        <button type="button" onClick={onToggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} className="fleet-theme fleet-press rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">{theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</button>
       </div>
     </aside>
   );
