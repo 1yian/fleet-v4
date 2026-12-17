@@ -8,7 +8,7 @@ export function startWorkerBrowser(sshTarget: string | undefined, shared?: { por
   const forward = shared ? ["-R", `127.0.0.1:${port}:127.0.0.1:${port}`] : [];
   const proc = Bun.spawn(sshTarget ? [
     "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", ...forward,
-    "--", sshTarget, `exec python3 -c ${shellQuote(script)} ${port}`,
+    "--", sshTarget, `/bin/sh -lc ${shellQuote(`exec python3 -c ${shellQuote(script)} ${port}`)}`,
   ] : ["python3", "-c", script, port], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const ready = async () => {
     const timer = setTimeout(() => proc.kill(), 25_000);

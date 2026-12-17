@@ -1965,8 +1965,8 @@ export class FleetRuntime {
   async stopCardWorker(cardId: string): Promise<void> {
     const card = this.cards.get(cardId);
     if (!card) return;
-    if (card.state === "waiting" && card.sharedBrowser) {
-      const handoff = card.needs.map(id => this.cards.get(id)).find(task => task?.state === "held" && task.cardUi?.browserHandoff);
+    if (card.state === "waiting") {
+      const handoff = this.cards.pendingBrowserHandoff(card);
       if (handoff) this.cards.cancelCard(handoff.id, "Worker stopped.", "captain");
     }
     if (card.state === "running" && this.activeWorkers.has(cardId)) {
@@ -2284,7 +2284,7 @@ export class FleetRuntime {
         const handoff = this.workerHandoff(card.id);
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
-        const handback = !step && card.sharedBrowser && handoff.findLast(e => e.by === "system:browser" && e.meta?.epoch === card.epoch);
+        const handback = !step && card.sharedBrowser && handoff.findLast(e => e.by === "system:browser" && typeof e.meta?.epoch === "number" && !this.cards.hasSubmittedWorkerPrompt(card, e.meta.epoch));
         const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : handback ? [handback.text, ...chat.map(entry => entry.text)].join("\n\n") : buildPrompt(handoff, chat);
         const plan = step ? "" : planText;
         if (prompt === null) {

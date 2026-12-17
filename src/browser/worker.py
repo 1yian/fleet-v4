@@ -1,5 +1,6 @@
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -9,6 +10,12 @@ import time
 from pathlib import Path
 
 
+def terminate(signum, frame):
+    sys.exit(0)
+
+
+signal.signal(signal.SIGTERM, terminate)
+signal.signal(signal.SIGHUP, terminate)
 with tempfile.TemporaryDirectory(prefix="fleet-bu-", dir="/tmp") as directory:
     port = int(sys.argv[1])
     chrome = None
@@ -30,7 +37,8 @@ with tempfile.TemporaryDirectory(prefix="fleet-bu-", dir="/tmp") as directory:
                     port = int((profile / "DevToolsActivePort").read_text().splitlines()[0])
                     break
                 except (FileNotFoundError, IndexError, ValueError):
-                    time.sleep(0.05)
+                    if select.select([sys.stdin], [], [], 0.05)[0]:
+                        sys.exit(0)
             if not port:
                 sys.exit("Could not launch isolated Chrome on this worker machine.")
         print(json.dumps({"BU_CDP_URL": f"http://127.0.0.1:{port}", "BU_NAME": "fleet", "BH_RUNTIME_DIR": directory, "BH_TMP_DIR": directory, "BH_OWNER_PID": str(os.getpid())}), flush=True)

@@ -448,6 +448,7 @@ export class CardStore {
       if (card.state === "held" && card.holder === "captain") throw new Error("Wait for the captain’s decision before dispatching this card.");
       if (card.state === "done" || card.state === "canceled") throw new Error(`Card ${cardLabel(id)} is already ${card.state}.`);
       if (card.state === "running" || card.state === "watching") throw new Error(`Card ${cardLabel(id)} is already ${card.state}.`);
+      if (this.pendingBrowserHandoff(card)) throw Error("Finish or stop the browser handoff before redispatching this card.");
       const nextProject = opts.project !== undefined ? opts.project : card.project;
       const mergedNeeds = opts.needs?.length ? this.assertValidNeeds(id, [...card.needs, ...opts.needs]) : card.needs;
       const nextBody = opts.body !== undefined ? opts.body : card.body;
@@ -548,8 +549,8 @@ export class CardStore {
     return entry;
   }
 
-  private hasSubmittedWorkerPrompt(card: Card): boolean {
-    return Boolean(this.db.query("SELECT 1 FROM entries WHERE card_id = ? AND internal = 1 AND json_extract(meta_json, '$.workerPromptEpoch') = ? LIMIT 1").get(card.id, card.epoch));
+  hasSubmittedWorkerPrompt(card: Card, since = card.epoch): boolean {
+    return Boolean(this.db.query("SELECT 1 FROM entries WHERE card_id = ? AND internal = 1 AND json_extract(meta_json, '$.workerPromptEpoch') >= ? LIMIT 1").get(card.id, since));
   }
 
   markWorkerPromptSubmitted(card: Card) {
@@ -833,6 +834,10 @@ export class CardStore {
     this.db.query("UPDATE cards SET browser_tabs_json = ? WHERE id = ?").run(tabs ? JSON.stringify([...tabs]) : null, id);
   }
 
+  pendingBrowserHandoff(card: Card) {
+    return card.sharedBrowser && card.needs.map(id => this.get(id)).find(task => task?.state === "held" && task.cardUi?.browserHandoff);
+  }
+
   pauseForBrowser(worker: Card, inbox: CreateCardInput) {
     return this.db.transaction(() => {
       const handoff = this.create(inbox);
@@ -894,10 +899,12 @@ export class CardStore {
       const card = this.get(id)!;
       this.emit("card.canceled", id, { card, reason });
       const impactedDependents: Card[] = [];
+      const owner = target.cardUi?.browserHandoff && this.browserLease()?.cardId;
       for (const dep of this.listDependents(id)) {
+        if (owner === dep.id) this.patchCard(dep.id, { needs_json: JSON.stringify(dep.needs.filter(need => need !== id)) });
         if (dep.state === "done" || dep.state === "canceled") continue;
         const held = this.patchCard(dep.id, { state: "held", holder: dep.mate, worker_status: null, claim_by: null, lease_until: null })!;
-        this.addEntry(dep.id, { by: "system:board", kind: "escalation", text: `Prerequisite ${cardLabel(id)} was canceled (${reason}). Decide whether to cancel or reparent ${cardLabel(dep.id)}.` });
+        this.addEntry(dep.id, { by: "system:board", kind: "escalation", text: owner === dep.id ? `Browser handoff canceled (${reason}). Resume when ready.` : `Prerequisite ${cardLabel(id)} was canceled (${reason}). Decide whether to cancel or reparent ${cardLabel(dep.id)}.` });
         this.emit("card.held", dep.id, { card: held, holder: held.holder }, { mate: held.holder, note: `${cardLabel(dep.id)} ${dep.title} - prerequisite ${cardLabel(id)} was canceled.`, terminal: true });
         impactedDependents.push(held);
       }
