@@ -26,7 +26,7 @@ import { inspectDeploy, verifyDeploy } from "../runner/deploy.ts";
 import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
-import type { ConfigStore } from "../config/store.ts";
+import { expandHome, type ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, InitiativeGrouping, type DreamingService } from "../memory/dreaming.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
@@ -37,6 +37,7 @@ import {
 } from "../runner/hosts.ts";
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
+import { DependencySlots } from "../runner/slots.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretStore } from "../security/secretStore.ts";
@@ -123,6 +124,7 @@ export class FleetRuntime {
   private readonly coldCompactMinTokens: number; private readonly dreamEveryNTurns: number; private readonly dreamEveryNCards: number;
   private readonly staleCardThresholdMs: number;
   private readonly bashPolicy?: Partial<BashPolicyConfig>; private readonly workerToolLeaseMs: number;
+  private readonly slots: DependencySlots;
   private readonly shellJobs = new ShellJobManager();
   private readonly mateContext = new Map<string, { tokens: number; lastTurnAt: number }>();
   private readonly mateDreamInFlight = new Set<string>();
@@ -166,6 +168,7 @@ export class FleetRuntime {
     this.staleCardThresholdMs = deps.staleCardThresholdMs ?? STALE_CARD_SWEEP_MS;
     this.bashPolicy = deps.bashPolicy; this.workerToolLeaseMs = deps.workerToolLeaseMs ?? WORKER_TOOL_LEASE_MS;
     this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs, this.shutdown.signal);
+    this.slots = new DependencySlots(deps.configStore.fleetHome);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatManager(deps.configStore.fleetHome, deps.router, deps.scrubber, deps.optchatBudget ?? OPTCHAT_DEFAULT_BUDGET);
     this.chatLogDir = join(deps.configStore.fleetHome, "harness", "chats");
@@ -662,6 +665,7 @@ export class FleetRuntime {
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.shellJobs.killAll().catch(() => {});
     await this.harness?.close(BACKGROUND_CONTEXT); await Promise.allSettled(this.activeWorkers.values());
+    await this.slots.drain();
     await this.optchat.close().catch(() => {});
     await this.codemodeSandbox?.close().catch(() => {}); this.codemodeSandbox = null;
   }
@@ -2128,6 +2132,8 @@ export class FleetRuntime {
       if (!worktreePath || !branchName || (!host.sshTarget && !existsSync(worktreePath))) {
         renew(WORKER_TOOL_LEASE_MS, true);
         if (this.targetStale(checkpointTarget)) { requeue(); return; }
+        const dependencySlot = managed && !host.sshTarget && host.id === home.id && !card.branchFrom && repo.cowPaths.includes("node_modules")
+          ? this.slots.check(expandHome(repo.path)) : undefined;
         const refresh = await fetchOriginBase(canonical, home, managed);
         if (!refresh.ok) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(refresh.reason)}` });
         const parentCard = card.branchFrom ? this.cards.get(card.branchFrom) : undefined, parentBound = card.branchFrom ? this.activeTargets.get(card.branchFrom) ?? (parentCard ? this.executionTarget(parentCard) : null) : null;
@@ -2170,7 +2176,7 @@ export class FleetRuntime {
           requeue();
         };
         try {
-          prov = await provisionWorktree({ existingBranch: !!branchName, branchName: branchName ?? reservation!.name, workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, warmCache: host.id !== home.id, resumeRef: moved && host.id !== home.id ? `refs/fleet-managed/${card.id}` : snapshot, branchFromRef: parent ? (host.id === home.id ? parentRef : `refs/fleet-parent/${card.id}`) : null, branchFromWorktree: !moved && parent?.host === host.id && parentRef === parent.branchName ? parent.worktreePath : null, secretStore: this.secretStore, scrubber: this.scrubber });
+          prov = await provisionWorktree({ existingBranch: !!branchName, branchName: branchName ?? reservation!.name, workspacesDir: this.configStore.workspacesDir, cardId: card.id, repo, host, dependencySlot, resumeRef: moved && host.id !== home.id ? `refs/fleet-managed/${card.id}` : snapshot, branchFromRef: parent ? (host.id === home.id ? parentRef : `refs/fleet-parent/${card.id}`) : null, branchFromWorktree: !moved && parent?.host === host.id && parentRef === parent.branchName ? parent.worktreePath : null, secretStore: this.secretStore, scrubber: this.scrubber });
           const persist = () => {
             const provisioned = this.cards.updateExecution(card.id, { worktreePath: prov.worktreePath, branchName: prov.branchName, ...(reservation && { branchRenameAvailable: true }) });
             if (provisioned) workspace = provisioned;

@@ -7,6 +7,7 @@ import type { DecisionLayer } from "../decisions/decide.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { SecretStore } from "../security/secretStore.ts";
 import { copyDependency } from "./dependencies.ts";
+import type { DependencySlots } from "./slots.ts";
 import { probeHost, resolveRemotePathExpr, runOnHost, shellQuote } from "./hosts.ts";
 
 export interface ProvisionResult { readonly worktreePath: string; readonly branchName: string; readonly cowCloned: readonly string[]; readonly startupOk: boolean; readonly startupLog: string; readonly startupDurationMs: number; }
@@ -205,7 +206,7 @@ export async function runStartupScript(worktreePath: string, repo: RepoConfig, s
 
 export async function provisionWorktree(opts: {
   readonly workspacesDir: string; readonly cardId: string; readonly repo: RepoConfig; readonly host: HostConfig;
-  readonly branchName: string; readonly existingBranch: boolean; readonly warmCache?: boolean; readonly resumeRef?: string | null; readonly branchFromRef?: string | null; readonly branchFromWorktree?: string | null;
+  readonly branchName: string; readonly existingBranch: boolean; readonly dependencySlot?: ReturnType<DependencySlots["check"]>; readonly resumeRef?: string | null; readonly branchFromRef?: string | null; readonly branchFromWorktree?: string | null;
   readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
 }): Promise<ProvisionResult> {
   const { cardId, repo, host, branchName } = opts;
@@ -215,6 +216,7 @@ export async function provisionWorktree(opts: {
   let worktreePath = rawWorktreePath;
   const startRef = opts.resumeRef || opts.branchFromRef || repo.baseBranch || "main";
   const cowCloned: string[] = [];
+  let refill: (() => void) | undefined;
 
   const nonUrlSource = repo.source && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(repo.source) ? repo.source : null;
   if (host.sshTarget) {
@@ -242,9 +244,17 @@ export async function provisionWorktree(opts: {
     }
     const localSource = nonUrlSource ? expandHome(nonUrlSource) : null;
     const cowRoots = [opts.branchFromWorktree, repoPath, localSource].filter((p): p is string => Boolean(p));
-    for (const rel of repo.cowPaths) if (await copyDependency(cowRoots, worktreePath, rel)) cowCloned.push(rel);
+    for (const rel of repo.cowPaths) {
+      const slot = rel === "node_modules" && !opts.branchFromWorktree
+        ? await opts.dependencySlot?.(worktreePath).catch(() => null) : null;
+      if (slot?.hit || await copyDependency(cowRoots, worktreePath, rel)) {
+        cowCloned.push(rel);
+        if (slot) refill = slot.refill;
+      }
+    }
   }
   const startup = await runStartupScript(worktreePath, repo, opts.secretStore, opts.scrubber, 120_000, host);
+  if (startup.ok) refill?.();
   return { worktreePath, branchName, cowCloned, startupOk: startup.ok, startupLog: startup.scrubbedOutput, startupDurationMs: startup.durationMs };
 }
 

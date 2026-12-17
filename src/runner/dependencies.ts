@@ -1,9 +1,9 @@
 import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-const present = (path: string) => lstat(path).then(() => true, () => false);
+export const present = (path: string) => lstat(path).then(() => true, () => false);
 
-async function clone(source: string, destination: string): Promise<boolean> {
+export async function clone(source: string, destination: string): Promise<boolean> {
   const methods = process.platform === "darwin"
     ? [[process.execPath, join(import.meta.dir, "clonefile.ts")], ["cp", "-cR"]]
     : [["cp", "-a", "--reflink=auto"]];
