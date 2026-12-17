@@ -10,6 +10,7 @@ const loopback = "127.0.0.1";
 export class ChromeHost {
   readonly name = process.env.FLEET_BROWSER_HOST || "p620";
   private readonly port = Number(process.env.FLEET_BROWSER_PORT ?? 19223);
+  readonly service = `${this.name}:fleet-chrome-${this.port}`;
   private tunnel?: Bun.Subprocess;
 
   async connect(restart: boolean) {
@@ -25,6 +26,7 @@ probe() { curl --noproxy '*' -fs --max-time 2 http://127.0.0.1:${port}/json/vers
 if systemctl --user is-active --quiet "$unit"; then
   if ${restart} || ! probe; then systemctl --user stop "$unit"; fi
 fi
+if ${restart} && systemctl --user is-active --quiet "$unit"; then echo 'Chrome did not stop' >&2; exit 1; fi
 if ! systemctl --user is-active --quiet "$unit"; then
   if probe; then echo 'Chrome port is already occupied' >&2; exit 1; fi
   mkdir -p -m 700 "$profile"
@@ -93,7 +95,7 @@ exec cat >/dev/null`;
       },
       async stop() {
         closed = true;
-        const timeout = setTimeout(() => proc.kill(), 3000);
+        const timeout = setTimeout(() => proc.kill("SIGKILL"), 3000);
         try { proc.stdin.end(); await proc.exited; }
         finally { clearTimeout(timeout); }
       },

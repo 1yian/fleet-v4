@@ -9,6 +9,8 @@ print(page_info())
 PY
 ```
 
+Workers can also run `browser-use`. Their default Chrome is temporary and isolated on the worker machine. When a task requires Fleet's logins, add `--shared-browser` to `fleet card create --dispatch`, `fleet card dispatch` or `fleet card return` for that dispatch only. Do not copy cookies or CDP addresses. Only one driver at a time: if the browser is busy (including HTTP 409 from the CDP endpoint), leave the holder to finish. A worker's browser handback goes straight to that worker.
+
 At a CAPTCHA, login, 2FA or other manual step, leave that tab open. Run this with a short, specific note (no secrets). It pauses automation and creates the captain's Inbox card with a link to **Browser**. Surface that card with `CardEmbed` rather than asking again.
 
 ```bash

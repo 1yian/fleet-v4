@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const FLEET_AXI_VERSION = "0.2.0";
@@ -48,10 +48,11 @@ esac
 `;
 }
 
+export const BROWSER_SHIM = readFileSync(new URL("../browser/cli.py", import.meta.url), "utf8");
 export const FLEET_WORKER_SHIM = axiShimScript("fleet-worker");
 export const roleShimsDir = (shimsDir: string, role: "mate" | "worker" | "dreamer") => join(shimsDir, role);
 
-export function ensureRoleShims(shimsDir: string): void {
+export function ensureRoleShims(shimsDir: string): string | undefined {
   const roles: ReadonlyArray<{ readonly role: "mate" | "worker" | "dreamer"; readonly bin: "fleet" | "fleet-worker" | "fleet-dreamer" }> = [
     { role: "mate", bin: "fleet" },
     { role: "worker", bin: "fleet-worker" },
@@ -63,5 +64,13 @@ export function ensureRoleShims(shimsDir: string): void {
     const file = join(dir, bin);
     writeFileSync(file, axiShimScript(bin), "utf8");
     chmodSync(file, 0o755);
+  }
+  const browser = join(roleShimsDir(shimsDir, "worker"), "browser-use");
+  try {
+    writeFileSync(browser, BROWSER_SHIM, { mode: 0o755 });
+    chmodSync(browser, 0o755);
+    if (!Bun.which("python3")) return "Fleet browser unavailable: install Python 3 on the worker machine.";
+  } catch {
+    return `Fleet browser unavailable: cannot install its browser-use shim at ${browser}. Check permissions.`;
   }
 }

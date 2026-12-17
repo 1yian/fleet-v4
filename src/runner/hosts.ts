@@ -4,7 +4,7 @@ import { join, posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { ExecutionError, FileError, LineScanner, err, ok, type BinaryReader, type ExecutionEnv, type FileInfo, type Result, type ShellExecOptions, type ShellExecResult } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { FLEET_WORKER_SHIM, roleShimsDir } from "../axi/shims.ts";
+import { BROWSER_SHIM, FLEET_WORKER_SHIM, roleShimsDir } from "../axi/shims.ts";
 import type { Skill } from "../axi/skills.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
@@ -256,14 +256,24 @@ export async function remoteAttachmentRefs(host: HostConfig, prompt: string) {
 
 export const remoteSkillsRoot = (worktreePath: string) => posix.join(posix.dirname(worktreePath), ".fleet-skills", posix.basename(worktreePath));
 
-export async function provisionSkills(host: HostConfig, worktreePath: string, skills: readonly Skill[]): Promise<Skill[]> {
-  if (!host.sshTarget || !skills.length) return [...skills];
+async function provisionSkills(sshTarget: string, worktreePath: string, skills: readonly Skill[]): Promise<Skill[]> {
+  if (!skills.length) return [];
   const root = remoteSkillsRoot(worktreePath);
-  const tar = Bun.spawn(["tar", "-cf", "-", ...skills.flatMap((s) => ["-C", join(s.dir, ".."), posix.basename(s.dir)])], { stdout: "pipe", stderr: "pipe" });
-  const ssh = Bun.spawn(["ssh", ...SSH_ARGS, "--", host.sshTarget, `/bin/sh -c ${shellQuote(`set -eu; rm -rf ${shellQuote(root)}; mkdir -p ${shellQuote(root)}; tar -xf - -C ${shellQuote(root)}`)}`], { stdin: tar.stdout, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  const tar = Bun.spawn(["tar", "-cf", "-", ...skills.flatMap((s) => ["-C", join(s.dir, ".."), posix.basename(s.dir)])], { stdout: "pipe", stderr: "ignore" });
+  const extract = `set -eu; rm -rf ${shellQuote(root)}; mkdir -p ${shellQuote(root)}; tar -xf - -C ${shellQuote(root)}`;
+  const ssh = Bun.spawn(["ssh", ...SSH_ARGS, "--", sshTarget, `/bin/sh -c ${shellQuote(extract)}`], { stdin: tar.stdout, stdout: "ignore", stderr: "ignore", timeout: 30_000 });
   const [c1, c2] = await Promise.all([tar.exited, ssh.exited]);
-  if (c1 !== 0 || c2 !== 0) return [...skills];
-  return skills.map((s) => ({ ...s, dir: posix.join(root, s.name) }));
+  return c1 || c2 ? [...skills] : skills.map((s) => ({ ...s, dir: posix.join(root, s.name) }));
+}
+
+export async function provisionWorker(host: HostConfig, worktreePath: string, skills: readonly Skill[], localBrowserError?: string) {
+  if (!host.sshTarget) return { skills, browserError: localBrowserError };
+  const install = `set -eu; dir=${resolveRemotePathExpr(host.fleetHome)}/shims/worker; mkdir -p "$dir"; file=$(mktemp "$dir/browser-use.XXXXXXXX"); printf %s ${shellQuote(BROWSER_SHIM)} > "$file"; chmod +x "$file"; mv -f "$file" "$dir/browser-use"; test -x "$dir/browser-use"; command -v python3 >/dev/null`;
+  const [staged, browser] = await Promise.all([
+    provisionSkills(host.sshTarget, worktreePath, skills).catch(() => [...skills]),
+    runOnHost(host, install, { timeoutMs: 30_000 }),
+  ]);
+  return { skills: staged, browserError: browser.ok ? undefined : `Fleet browser unavailable on ${host.label}: check Python 3 and write/execute permissions for ${host.fleetHome}/shims/worker/browser-use.` };
 }
 
 export function createLocalWorkerExecutionEnv(opts: { readonly worktreePath: string; readonly shimsDir: string; readonly extraEnv?: Record<string, string> }): ExecutionEnv {

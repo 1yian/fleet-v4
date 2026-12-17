@@ -1,4 +1,4 @@
-export interface TargetInfo { targetId: string; title: string; url: string; type: string; subtype?: string }
+export interface TargetInfo { targetId: string; title: string; url: string; type: string; subtype?: string; openerId?: string }
 export type CdpEvent =
   | { method: "Target.targetCreated" | "Target.targetInfoChanged"; params: { targetInfo: TargetInfo } }
   | { method: "Target.targetDestroyed"; params: { targetId: string } }
@@ -10,6 +10,7 @@ export class ChromeConnection {
   private nextId = 0;
   private readonly pending = new Map<number, (reply: Partial<Reply>) => void>();
   private readonly ws: WebSocket;
+  get instance() { return new URL(this.ws.url).pathname; }
   constructor(readonly base: string, url: string, onEvent: (evt: CdpEvent) => void, onClose: () => void) {
     const ws = this.ws = new WebSocket(url);
     ws.onmessage = ({ data }) => {

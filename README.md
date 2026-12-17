@@ -43,7 +43,7 @@ Fleet displays numeric card IDs as `#42`. Card CLI arguments and command palette
 
 ## Bundled skills
 
-Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `worker`, and `reviewer`. The bundled `principles` skill is available to First Mate and workers, who can read it via `fleet skill principles [file]`. SSH hosts use rsync to make the bundled files available to remote worker tools.
+Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `worker`, and `reviewer`. The bundled `principles` skill is available to First Mate and workers, who can read it via `fleet skill principles [file]`. Fleet stages bundled skills on SSH hosts for remote workers.
 
 ## Personal sources
 
@@ -51,7 +51,7 @@ In **Settings > Sources**, give a source a name and describe the account, CLI co
 
 ## Captain decisions
 
-Decision answers are saved on the card and sent to First Mate. See [Submitting and reviewing decisions](docs/openui.md#submitting-and-reviewing-decisions) for how this works in the web app. If chat storage or model access is unavailable when Fleet accepts an answer, restore access and restart Fleet to resume delivery. Fleet retries a rejected provider request only when the durable record shows it was not processed.
+Answers to ordinary decisions are saved on the card and sent to First Mate. See [Submitting and reviewing decisions](docs/openui.md#submitting-and-reviewing-decisions) for how this works in the web app. If chat storage or model access is unavailable when Fleet accepts an answer, restore access and restart Fleet to resume delivery. Fleet retries a rejected provider request only when the durable record shows it was not processed.
 
 ## Worker delivery and mate-authorized merging
 
@@ -64,6 +64,20 @@ When work is verified and pushed/opened as a PR, the worker reports `ready-to-me
 Workers report progress and completion with `fleet-worker report --status <working|note|in-review|ready-to-merge|watching|regressed|done|merged|blocked|needs-decision|failed|stopped>`. Reporting `in-review` marks the card **In review** while the worker continues; reporting `ready-to-merge` pauses the worker, marks the card **Ready to merge**, and wakes First Mate; reporting `merged` unblocks dependents. Without a deploy setting it also closes the card and schedules worktree cleanup. Cleanup waits for any active worker to finish. Fleet skips removal if it cannot verify the worktree belongs to the project, and records removal failures on the card.
 
 With a [project deploy setting](docs/deploy-watch.md), the merged card enters **Watching**. The conversation and worktree stay available, but no model runs while parked. Pre-landing health failures are recorded durably without waking until timeout; after timeout, the worker reports `blocked` and First Mate can re-park the same conversation with a fresh deploy timeout via `fleet card return <id> --resume-watch --summary "..."`. After landing, Fleet monitors live version and health across the fixed watch window and wakes the same worker to verify landing, handle health alarms (requiring fresh live-version, health, and smoke checks before re-parking or closing after recovery, or a revert PR via `regressed`), or close with `done` at window end.
+
+## Browser delegation
+
+For browser tests or tasks that do not need your logins, ask the worker to run `browser-use`. By default, Fleet starts a disposable headless Chrome on the worker machine. Parallel cards get separate profiles, and Fleet clears each profile when its worker run ends. Worker machines need Python 3.8 or later and either `browser-use` on PATH or `uvx`, which runs Fleet's pinned version. Install Chrome or Chromium on worker machines that run isolated sessions.
+
+For a task that needs your Fleet logins, ask First Mate to opt in with `--shared-browser` on `fleet card create --dispatch`, `fleet card dispatch`, or `fleet card return`. This delegates the whole signed-in profile, not just one site. Opt in again on later manual dispatches or returns that need the shared session. The worker's first `browser-use` command acquires the lease if the shared session is free, or returns a busy error if First Mate or another worker is driving. Once leased, the session is busy for First Mate and other workers requesting shared access. Local and SSH workers use a per-driver CDP capability; SSH workers reach the proxy over a loopback reverse forward. This is not an OS sandbox; only run trusted workers on Fleet machines.
+
+Only shared sessions support captain handoff. When a worker requests help with a sign-in or other manual step, its card waits and a Browser task appears in Inbox. Open **Browser** from the task and choose **Take control**. Finish the step, leave the tab you want the worker to use visible, and select **Done (hand back)**. Fleet verifies the visible tab before resuming the same worker. A reply or `fleet card close` cannot complete a browser handoff. To abandon the handoff, stop the worker before redispatching it. The same Browser controls apply to First Mate handoffs.
+
+**Take control** disconnects automation and switches from the active page preview to Chrome's private Xvfb display over SSH, including the toolbar and native dialogs. The Linux Chrome host needs `uv` for the display helper. If handback reports that commands are still settling, dismiss any open dialog and retry **Done (hand back)**. Automation stays blocked until accepted commands settle and handback succeeds. On a phone, taking control resizes the Chrome window to 500 × 900 pixels; use the viewport button to switch between phone and desktop. Select **Zoom in**, then drag to pan. **Esc** and **Done (hand back)** stay outside the browser image. Fleet restores the window on handback.
+
+If Chrome disconnects during a command, Fleet keeps automation blocked even after reconnecting. Choose **Take control**, then **Restart browser**. Fleet verifies that the original Chrome instance has stopped before accepting handback.
+
+The lease survives a captain takeover. When the worker finishes or stops, Fleet releases the lease after cleaning up tabs it attributed to the worker. For page-opened popups, Fleet tracks only those with a known worker opener during automation. Ambiguous popups stay open.
 
 ## Triggers
 
@@ -92,7 +106,7 @@ See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, OpenCode, xAI, TypeSafe, Google Vertex) with sticky cache routing, Jev full-context wake screening (with OpenCode Google/OpenAI and routed LLM fallbacks), stale-held-card resurfacing, and repeat-decision bounce screening.
 - **Worktrees, SSH Placement & Secrets (`src/runner/`, `src/security/`)**: Local and SSH multi-machine worker placement with host-pinned worktree resume, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
 - **Memory & Dreaming (`src/memory/`)**: Global `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
-- **Browser (`src/browser/`)**: First Mate drives a persistent signed-in Chrome through a CDP proxy (browser-use). While watching, Fleet shows only the active page. Select **Take control** for captchas or sign-ins. This switches to Chrome's private Xvfb display over SSH so you can use Chrome's own toolbar and dialogs. The Linux Chrome host needs `uv` for the display helper. Taking control on a phone resizes the Chrome window to 500 × 900 pixels; use the viewport button to switch between phone and desktop. Select **Zoom in**, then drag to pan. **Esc** and **Done (hand back)** stay outside the browser image. Fleet restores the window and verifies the visible tab before returning control. If handback fails, First Mate stays blocked; follow the error message and try again.
+- **Browser (`src/browser/`)**: First Mate uses a persistent signed-in Chrome through a CDP proxy. See [Browser delegation](#browser-delegation) for worker sessions and captain takeover.
 - **Web App (`web/`)**: Three-pane Linear/ChatGPT React 19 + Tailwind v4 UI with one [Open Intelligent UI](docs/openui.md) renderer for streamed mate chat, embedded cards, and Inbox reviews with persistent `ui_state`, `Cmd+K` palette, dark/light themes, and mobile slide-over drawer.
 
 ## End-to-End Verification
@@ -103,12 +117,15 @@ The suite requires Chrome or Chromium. On macOS, run `bunx playwright install we
 bun run e2e        # runs fixture models and browser checks
 bun run e2e:shots  # regenerate the demo screenshots in e2e/screenshots/
 bun run e2e:browser # live takeover check on p620 with SSH to maverick
+bun e2e/crew-browser.ts # live local + SSH worker browser check (build:web first)
 bun run e2e:live   # opt in to real model accounts and local discovery
 ```
 
 The suite builds the web bundle once, then runs fixture scripts across three lanes, with a fresh temporary home and Git config for each script. In live mode, the aggregate check runs after the fixture scripts succeed and uses your normal environment.
 
 The suite exercises the HTTP/SSE server, SQLite durable harness, real OptChat folding and `captain_zoom`, Jev wake screening and stale-card resurfacing, Git worktrees and SSH placement with host-pinned resume, `ready-to-merge` mate-authorized landing, secret scrubbing, QuickJS codemode, AXI shims, and the React web UI in real Chrome.
+
+The worker browser check runs both browser modes locally and over SSH. It needs `browser-use` on the local PATH for its First Mate steps. The SSH target defaults to `p620` and runs the shared Chrome and SSH worker. Set `FLEET_E2E_SSH_TARGET` to a target you control to override that default or to probe an SSH host in live mode.
 
 `bun run e2e:live --shots` also writes to `e2e/screenshots/`; live captures can include personal setup details and should not be committed.
 

@@ -16,6 +16,24 @@ In prose, write `card #42` for Fleet, `PR #42` or `issue #42` for GitHub, and `c
 
 You also have read-only `captain_zoom(id?, n?)` and `captain_date(id)` tools to inspect the captain's exact words from First Mate's OptChat history whenever you want deeper context or verbatim intent. Your task brief includes the dispatch anchor `#id`.
 
+## Browser
+
+$FLEET_BROWSER_STATUS
+
+```bash
+browser-use <<'PY'
+new_tab("https://example.com")
+print(page_info())
+PY
+```
+
+- Isolated: your own temporary Chrome for this run. If a task needs the captain's existing login, ask First Mate to return the card with `--shared-browser`. Never copy cookies.
+- Shared: exclusive lease of Fleet's signed-in Chrome until you hand back the card. Open your own tabs; leave existing tabs intact. Fleet closes your tabs on release. If busy or the captain takes control, do not bypass the lock. For login, 2FA or CAPTCHA, leave the tab open and run the following with a short note (no secrets). This pauses the card instead of a report. On handback follow the visible-tab instruction and check the page before continuing.
+
+```bash
+curl -fsS "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Sign in to the site to continue."}'
+```
+
 ## Rules
 
 1. **Scope & shared infrastructure.** Edit only inside `$FLEET_WORKTREE` and leave it clean with focused commits. Put scratch files and evidence artifacts in `$TMPDIR` or a gitignored directory (`artifacts/`). Never commit scratch files or secrets. Never stop, restart, or update the shared `no-mistakes` daemon, and never create, prune, move, or remove worktrees outside your own worktree.

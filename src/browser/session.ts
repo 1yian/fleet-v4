@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { ChromeConnection, type CdpEvent, type TargetInfo } from "./cdp.ts";
 import { ChromeHost, type DisplayFrame } from "./host.ts";
@@ -24,6 +25,7 @@ export interface BrowserState {
   activeTabId?: string;
   controller: "agent" | "captain";
   handoff?: { note: string; cardId: string };
+  worker?: string;
   mobile: boolean;
   surface: string;
   displayError?: string;
@@ -32,8 +34,40 @@ export interface BrowserState {
 export class BrowserSession {
   private readonly host = new ChromeHost();
   private readonly viewers = new Set<(state: BrowserState, frame?: BrowserFrame) => void>();
-  private readonly proxy = startProxy(async () => (await this.ensure()).base, () => this.state.controller === "captain" || !!this.state.handoff, (id) => this.select(id));
-  readonly env = this.proxy.env;
+  private pending = 0;
+  private recovery?: string;
+
+  constructor(private readonly marker: string, private readonly popup: (id: string, openerId: string) => void) {
+    if (existsSync(marker)) {
+      this.recovery = readFileSync(marker, "utf8");
+      this.update({ status: "error", error: this.restartRequired });
+    }
+  }
+
+  get restartRequired() {
+    if (this.recovery !== undefined) return "Chrome disconnected during a command. Take control and select Restart browser before handing back.";
+  }
+
+  get locked() { return !!this.restartRequired || this.state.controller === "captain" || !!this.state.handoff; }
+
+  private begin(cdp: ChromeConnection) {
+    if (cdp !== this.connection || this.locked) throw Error("Browser connection changed");
+    if (!this.pending) writeFileSync(this.marker, this.host.service + cdp.instance);
+    this.pending++;
+    return (confirmed: boolean) => {
+      if (cdp !== this.connection) return;
+      if (!confirmed) return this.disconnect();
+      this.pending--;
+      if (!this.pending) rmSync(this.marker, { force: true });
+    };
+  }
+
+  proxy(busy: () => string | undefined, created?: (id: string) => void) {
+    return startProxy(async () => {
+      const cdp = await this.ensure();
+      return { base: cdp.base, begin: () => this.begin(cdp) };
+    }, () => this.restartRequired ?? (this.locked ? "Captain is currently controlling the browser" : busy()), id => this.select(id), created);
+  }
   readonly state: BrowserState = { status: "stopped", host: this.host.name, tabs: [], controller: "agent", mobile: false, surface: crypto.randomUUID() };
   private connection?: ChromeConnection;
   private connecting?: Promise<ChromeConnection>;
@@ -45,6 +79,7 @@ export class BrowserSession {
   private lastTab?: string;
   private frame?: BrowserFrame;
   private casting = Promise.resolve();
+  private displaying = Promise.resolve();
   private stopped = false;
 
   update(patch: Partial<BrowserState>) {
@@ -56,9 +91,9 @@ export class BrowserSession {
     this.viewers.add(notify);
     notify(this.state);
     if (this.frame) notify(this.state, this.frame);
-    if (this.state.status === "ready") this.syncCast();
+    if (this.state.status === "ready") { this.syncCast(); void this.syncDisplay(); }
     else void this.ensure().catch(() => {});
-    return () => { this.viewers.delete(notify); this.syncCast(); };
+    return () => { this.viewers.delete(notify); this.syncCast(); void this.syncDisplay(); };
   }
 
   private changeSurface(patch: Partial<BrowserState>) {
@@ -80,9 +115,10 @@ export class BrowserSession {
     if (cdp !== this.connection) return;
     const { tabs } = this.state;
     if (evt.method === "Target.targetCreated" || evt.method === "Target.targetInfoChanged") {
-      const { targetId: id, title, url, type, subtype } = evt.params.targetInfo;
+      const { targetId: id, title, url, type, subtype, openerId } = evt.params.targetInfo;
       if (type !== "page" || subtype) return;
       const tab = tabs.find((t) => t.id === id);
+      if (!tab && evt.method === "Target.targetCreated" && openerId && this.state.status === "ready" && !this.locked) this.popup(id, openerId);
       if (tab && tab.title === title && tab.url === url) return;
       if (tab) Object.assign(tab, { title, url });
       else tabs.push({ id, title, url });
@@ -107,26 +143,16 @@ export class BrowserSession {
     for (const notify of this.viewers) notify(this.state, this.frame);
   }
 
-  private syncCast(reset = false) {
-    this.casting = this.casting.then(async () => {
-      const cdp = this.connection;
-      const live = !!cdp && this.state.status === "ready" && this.viewers.size && !this.releasing;
-      const native = live && this.state.controller === "captain";
-      const tab = live && !native ? this.state.activeTabId : undefined;
-      if (this.display && (!native || reset)) {
+  private syncDisplay(reset = false) {
+    this.displaying = this.displaying.then(async () => {
+      const live = () => this.state.status === "ready" && this.viewers.size && !this.releasing && this.state.controller === "captain";
+      if (this.display && (!live() || reset)) {
         const display = this.display;
         this.display = undefined;
         this.changeSurface({});
         await display.stop();
       }
-      if (!cdp || cdp !== this.connection) return;
-      if (this.session && tab !== this.session.tab) {
-        const sessionId = this.session.id;
-        this.session = this.frame = undefined;
-        await cdp.send("Target.detachFromTarget", { sessionId }).catch(() => {});
-      }
-      if (cdp !== this.connection) return;
-      if (native && !this.display && !this.state.displayError) {
+      if (live() && !this.display && !this.state.displayError) {
         const display = this.host.display(this.state.mobile, image => {
           if (this.display === display) this.draw(image);
         }, reason => {
@@ -136,31 +162,53 @@ export class BrowserSession {
         });
         this.display = display;
       }
+    }).catch((err) => { this.changeSurface({ displayError: String(err) }); });
+    return this.displaying;
+  }
+
+  private syncCast() {
+    this.casting = this.casting.then(async () => {
+      const cdp = this.connection;
+      if (!cdp) return;
+      const currentTab = () => this.connection === cdp && this.state.status === "ready" && this.viewers.size && !this.releasing && this.state.controller === "agent" ? this.state.activeTabId : undefined;
+      if (this.session && currentTab() !== this.session.tab) {
+        const { id } = this.session;
+        this.session = undefined;
+        await cdp.send("Target.detachFromTarget", { sessionId: id }).catch(() => {});
+      }
+      const tab = currentTab();
       if (tab && !this.session) {
-        await cdp.send("Target.activateTarget", { targetId: tab });
         const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId: tab, flatten: true });
-        if (cdp !== this.connection) return;
+        if (tab !== currentTab()) {
+          void cdp.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+          return;
+        }
         this.session = { id: sessionId, tab };
         await cdp.send("Page.startScreencast", { format: "jpeg", quality: 82 }, sessionId);
       }
-    }).catch((err) => { if (this.state.status === "ready") this.disconnect(err); });
-    return this.casting;
+    }).catch((err) => { if (this.state.status === "ready" && this.state.controller === "agent") this.disconnect(err); });
   }
 
   private disconnect(error?: unknown) {
     clearInterval(this.refresh);
+    if (this.pending && this.connection) {
+      this.recovery = this.host.service + this.connection.instance;
+      this.pending = 0;
+      error = Error(this.restartRequired);
+    }
     this.lastTab = this.state.activeTabId ?? this.lastTab;
     this.connection?.close();
     this.connection = this.frame = this.session = undefined;
     this.host.close();
-    void this.syncCast();
     this.changeSurface({ status: error ? "error" : "stopped", tabs: [], activeTabId: undefined, displayError: undefined, error: error instanceof Error ? error.message : undefined });
+    void this.syncDisplay();
     clearTimeout(this.retry);
-    if (!this.stopped && this.viewers.size) this.retry = setTimeout(() => { if (this.viewers.size) void this.ensure().catch(() => {}); }, error ? 5000 : 500);
+    if (!this.stopped && !this.restartRequired && this.viewers.size) this.retry = setTimeout(() => { if (this.viewers.size) void this.ensure().catch(() => {}); }, error ? 5000 : 500);
   }
 
   ensure(restart = false): Promise<ChromeConnection> {
     if (this.stopped) return Promise.reject(Error("Fleet stopped"));
+    if (this.restartRequired && !restart) return Promise.reject(Error(this.restartRequired));
     if (this.connecting) return this.connecting;
     if (this.connection && !restart) return Promise.resolve(this.connection);
     if (restart) this.disconnect();
@@ -171,6 +219,7 @@ export class BrowserSession {
   }
 
   private async connect(restart: boolean) {
+    if (this.recovery !== undefined && !this.recovery.startsWith(`${this.host.service}/devtools/browser/`)) throw Error("Reconnect the original Chrome host to restart the browser.");
     const base = await this.host.connect(restart);
     const res = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(5000) });
     const { webSocketDebuggerUrl } = await res.json() as { webSocketDebuggerUrl: string };
@@ -179,21 +228,28 @@ export class BrowserSession {
     this.connection = cdp;
     await cdp.open();
     await cdp.send("Target.setDiscoverTargets", { discover: true });
+    if (this.recovery !== undefined) {
+      if (!restart || this.recovery === this.host.service + cdp.instance) throw Error("Could not verify Chrome restarted.");
+      rmSync(this.marker, { force: true });
+      this.recovery = undefined;
+    }
     this.refresh = setInterval(() => {
       if (!this.viewers.size) return;
       void cdp.send<{ targetInfos: TargetInfo[] }>("Target.getTargets").then(({ targetInfos }) => {
         for (const targetInfo of targetInfos) this.event(cdp, { method: "Target.targetInfoChanged", params: { targetInfo } });
-      }).catch((err) => { if (cdp === this.connection) this.disconnect(err); });
+      }).catch((err) => { if (cdp === this.connection && this.state.controller === "agent") this.disconnect(err); });
     }, 2000);
     const tabs = this.state.tabs;
     this.update({ status: "ready", activeTabId: (tabs.find((t) => t.id === this.lastTab) ?? tabs.find((t) => t.url !== "about:blank") ?? tabs[0])?.id });
     this.syncCast();
+    void this.syncDisplay();
     return cdp;
   }
 
   async take(mobile = false) {
     this.changeSurface({ controller: "captain", mobile, displayError: undefined });
-    await this.syncCast(true);
+    this.syncCast();
+    await this.syncDisplay(true);
   }
 
   async handBack() {
@@ -201,7 +257,7 @@ export class BrowserSession {
     if (!cdp) throw Error("Reconnect Chrome before handing back.");
     this.releasing = true;
     try {
-      await this.syncCast();
+      await this.syncDisplay();
       await this.host.restoreDisplay();
       const visible = await Promise.race([
         cdp.visibleTab().catch(() => undefined), Bun.sleep(1500).then(() => undefined),
@@ -213,7 +269,8 @@ export class BrowserSession {
       return visible;
     } finally {
       this.releasing = false;
-      void this.syncCast();
+      this.syncCast();
+      void this.syncDisplay();
     }
   }
 
@@ -224,7 +281,7 @@ export class BrowserSession {
   }
 
   async input(input: BrowserInput) {
-    if (!this.display || input.surface !== this.frame?.surface || this.releasing) throw Error("The display changed. Try again.");
+    if (this.state.controller !== "captain" || !this.display || input.surface !== this.frame?.surface || this.releasing) throw Error("The display changed. Try again.");
     if ("x" in input) {
       input.x = Math.max(0, Math.min(this.frame.width - 1, input.x));
       input.y = Math.max(0, Math.min(this.frame.height - 1, input.y));
@@ -235,6 +292,6 @@ export class BrowserSession {
   stop() {
     this.stopped = true;
     this.disconnect();
-    void this.proxy.stop();
+    return this.displaying;
   }
 }
