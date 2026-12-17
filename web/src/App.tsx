@@ -244,7 +244,7 @@ export function App() {
     else void document.startViewTransition(() => flushSync(() => setTheme(next))).ready.catch(() => {});
   };
   const toggleTheme = () => changeTheme(theme === "dark" ? "light" : "dark");
-  const held = data.cards.filter((c): c is DecisionCard => c.body !== undefined && c.state === "held" && c.holder === "captain");
+  const held = data.cards.filter((c): c is DecisionCard => "body" in c && c.state === "held" && c.holder === "captain");
   const inbox = held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= data.inboxNow), snoozed = held.filter((c) => c.snoozeUntil && c.snoozeUntil > data.inboxNow);
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, cards: data.cards,

@@ -13,8 +13,8 @@ export type DiagnosticsCheck = "checking" | "failed" | "current";
 export type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
 import type { Card, VisualAnnotation, FleetPulse, Initiative } from "../../src/board/types.ts";
-import type { CardSnapshot as BoardSnapshot } from "../../src/board/snapshot.ts";
-export type { DecisionCard } from "../../src/board/snapshot.ts";
+import type { CardSnapshot as BoardSnapshot, DecisionCard as BoardDecisionCard } from "../../src/board/snapshot.ts";
+export type DecisionCard = BoardDecisionCard | Card;
 export type CardSnapshot = BoardSnapshot | Card;
 import type { FleetConfig } from "../../src/config/schema.ts";
 import type { DecisionStats } from "../../src/decisions/decide.ts";

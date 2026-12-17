@@ -36,7 +36,7 @@ interface ChatProps {
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "models") => void;
 }
 function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSnapshot; onDismiss: () => void } & Omit<React.ComponentProps<typeof DecisionCardSurface>, "card" | "onDismiss" | "readOnly" | "notice">) {
-  const { card, failed, readOnly, retry } = useCardDetail(snapshot.id, snapshot.updatedAt, snapshot.body !== undefined ? snapshot : undefined);
+  const { card, failed, readOnly, retry } = useCardDetail(snapshot.id, snapshot.updatedAt, "body" in snapshot ? snapshot : undefined);
   if (card) return <DecisionCardSurface card={card} onDismiss={onDismiss} readOnly={readOnly} notice={readOnly && <CardRefreshNotice retry={failed ? retry : undefined} />} {...actions} />;
   return <CardDialog title={displayCardRefs(snapshot.title)} header={<CardHeading card={snapshot} headingId="loading-card-title" />} onClose={onDismiss}>
     {failed ? <p role="alert">Could not load this card. <button className="underline" onClick={retry}>Try again</button></p> : <p role="status">Loading card...</p>}
@@ -44,7 +44,7 @@ function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSna
 }
 
 function ChatCard({ card, onOpen }: { card: CardSnapshot; onOpen: (id: string) => void }) {
-  const heading = useId(), summary = useMemo(() => card.body !== undefined ? cardPreview(card) : card.preview, [card]);
+  const heading = useId(), summary = useMemo(() => "body" in card ? cardPreview(card) : card.preview, [card]);
   return <article aria-labelledby={heading} onClick={(event) => {
     if (event.target instanceof Element && !event.target.closest("a, button")) onOpen(card.id);
   }} className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] sm:gap-5 sm:px-5">
