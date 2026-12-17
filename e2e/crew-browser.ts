@@ -53,22 +53,25 @@ const report = `fleet-worker report --status done --summary verified`;
 const shell = (command: string) => fauxAssistantMessage([fauxToolCall("bash", { command, timeout: 180 })], { stopReason: "toolUse" });
 const resume = Promise.withResolvers<string>();
 const tasks = new Map<string, { command: string; next: string; result: ReturnType<typeof Promise.withResolvers<string>> }>();
-const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 100, wakeCoalesceMs: 10, minWakeGapMs: 10,
+let remoteTab: string | undefined;
+const afterPopup = gate("after-popup");
+const boot = () => createFleetInstance({ fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 100, wakeCoalesceMs: 10, minWakeGapMs: 10,
   beforeStart: inst => installFauxE2eProviders(inst.router.models, { scenario(text, round, { lastToolResult, systemText }) {
     if (text.includes("handed back the browser")) {
       if (!systemText.includes("fleet-worker")) { resume.reject(Error("Incorrect handback to First Mate")); return; }
-      if (round === 0) return shell(cli(`${text.match(/switch_tab\("[A-F0-9]+", activate=True\)/u)?.[0]}\nprint(page_info())\nprint(js("document.cookie"))`));
+      if (round === 0) return shell(cli(`${text.match(/switch_tab\("[A-F0-9]+", activate=True\)/u)?.[0]}\nprint(page_info())\nprint(js("document.cookie"))\nswitch_tab("${remoteTab}", activate=True)\ncdp("Runtime.evaluate", expression='void window.open("${target}/AfterHandback")', userGesture=True)`));
       resume.resolve(lastToolResult);
-      return shell(report);
+      return shell(`${afterPopup.command}; ${report}`);
     }
-    const task = [...tasks].find(([key]) => text === key || text.startsWith("Card #") && text.includes(key))?.[1];
+    const task = [...tasks].find(([key]) => text === key || systemText.includes("fleet-worker") && text.includes(key))?.[1];
     if (!task) return;
     if (!round) return shell(task.command);
     task.result.resolve(lastToolResult);
     return task.next && round === 1 ? shell(task.next) : fauxAssistantMessage("Done.");
   } }),
 });
-const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+let runtime = await boot();
+let server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const base = `http://127.0.0.1:${server.port}`;
 const bridge = Bun.spawn(["ssh", "-T", "-o", "ExitOnForwardFailure=yes", ...[site.port, server.port].flatMap(p => ["-R", `127.0.0.1:${p}:127.0.0.1:${p}`]), sshTarget, "echo ready; exec cat >/dev/null"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
 const operator = runtime.mintAxiToken({ role: "mate", mateId: "firstmate", captain: true });
@@ -91,12 +94,12 @@ async function worker(key: string, command: string, shared = false, next = repor
   assert.equal(dispatch.exitCode, 0, dispatch.stdout);
   return out;
 }
-const gate = (key: string) => {
+function gate(key: string) {
   const wait = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
   gates.set(key, wait);
   gates.set(`${key}-entered`, entered);
   return { open: wait.resolve, entered: entered.promise, command: `curl -fsS ${target}/${key} >/dev/null` };
-};
+}
 const local = runtime.configStore.getLocalHost();
 const initRepo = (path: string) => `git init -q -b main ${shellQuote(path)} && cd ${shellQuote(path)} && git -c user.name=Fleet -c user.email=fleet@example.invalid commit -qm init --allow-empty`;
 const browser = await chromium.launch({ executablePath: findChromeBinary() });
@@ -117,6 +120,8 @@ try {
   assert.equal(new TextDecoder().decode((await bridge.stdout.getReader().read()).value).trim(), "ready");
   execFileSync("sh", ["-c", initRepo(join(home, "demo"))]);
   await runtime.addOrCloneRepo({ source: join(home, "demo"), id: project, hostId: local.id, useDirectPath: true });
+  const mateOrigin = new URL(runtime.browser.env.BU_CDP_URL).origin;
+  assert.equal((await fetch(`${mateOrigin}/json/version`)).status, 403);
   const seedGate = gate("seed");
   const seed = mate("Seed journal", `${cli(`new_tab("${target}/Original")\njs('document.cookie="journal=signed-in;path=/"')\nprint(page_info())`)}\n${seedGate.command}`);
   await seedGate.entered;
@@ -130,7 +135,7 @@ try {
   await page.goto(`${base}/#browser`);
   const original = await waitForBrowserTab({ url: `${target}/Original` });
   const finish = gate("finish");
-  const isolated = (key: string) => worker(key, `${cli(`import os\nnew_tab("${target}/${key}")\nassert not js("document.cookie")\njs('document.cookie="owner=${key};path=/"')\nprint(os.environ["BH_RUNTIME_DIR"])`)}\n${cli('print(js("document.cookie"))')}\n${handoff}`, false, `${finish.command}; ${report}`);
+  const isolated = (key: string) => worker(key, `${cli(`import os\nnew_tab("${target}/${key}")\nassert not js("document.cookie")\njs('document.cookie="owner=${key};path=/"')\nprint(os.environ["BH_RUNTIME_DIR"])`)}\n${cli(`new_tab("${target}/${key}-again")\nprint(js("document.cookie"))`)}\n${handoff}`, false, `${finish.command}; ${report}`);
   const [a, b] = await Promise.all([isolated("Alpine"), isolated("Aspen")]);
   console.log("Isolated browser-use output:", a.trim().slice(0, 450), b.trim().slice(0, 450));
   assert.match(a, /owner=Alpine/);
@@ -165,6 +170,7 @@ try {
       method: "POST", headers: { Authorization: "Bearer " + process.env.FLEET_AXI_TOKEN, "Content-Type": "application/json" }, body: "{}",
     }).then(r => r.json());
     const browser = env.BU_CDP_URL;
+    if ((await fetch(new URL(browser).origin + "/json/list")).status !== 403) throw Error("Bare CDP origin exposed");
     const tabs = await fetch(browser + "/json/list").then(r => r.json());
     const target = tabs.find(t => t.url.endsWith("/Shared"));
     if (!(await fetch(browser + "/json/activate/" + target.id)).ok) throw Error("Could not activate Shared");
@@ -233,6 +239,29 @@ try {
   await tab("Popup").waitFor();
   await tab("Original").waitFor();
   console.log("PASS: captain dismissed an in-flight worker dialog after revocation; cleanup closed worker lineage and preserved the ambiguous popup and original tab");
+  const pauseStop = gate("pause-stop");
+  const stopped = await worker("Interrupted login", cli(`new_tab("${target}/Interrupted")\nprint(page_info())`), true, `${pauseStop.command}; ${handoff}`);
+  assert.match(stopped, /Interrupted/);
+  const interrupted = card("Interrupted login");
+  const previous = runtime.cards.create({ mate: "firstmate", title: "Completed dependency", body: "Already done" });
+  runtime.cards.closeCard(previous.id, "done", "firstmate");
+  runtime.cards.addNeeds(interrupted.id, [previous.id]);
+  pauseStop.open();
+  await page.getByText("Confirm journal access.", { exact: true }).first().waitFor();
+  const redispatch = await runtime.executeAxi(operator, ["card", "dispatch", interrupted.id]);
+  assert.notEqual(redispatch.exitCode, 0);
+  assert.match(redispatch.stdout, /Finish or stop the browser handoff/);
+  assert.equal(card(interrupted.title).sharedBrowser, true);
+  assert.equal((await fetch(`${base}/api/cards/${interrupted.id}/stop`, { method: "POST" })).status, 200);
+  await page.getByText("First Mate driving").waitFor();
+  assert.deepEqual(card(interrupted.title).needs, [previous.id]);
+  assert.equal(card(interrupted.title).state, "held");
+  tasks.delete(interrupted.title);
+  const retry = schedule("Resumed login", "echo resumed", report);
+  const dispatched = await runtime.executeAxi(operator, ["card", "dispatch", interrupted.id, "--title", "Resumed login", "--body", "Resumed login"]);
+  assert.equal(dispatched.exitCode, 0, dispatched.stdout);
+  assert.match(await retry, /resumed/);
+  console.log("PASS: redispatch refused during handoff; Stop removed only the browser prerequisite and the same card ran again");
   const peer = { ...local, id: "remote", sshTarget, label: sshTarget, fleetHome: dir };
   assert((await bootstrapRemoteHost(peer)).shimsInstalled);
   remote(initRepo(`${dir}/demo`));
@@ -252,6 +281,8 @@ try {
   const label = `Card #${owner.id.slice(2)} driving`;
   await page.getByText(label).waitFor();
   await tab("Remote").waitFor();
+  remoteTab = await waitForBrowserTab({ url: `${target}/Remote` });
+  await page.getByLabel("Live browser").waitFor();
   await page.screenshot({ path: join(shots, "lease-owner.png"), timeout: 5000 });
   pause.open();
   await page.getByText("Confirm journal access.", { exact: true }).first().waitFor();
@@ -293,7 +324,10 @@ try {
   console.log("Resumed SSH worker:", resumed.trim());
   assert.match(resumed, /Captain signed in/);
   assert.match(resumed, /journal=ui-signed-in/);
+  await tab("AfterHandback").waitFor();
+  afterPopup.open();
   await page.getByText("First Mate driving").waitFor();
+  await tab("AfterHandback").waitFor({ state: "detached" });
   await tab("Remote").waitFor({ state: "detached" });
   await tab("Shared").waitFor({ state: "detached" });
   await tab("Original").waitFor();
@@ -301,7 +335,38 @@ try {
   assert.equal(card("Remote").conversationId, owner.conversationId);
   assert.equal(runtime.cards.listInbox("active").filter(c => c.cardUi?.browserHandoff).length, 0);
   assert.match(await mate("Use after release", cli("print(list_tabs())")), /Original/);
-  console.log("PASS: SSH shared browser-use, worker paused, handback woke same conversation on captain-created tab, only worker tabs closed");
+  console.log("PASS: SSH shared browser-use, worker paused, handback woke same conversation on captain-created tab, only worker tabs including post-handback popup closed");
+  const instance = () => JSON.parse(remote(`curl -fsS http://127.0.0.1:${port}/json/version`)).webSocketDebuggerUrl;
+  const originalInstance = instance();
+  const lost = gate("lost");
+  const tunnel = worker("Transport loss", cli(`switch_tab("${original}", activate=True)\ncdp("Runtime.evaluate", expression='fetch("/lost").then(() => true)', awaitPromise=True)`), true);
+  await deadline(lost.entered, "Expected a pending browser command");
+  const pid = Number(execFileSync("pgrep", ["-P", String(process.pid), "-f", `127.0.0.1:[0-9]+:127.0.0.1:${port} `], { encoding: "utf8" }));
+  assert(Number.isSafeInteger(pid) && pid > 1);
+  process.kill(pid, "SIGKILL");
+  await page.getByText(/Chrome disconnected during a command/).waitFor();
+  lost.open();
+  await tunnel;
+  assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 409);
+  await server.stop(true);
+  await runtime.stop(); runtime.cards.close();
+  runtime = await boot();
+  server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+  await page.goto(`http://127.0.0.1:${server.port}/#browser`);
+  await page.getByText(/Chrome disconnected during a command/).waitFor();
+  assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 409);
+  assert.equal(instance(), originalInstance);
+  await button("Take control").click();
+  assert.equal((await clickDone()).status(), 409);
+  await page.screenshot({ path: join(shots, "restart-required.png") });
+  await button("Restart browser").click();
+  await page.getByLabel("Live browser").waitFor();
+  assert.notEqual(instance(), originalInstance);
+  const recovered = await clickDone();
+  assert.equal(recovered.status(), 200, await recovered.text());
+  await page.getByText("First Mate driving").waitFor();
+  assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 200);
+  console.log("PASS: real SSH interruption during an accepted CDP command blocked automation across Fleet reload until the captain restarted and verified a different Chrome instance");
 } catch (error) {
   console.error((await page.locator("body").innerText()).slice(-800));
   console.error(runtime.cards.list().map(c => [c.title, c.state, runtime.cards.listEntries(c.id, false).at(-1)?.text]));
