@@ -1,6 +1,36 @@
+import { unwatchFile, watchFile } from "node:fs";
+import { join } from "node:path";
 import type { DeployWatch } from "../board/types.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { resolveRemotePathExpr, runHostCheck } from "./hosts.ts";
+
+export function watchDeployLog(home: string, signal: () => void) {
+  const path = join(home, "logs", "deploy.log");
+  const changed = () => signal();
+  watchFile(path, { interval: 100, persistent: false }, changed);
+  return () => unwatchFile(path, changed);
+}
+
+export async function runDeployChecks(checks: { host: HostConfig; run: () => Promise<void> }[], failed: (error: unknown) => void) {
+  const groups = new Map<string, typeof checks>();
+  for (const check of checks) {
+    const group = groups.get(check.host.id);
+    if (group) group.push(check);
+    else groups.set(check.host.id, [check]);
+  }
+  const workers: Promise<void>[] = [];
+  for (const queue of groups.values()) {
+    const jobs = queue.values();
+    const run = async () => {
+      for (const check of jobs) {
+        try { await check.run(); } catch (error) { failed(error); }
+      }
+    };
+    const slots = Math.min(queue.length, queue[0]!.host.heavyCommandSlots, 4);
+    for (let i = 0; i < slots; i++) workers.push(run());
+  }
+  await Promise.all(workers);
+}
 
 export interface DeployInspection {
   readonly watch: DeployWatch;

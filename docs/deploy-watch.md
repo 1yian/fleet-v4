@@ -4,6 +4,12 @@ Set `deploy` on a repo in `fleet.yaml`, or use First Mate's `fleet setup update-
 
 The watch commands run in the managed checkout on its clone host. Only projects that do not name a clone host default to the local machine. If a project names a host that is not registered, Fleet reports it as unavailable and neither verifies nor refreshes on another machine. This also applies to older projects that saved the daemon's implicit local host ID: explicitly register that ID as a local host to restore deployment. `liveVersion` must print a single deployed Git SHA; Fleet resolves it there and accepts only the landed commit or a descendant. Use read-only `health` and `smoke` commands that exit nonzero on failure. `timeoutMinutes` is measured from the merged report; `windowMinutes` starts when Fleet first confirms deployment and `endsAt` stays fixed for that watch. Both default to 30 minutes. Checks, waking reasons, and evidence resume from durable card state after a Fleet restart.
 
+## When Fleet checks
+
+Fleet checks pending deployments as soon as a watch starts or resumes, after a successful managed checkout refresh and at startup. For local watches whose live-version command reads `deploy.log`, changes to `logs/deploy.log` under Fleet's home also request a check. These are hints only: no checkout, notification or file change can mark a deployment as landed. Fleet still runs the configured live-version, ancestry, health and smoke checks. The 15-second sweep remains in place for missed signals, other deployment agents, ongoing health checks and deadlines.
+
+Checks for different watches run concurrently, with at most four on a host and never more than that host's heavy command slots. Checks within a watch stay ordered. Signals received during a sweep are combined for the next pass.
+
 ## Pre-landing failures and timeout resume
 
 Before the target commit or a descendant is live, health failures (including an unavailable deployment machine) are recorded durably on the watch without waking the worker. Fleet waits until `timeoutMinutes` expires, then wakes the worker with `timeout` so it can report `blocked`.
