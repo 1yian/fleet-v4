@@ -1,11 +1,11 @@
 import { expectedCardLabel } from "./expectedCardLabel.ts";
 import { chatCopyText } from "../src/harness/chatTranscript.ts";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { decode as decodeToon } from "@toon-format/toon";
 import { skillsFor } from "../src/axi/skills.ts";
-import { readReport, type Entry } from "../src/board/types.ts";
+import { latestWorkerReport, readReport, type Entry } from "../src/board/types.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
@@ -80,14 +80,22 @@ async function verifyFluidPlacement() {
   const handoffUrl = `http://127.0.0.1:${handoffGate.port}`;
   writeFileSync(join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done\nhost="$1"; shift\n[ "$host" = "offline.test" ] && exit 255\ncase "$1" in *before-upload.txt*) curl -fsS ${handoffUrl}/upload >/dev/null || exit 1 ;; esac\nexport REVIEW_HOME=${shellQuote(remote)}\nexec /bin/sh -c "$1"\n`);
   chmodSync(join(bin, "ssh"), 0o755); process.env["PATH"] = `${bin}:${prevPath}`;
+  const chats = join(home, "harness", "chats"), legacy = join(chats, "firstmate.json"), retired = join(chats, "retired.json");
+  const oldMessage = { id: "legacy-message", clientId: "1".repeat(32), ts: 1234, role: "user", text: "Saved before the upgrade" };
+  const oldTranscript = JSON.stringify([oldMessage]);
+  mkdirSync(chats, { recursive: true });
+  writeFileSync(legacy, oldTranscript, { mode: 0o600 }); writeFileSync(retired, oldTranscript);
   const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
-  const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+  let server!: ReturnType<typeof startFleetHttpServer>;
   let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), gateHits = 0;
   const gate = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() { gateHits++; entered.resolve(); await release.promise; return new Response("ok"); } });
   let restarted: Awaited<ReturnType<typeof createFleetInstance>> | null = null, restartedServer: ReturnType<typeof startFleetHttpServer> | null = null;
   let nextPlacement = "", remotePrompt = "", remoteZoom = "", movedCheck = "";
+  const placementEntered = Promise.withResolvers<void>(), placementRelease = Promise.withResolvers<void>();
+  let pausePlacement = false;
   const originalHandoff = "Remote handoff before upload", correctedHandoff = "Use the corrected remote handoff instead", lateReply = "Keep this running-card note on the card";
   try {
+    assert(readFileSync(legacy, "utf8") === oldTranscript, "Constructing an offline runtime must not migrate chat");
     installFauxE2eProviders(runtime.router.models, {
       workerCommit,
       scenario: (user, tools, ctx) => {
@@ -102,6 +110,8 @@ async function verifyFluidPlacement() {
           const path = /^- (\S+\/corrected-upload\.txt) \(/mu.exec(user)?.[1] ?? "";
           return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${handoffUrl}/worker && test "$(cat ${shellQuote(path)})" = "corrected file bytes" && fleet-worker report --status done --summary "Used the staged correction"` })], { stopReason: "toolUse" });
         }
+        if (user.includes("Continue using this worktree") && tools === 0)
+          return fauxAssistantMessage([fauxToolCall("bash", { command: 'test -f done.txt && fleet-worker report --status done --summary "Resumed pinned work"' })], { stopReason: "toolUse" });
         if (user.includes("Hold tool across offline restart") && tools === 0)
           return fauxAssistantMessage([fauxToolCall("bash", { command: `echo offline-edit >> README.md && curl -fsS ${gate.url.href}` })], { stopReason: "toolUse" });
         if (user.includes("Card #") && tools === 0)
@@ -111,12 +121,24 @@ async function verifyFluidPlacement() {
     const prevDecide = runtime.decisions.decide.bind(runtime.decisions);
     const tierDecisions: Array<{ value: string; outcome: string; fallbackCalls: number }> = [];
     runtime.decisions.decide = (async (req: Parameters<typeof prevDecide>[0]) => {
-      if (req.id === "worker-placement" && nextPlacement) return { value: nextPlacement, confidence: 0.99, outcome: "answered", source: "jev/jev-latest", abstained: false, latencyMs: 1 } as never;
+      if (req.id === "worker-placement" && nextPlacement) {
+        if (pausePlacement) { placementEntered.resolve(); await placementRelease.promise; }
+        return { value: nextPlacement, confidence: 0.99, outcome: "answered", source: "jev/jev-latest", abstained: false, latencyMs: 1 } as never;
+      }
       const calls = runtime.decisions.getStats().fallbackCalls, answer = await prevDecide(req);
       if (req.id === "task-tier") tierDecisions.push({ value: answer.value, outcome: answer.outcome, fallbackCalls: runtime.decisions.getStats().fallbackCalls - calls });
       return answer;
     }) as typeof prevDecide;
-    await runtime.start();
+    await runtime.start(() => {
+      assert(!existsSync(legacy) && readFileSync(retired, "utf8") === oldTranscript, "First Mate migrates before HTTP serves and leaves retired chat files intact");
+      for (const name of ["history.sqlite", "history.sqlite-wal"]) assert((statSync(join(chats, name)).mode & 0o777) === 0o600, `${name} must be private`);
+      server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+    }, "manual");
+    const historyUrl = new URL("api/chats/firstmate", server.url);
+    const migrated = await (await fetch(historyUrl)).json() as { messages: unknown[] };
+    const receipt = await (await fetch(`${historyUrl.href}/messages/receipt/${oldMessage.clientId}`)).json() as { stored: boolean };
+    assert(JSON.stringify(migrated.messages) === oldTranscript && receipt.stored, "History and receipts reflect the migrated transcript");
+    console.log("PASS: First Mate history and receipts open on a private migrated transcript; retired history remains intact.");
     const local = runtime.configStore.getLocalHost();
     const { repo } = await runtime.addOrCloneRepo({ id: "app", name: "App", source: src, cowPaths: ["node_modules"], startupScript: "true\nprintf '%s' \"$REMOTE_TEST_SECRET\" > .startup" });
     runtime.secretStore.set(repo.id, "REMOTE_TEST_SECRET", "ssh-secret-ok");
@@ -211,6 +233,33 @@ async function verifyFluidPlacement() {
     fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
     renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));
     runtime.cards.cancelCard(blocker.id, "done", "captain");
+    nextPlacement = local.id;
+    const pinned = await runPlaced("Pinned work before captain reply");
+    assert(pinned.host === local.id && pinned.worktreePath, "The reply fixture must have a bound local worktree");
+    runtime.configStore.upsertHost({ ...local, maxConcurrentWorkers: 1 });
+    pausePlacement = true;
+    const choosing = runPlaced("Unbound work while captain replies");
+    try {
+      let enteredPlacement = false;
+      void placementEntered.promise.then(() => { enteredPlacement = true; });
+      await until(() => enteredPlacement, "unbound placement decision");
+      runtime.cards.queue(pinned.id);
+      const response = await fetch(new URL(`api/cards/${pinned.id}/messages`, server.url), {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Continue using this worktree" }),
+      });
+      assert(response.ok && runtime.cards.get(pinned.id)?.state === "running", "Captain reply must claim the pinned card while placement is pending");
+    } finally { pausePlacement = false; placementRelease.resolve(); }
+    const alternate = await choosing;
+    assert(alternate.host === "peer" && alternate.state === "held", "Unbound placement must reserve the free peer instead of requeueing");
+    await until(() => runtime.cards.get(pinned.id)?.state === "held", "pinned worker report");
+    const resumedPinned = runtime.cards.get(pinned.id)!;
+    const report = latestWorkerReport(runtime.cards.listEntries(pinned.id), resumedPinned.epoch);
+    assert(resumedPinned.epoch > pinned.epoch && report?.report.status === "done" && report.entry.text === "Resumed pinned work", "The captain reply must run in the new worker epoch");
+    assert(resumedPinned.host === pinned.host && resumedPinned.worktreePath === pinned.worktreePath, "The captain reply must stay pinned to its host and worktree");
+    runtime.cards.cancelCard(pinned.id, "done", "captain");
+    runtime.configStore.upsertHost(local);
+    console.log("PASS: Captain reply keeps its worktree and unbound placement selects the remaining free host.");
+    nextPlacement = "peer";
     const handoffCard = await runPlaced("Remote attachment handoff");
     assert(fixture.git(child.worktreePath!, "remote", "get-url", "no-mistakes") === gatePath && readFileSync(join(gatePath, "registered"), "utf8") === "init\n", "Missing registration on the SSH replica was not repaired");
     assert(fixture.git(child.worktreePath!, "rev-parse", "refs/remotes/no-mistakes/keep") === childHead && fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt") === "--no-tags", "Repair lost unrelated state on the SSH replica remote");
@@ -272,6 +321,7 @@ async function verifyFluidPlacement() {
     await stopping;
     runtime.cards.close();
     await inflightRun;
+    mkdirSync(legacy);
     restarted = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false, pollIntervalMs: 600_000 });
     restartedServer = startFleetHttpServer(restarted, { host: "127.0.0.1", port: 0 });
     restarted.configStore.upsertHost({ ...restarted.configStore.getHost("peer"), sshTarget: "offline.test" });
@@ -288,7 +338,8 @@ async function verifyFluidPlacement() {
       },
     });
     gateHits = 0;
-    await restarted.start();
+    await restarted.start(undefined, "manual");
+    assert(restarted.getChatHistory("firstmate")[0]?.text === oldMessage.text, "A leftover legacy path must not displace the durable transcript");
     await Bun.sleep(150);
     const offlineRestarted = restarted.cards.get(child.id)!;
     assert(offlineRestarted.state === "queued" && offlineRestarted.host === child.host && offlineRestarted.worktreePath === child.worktreePath && offlineRestarted.conversationId === child.conversationId, "Restart with offline owner must abort and re-queue without losing pin");
@@ -299,7 +350,7 @@ async function verifyFluidPlacement() {
     const finalChild = restarted.cards.get(child.id)!;
     assert(finalChild.state === "held" && finalChild.host === child.host && finalChild.worktreePath === child.worktreePath && finalChild.conversationId === child.conversationId && gateHits === 0 && offlineWorkerCalls === 0, "Worker must resume once on its original host and restore uncommitted edits after offline restart");
     console.log("PASS: Classifier placement, offline exclusion, remote SSH env/shim/startup/cache, cross-machine parent HEAD & pinned return after offline retry and restart.");
-  } finally { uploadRelease.resolve(); workerRelease.resolve(); handoffGate.stop(true); release.resolve(); gate.stop(true); server.stop(true); restartedServer?.stop(true); process.env["PATH"] = prevPath; await runtime.stop().catch(() => {}); try { runtime.cards.close(); } catch {} await restarted?.stop().catch(() => {}); try { restarted?.cards.close(); } catch {} }
+  } finally { uploadRelease.resolve(); workerRelease.resolve(); handoffGate.stop(true); release.resolve(); gate.stop(true); server?.stop(true); restartedServer?.stop(true); process.env["PATH"] = prevPath; await runtime.stop().catch(() => {}); try { runtime.cards.close(); } catch {} await restarted?.stop().catch(() => {}); try { restarted?.cards.close(); } catch {} }
 }
 
 async function verifyJarvisCore() {
@@ -433,7 +484,7 @@ async function verifyJarvisCore() {
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   const jarvisUrl = `http://127.0.0.1:${server.port}`;
   try {
-    await runtime.start();
+    await runtime.start(undefined, "manual");
     const { repo } = await runtime.addOrCloneRepo({ id: "core-repo", name: "Core Repo", source: repoSrc });
 
     for (let i = 0; i < 6; i++) runtime.optchat.append("firstmate", i % 2 === 0 ? "user" : "talk", `Message ${i}: ${"context ".repeat(20)} secret-anchor-${i}`);
@@ -1197,7 +1248,7 @@ async function run(webBuilt: boolean) {
         beforeStart: (inst) => { installFauxE2eProviders(inst.router.models, { workerCommit, scenario: (_user, _results, ctx) => { modelRequests.push({ system: ctx.systemText, provider: ctx.provider }); return undefined; } }); inst.bus.subscribe((e) => { autoEvents.push({ type: e.type, data: e.data }); }); },
       });
       autoRt.router.applyTiers({ background: { chain: ["google-vertex/gemini-4-neon:low"] } });
-      await autoRt.start();
+      await autoRt.start(undefined, "manual");
       await autoRt.sendChatMessage("firstmate", "Trigger high-context compaction");
       assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "tokens") && autoRt.optchat.latestId("firstmate") >= 0, "240K+ compaction failed");
       await autoRt.sendChatMessage("firstmate", "Trigger cold-cache compaction");

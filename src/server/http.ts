@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
+import type { FleetPulse, LiveBusEvent } from "../board/types.ts";
 import { createCardSnapshotter } from "../board/snapshot.ts";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../config/schema.ts";
@@ -53,6 +54,8 @@ function triggerSummaries(runtime: FleetRuntime) {
 
 export type TriggerSummary = ReturnType<typeof triggerSummaries>[number];
 
+const eventPulses = new WeakMap<LiveBusEvent, FleetPulse>();
+
 function sseStream(runtime: FleetRuntime, cardId: string | null): Response {
   const enc = new TextEncoder();
   let cleanup: (() => void) | null = null;
@@ -68,7 +71,12 @@ function sseStream(runtime: FleetRuntime, cardId: string | null): Response {
           .catch(() => { if (!canceled) { send("worker.error", {}); cleanup?.(); controller.close(); } });
       } else {
         send("connected", { ts: Date.now(), pulse: runtime.cards.getPulse() });
-        unsub = runtime.bus.subscribe((evt) => send("fleet", evt.type === "chat.stream" ? evt : { ...evt, pulse: runtime.cards.getPulse() }));
+        unsub = runtime.bus.subscribe((evt) => {
+          if (evt.type === "chat.stream") return send("fleet", evt);
+          let pulse = eventPulses.get(evt);
+          if (!pulse) { pulse = runtime.cards.getPulse(); eventPulses.set(evt, pulse); }
+          send("fleet", { ...evt, pulse });
+        });
       }
       const ka = setInterval(() => { try { controller.enqueue(enc.encode(": keepalive\n\n")); } catch { clearInterval(ka); } }, 20_000);
       cleanup = () => { clearInterval(ka); unsub(); };

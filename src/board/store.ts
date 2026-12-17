@@ -98,6 +98,7 @@ export class CardStore {
     };
     addCol("cards", "initiative_id", "TEXT");
     addCol("cards", "initiative_source", "TEXT NOT NULL DEFAULT 'auto'", "UPDATE cards SET initiative_source = 'manual' WHERE initiative_id IS NOT NULL");
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_initiative_peers ON cards(mate, created_at DESC, updated_at DESC, id DESC) WHERE initiative_id IS NULL AND initiative_source != 'manual'");
     addCol("cards", "running_since", "INTEGER");
     addCol("cards", "kind_source", "TEXT");
     addCol("cards", "worker_status", "TEXT");
@@ -166,9 +167,12 @@ export class CardStore {
     return this.get(id);
   }
 
+  private recordEvent(type: string, cardId: string | null, payload: Record<string, unknown>) {
+    return this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), Date.now()).lastInsertRowid;
+  }
+
   private emit(type: string, cardId: string | null, payload: Record<string, unknown>, wake?: { readonly mate: string; readonly note: string; readonly coalesceKind?: string; readonly quiet?: boolean; readonly terminal?: boolean }) {
-    const ts = Date.now();
-    const { lastInsertRowid } = this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), ts);
+    const lastInsertRowid = this.recordEvent(type, cardId, payload);
     if (wake && wake.mate !== "captain") {
       if (wake.coalesceKind) {
         const match = cardId ? "card_id = ?" : "card_id IS NULL";
@@ -388,6 +392,11 @@ export class CardStore {
     if (filter?.project) { conds.push("c.project = ?"); params.push(filter.project); }
     if (filter?.initiativeId !== undefined) { if (filter.initiativeId === null) conds.push("c.initiative_id IS NULL"); else { conds.push("c.initiative_id = ?"); params.push(filter.initiativeId); } }
     return (this.db.query(`${CARD_SELECT}${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""} ORDER BY c.updated_at DESC, c.id DESC`).all(...params) as Row[]).map((r) => this.mapCard(r));
+  }
+  count() { return (this.db.query("SELECT count(*) AS total FROM cards").get() as { total: number }).total; }
+  initiativePeers(mate: string, excludeId: string): Card[] {
+    const rows = this.db.query(`${CARD_SELECT} WHERE c.mate = ? AND c.initiative_id IS NULL AND c.initiative_source != 'manual' AND c.id != ? ORDER BY c.created_at DESC, c.updated_at DESC, c.id DESC LIMIT 12`).all(mate, excludeId);
+    return (rows as Row[]).map((row) => this.mapCard(row));
   }
   listInbox(mode: "active" | "snoozed", now = Date.now()): Card[] {
     const cmp = mode === "active" ? "(c.snooze_until IS NULL OR c.snooze_until <= ?)" : "(c.snooze_until IS NOT NULL AND c.snooze_until > ?)";
@@ -632,11 +641,22 @@ export class CardStore {
   }
 
   claimCard(id: string, leaseMs = WORKER_ACTIVE_LEASE_MS): Card | null {
-    const now = Date.now();
-    if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
-    const card = this.get(id)!;
-    this.emit("card.claimed", card.id, { card, hostId: card.host });
-    return card;
+    const claim = this.db.transaction(() => {
+      const now = Date.now();
+      if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
+      const card = this.get(id)!;
+      const payload = { card, hostId: card.host };
+      this.recordEvent("card.claimed", id, payload);
+      return payload;
+    })();
+    if (!claim) return null;
+    this.bus.publish("card.claimed", { cardId: id, ...claim });
+    return claim.card;
+  }
+
+  runningSlots() {
+    const rows = this.db.query("SELECT id, host, project FROM cards WHERE state = 'running'").all() as Pick<Card, "id" | "host" | "project">[];
+    return new Map(rows.map(slot => [slot.id, slot]));
   }
 
   renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'running'").run(Date.now() + leaseMs, Date.now(), id).changes > 0;

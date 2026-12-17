@@ -1,3 +1,6 @@
+import { Database } from "bun:sqlite";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, type Conversation, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
@@ -6,6 +9,79 @@ import type { HostConfig } from "../config/schema.ts";
 import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { ChatMessage, ChatToolTrace, LiveStreamState } from "./runtime.ts";
+
+export const fixedReplyId = (requestId: string) => `${requestId}-a`;
+
+export class ChatLog {
+  private readonly db: Database;
+  private readonly saved = new Map<string, { positions: number[]; rows: Map<number, ChatMessage> }>();
+  readonly histories = new Map<string, ChatMessage[]>();
+
+  constructor(private readonly dir: string) {
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "history.sqlite");
+    closeSync(openSync(path, "a", 0o600));
+    for (const file of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(file)) chmodSync(file, 0o600);
+    this.db = new Database(path);
+    this.db.run(`PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS messages (mate TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (mate, position))`);
+  }
+
+  migrateFirstMate() {
+    const legacy = join(this.dir, "firstmate.json");
+    const existing = this.db.query("SELECT 1 FROM messages WHERE mate = 'firstmate' LIMIT 1");
+    if (!existsSync(legacy) || existing.get()) return;
+    const raw = readFileSync(legacy, "utf8");
+    let history: ChatMessage[];
+    try { history = JSON.parse(raw) as ChatMessage[]; } catch { return; }
+    if (!Array.isArray(history)) return;
+    const migrated = this.db.transaction(() => {
+      if (existing.get()) return false;
+      const insert = this.db.query("INSERT INTO messages (mate, position, payload) VALUES ('firstmate', ?, ?)");
+      for (const [position, message] of history.entries()) insert.run(position, JSON.stringify(message));
+      return true;
+    })();
+    if (!migrated) return;
+    this.histories.delete("firstmate");
+    this.saved.delete("firstmate");
+    try { unlinkSync(legacy); } catch {}
+  }
+
+  history(mate: string): ChatMessage[] {
+    const cached = this.histories.get(mate);
+    if (cached) return cached;
+    const rows = this.db.query("SELECT position, payload FROM messages WHERE mate = ? ORDER BY position").all(mate) as { position: number; payload: string }[];
+    const saved = new Map(rows.map(({ position, payload }) => [position, JSON.parse(payload) as ChatMessage]));
+    const history = [...saved.values()];
+    this.saved.set(mate, { positions: [...saved.keys()], rows: saved });
+    this.histories.set(mate, history);
+    return history;
+  }
+
+  save(mate: string, history: ChatMessage[]) {
+    const pending = new Set(history.filter((m) => m.awaitingReply && m.cardReply).map((m) => fixedReplyId(m.id)));
+    const positions = this.saved.get(mate)?.positions ?? [], retained = new Map<number, ChatMessage>();
+    const base = (positions.at(-1) ?? -1) + 1 - positions.length;
+    history.forEach((msg, i) => {
+      if (msg.awaitingReply || pending.has(msg.id) || (msg.cardReply?.kind && msg.archived === false) || i >= history.length - 300) retained.set(positions[i] ?? base + i, msg);
+    });
+    this.persist(mate, history, retained);
+  }
+
+  private persist(mate: string, history: ChatMessage[], retained: Map<number, ChatMessage>) {
+    const previous = this.saved.get(mate);
+    this.db.transaction(() => {
+      for (const [i, msg] of retained) {
+        if (previous?.rows.get(i) !== msg) this.db.query("INSERT OR REPLACE INTO messages (mate, position, payload) VALUES (?, ?, ?)").run(mate, i, JSON.stringify(msg));
+      }
+      if (previous) for (const i of previous.rows.keys()) if (!retained.has(i)) this.db.query("DELETE FROM messages WHERE mate = ? AND position = ?").run(mate, i);
+    })();
+    this.saved.set(mate, { positions: previous?.positions ?? [], rows: retained });
+    this.histories.set(mate, history);
+  }
+
+  close() { this.db.close(); }
+}
 
 export type ChatTurnBlock =
   | { readonly type: "text"; readonly text: string; readonly version?: 1; readonly turnId?: string; readonly partId?: string; readonly seq?: number; readonly kind?: "text"; readonly payload?: string; readonly fallbackText?: string }

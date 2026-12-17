@@ -4,6 +4,12 @@ Set `deploy` on a repo in `fleet.yaml`, or use First Mate's `fleet setup update-
 
 The watch commands run in the managed checkout on its clone host. Only projects that do not name a clone host default to the local machine. If a project names a host that is not registered, Fleet reports it as unavailable and neither verifies nor refreshes on another machine. This also applies to older projects that saved the daemon's implicit local host ID: explicitly register that ID as a local host to restore deployment. `liveVersion` must print a single deployed Git SHA; Fleet resolves it there and accepts only the landed commit or a descendant. Use read-only `health` and `smoke` commands that exit nonzero on failure. `timeoutMinutes` is measured from the merged report; `windowMinutes` starts when Fleet first confirms deployment and `endsAt` stays fixed for that watch. Both default to 30 minutes. Checks, waking reasons, and evidence resume from durable card state after a Fleet restart.
 
+## When Fleet checks
+
+Fleet checks pending deployments at startup and requests a check of the affected watch when it starts, resumes or completes a successful [refresh on merge](#refresh-the-managed-checkout-on-merge). When Fleet uses `~/.fleet-v4` as its home, changes to `~/.fleet-v4/logs/deploy.log` request checks only for pending local watches with the exact bundled Maverick live-version command. These signals do not prove that a deployment landed: Fleet still verifies the live version and ancestry and uses the configured health and smoke checks. The 15-second sweep covers all watches, including missed signals, other deployment agents, ongoing health checks and deadlines.
+
+Each sweep limits concurrent checks to the host's heavy command slots. Lowering the limit during a sweep lets checks already in flight finish but restricts admission of queued checks immediately. Before starting a queued check, Fleet resolves the deployment target again. If the watch now points to a different host, that check waits for a later sweep. Commands within a watch stay ordered; if the target or watch changes during a check, Fleet does not launch further commands or apply a stale result. Signals received during a sweep are combined for the next pass.
+
 ## Pre-landing failures and timeout resume
 
 Before the target commit or a descendant is live, health failures (including an unavailable deployment machine) are recorded durably on the watch without waking the worker. Fleet waits until `timeoutMinutes` expires, then wakes the worker with `timeout` so it can report `blocked`.
@@ -12,7 +18,7 @@ Once the underlying deployment issue is resolved, First Mate can explicitly re-p
 
 ## Post-landing health alarms and recovery
 
-After the target lands, a health, smoke, or version failure wakes the same worker with `unhealthy` while keeping the original `endsAt` and waking evidence across restarts. If checks still fail, the worker opens a revert PR and reports `regressed --pr <url> --evidence "..."` for mate review. If the alarm was transient and checks pass again, reporting `watching` with evidence triggers fresh live-version ancestry, health, and smoke verification before re-parking and persists the verified evidence without extending `endsAt`. If the window has already elapsed, `done` is accepted only after the same fresh checks pass; if any check still fails, Fleet rejects `watching` and `done` and prompts for `regressed` with a revert PR.
+After the target lands, a health, smoke, or version failure wakes the same worker with `unhealthy` while keeping the original `endsAt` and waking evidence across restarts. If checks still fail, the worker opens a revert PR and reports `regressed --pr <url> --evidence "..."` for mate review. If the alarm was transient, reporting `watching` with evidence triggers fresh live-version ancestry, health, and smoke checks before re-parking. The verified evidence is saved without extending `endsAt`. Once the window ends, `done` requires the same fresh checks. A failed check prompts the worker to report `regressed`; a target or watch change during verification invalidates the result and prompts the worker to retry the original report.
 
 ## Merge approval rules
 

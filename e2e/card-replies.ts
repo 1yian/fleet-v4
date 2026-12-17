@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expectedCardLabel } from "./expectedCardLabel.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -278,8 +279,14 @@ try {
     mate: "firstmate", title: confirmTitle, body: "Confirm that resumed workers stay pinned to one machine.", state: "held", holder: "captain",
     cardUi: { uiState: {}, openui: choices([confirmLabel, "Cancel"]) },
   });
-  const chatFile = join(home, "harness", "chats", "firstmate.json");
-  const chatTempPath = `${chatFile}.tmp`;
+  const chatDb = new Database(join(home, "harness", "chats", "history.sqlite"));
+  const savedChatJson = () => JSON.stringify(chatDb.query("SELECT payload FROM messages WHERE mate = 'firstmate' ORDER BY position").all().map((row) => JSON.parse((row as { payload: string }).payload)));
+  const replaceChat = chatDb.transaction((json: string) => {
+    chatDb.run("DELETE FROM messages WHERE mate = 'firstmate'");
+    (JSON.parse(json) as ChatMessage[]).forEach((message, position) => chatDb.query("INSERT INTO messages VALUES ('firstmate', ?, ?)").run(position, JSON.stringify(message)));
+  });
+  const blockChat = () => chatDb.run("BEGIN IMMEDIATE");
+  const unblockChat = () => chatDb.run("ROLLBACK");
   const optchatBeforeConfirm = optchatVerbatimEntries(fixture.runtime, "firstmate");
   const optchatLog = join(home, "harness", "optchat", "firstmate", "log.jsonl");
   const sequentialLog = readFileSync(optchatLog, "utf8");
@@ -330,29 +337,29 @@ try {
   const readableLegacySuffix = `{"text":"malformed\nnull\n${legacyRecord(legacyId, legacyText)}\n{"text":"legacy malformed before torn write\n`;
   const tornTail = '{"text":"torn';
   appendFileSync(optchatLog, readableLegacySuffix + tornTail);
-  const savedBeforeRecovery = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  const savedBeforeRecovery = JSON.parse(savedChatJson()) as ChatMessage[];
   const exportBubble = savedBeforeRecovery.find((m) => m.cardReply?.id === exportCard.id)!;
   assert(savedBeforeRecovery.some((m) => m.id === `${exportBubble.id}-a`), "The export already has a persisted acknowledgement");
   const chatWithPendingCleanup = JSON.stringify(savedBeforeRecovery.map((m) => m.id === exportBubble.id ? { ...m, awaitingReply: m.id } : m));
-  writeFileSync(chatFile, chatWithPendingCleanup);
-  mkdirSync(chatTempPath);
+  replaceChat(chatWithPendingCleanup);
+  blockChat();
   try {
     fixture = await start();
     const history = fixture.runtime.getChatHistory("firstmate");
     assert.equal(history.filter((m) => m.role === "assistant" && chatCopyText(m) === confirmAck).length, 1, "Fleet serves the existing acknowledgement during the chat write outage");
     assert.equal(history.find((m) => m.id === confirmBubble?.id)?.archived, false, "Failed archive cleanup keeps the live marker pending");
     assert.equal(history.find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id, "Failed acknowledgement cleanup keeps the live marker pending");
-    assert.equal(readFileSync(chatFile, "utf8"), chatWithPendingCleanup, "Failed cleanup leaves the persisted chat untouched");
+    assert.equal(savedChatJson(), chatWithPendingCleanup, "Failed cleanup leaves the persisted chat untouched");
     assert.equal(optchatVerbatimEntries(fixture.runtime, "firstmate").filter((e) => e.endsWith(confirmArchive)).length, 1, "OptChat recovers even while the chat file cannot be saved");
     for (const id of [confirmCard.id, exportCard.id]) {
       assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === id), "Failed startup cleanup reports the affected card");
       assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === id), "Failed cleanup does not broadcast unsaved state");
     }
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
   await fixture.close();
   fixture = undefined;
   fixture = await start();
-  const recoveredChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  const recoveredChat = JSON.parse(savedChatJson()) as ChatMessage[];
   const recoveredConfirm = recoveredChat.find((m) => m.id === confirmBubble?.id);
   const recoveredExport = recoveredChat.find((m) => m.id === exportBubble.id);
   assert(recoveredConfirm && recoveredConfirm.archived === undefined, "Restart retains the bubble and persists archive cleanup when chat writes recover");
@@ -502,7 +509,7 @@ try {
   const decisionId = `captain-${restartAckEntry.id}`, resumeId = `${decisionId}-resume`;
   const noticePrefix = `Fleet restarted before acknowledging card ${expectedCardLabel(restartAckCard.id)} (${restartAckTitle}).`;
   const savedNotice = `${noticePrefix} Continuing.`;
-  const savedChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  const savedChat = JSON.parse(savedChatJson()) as ChatMessage[];
   const savedResume = savedChat.find((m) => m.id === resumeId);
   assert.equal(savedResume?.text, `${noticePrefix} Some tool work may be incomplete. Continuing.`, "Shutdown reports actual running tool work without exposing its command");
   const oldDecision = savedChat.find((m) => m.id === decisionId);
@@ -511,9 +518,9 @@ try {
     ? { ...oldDecision, archived: undefined, cardReply: { ...oldDecision.cardReply, kind: undefined } }
     : m);
   const pendingWithoutNotice = JSON.stringify(legacyPendingChat.filter((m) => m.id !== resumeId));
-  writeFileSync(chatFile, pendingWithoutNotice);
+  replaceChat(pendingWithoutNotice);
   failRestartAck = true;
-  mkdirSync(chatTempPath);
+  blockChat();
   try {
     fixture = await start();
     const { runtime } = fixture;
@@ -527,10 +534,10 @@ try {
     await fixture.close(true);
     fixture = undefined;
     assert.equal(decisionSaveErrors(), 3, "Shutdown reports the failed notice and still completes");
-    assert.equal(readFileSync(chatFile, "utf8"), pendingWithoutNotice, "Neither lifecycle operation changes the saved chat during the outage");
+    assert.equal(savedChatJson(), pendingWithoutNotice, "Neither lifecycle operation changes the saved chat during the outage");
     assert(!runtime.bus.recent().some((e) => e.type === "chat.message" && [decisionId, resumeId].includes((e.data["message"] as ChatMessage).id)), "Failed lifecycle writes are not broadcast");
-  } finally { rmdirSync(chatTempPath); }
-  writeFileSync(chatFile, JSON.stringify(legacyPendingChat.map((m) => m.id === resumeId ? { ...m, text: savedNotice } : m)));
+  } finally { unblockChat(); }
+  replaceChat(JSON.stringify(legacyPendingChat.map((m) => m.id === resumeId ? { ...m, text: savedNotice } : m)));
   failedAckCalls = 0;
   fixture = await start();
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.text.includes("Card acknowledgement not delivered (model_error)")), "failed acknowledgement recovery");
@@ -540,17 +547,17 @@ try {
   await fixture.close();
   fixture = undefined;
   failRestartAck = false;
-  const chatBeforeRecovery = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
-  writeFileSync(chatFile, JSON.stringify(chatBeforeRecovery.map((m) => m.id === decisionId && m.cardReply
+  const chatBeforeRecovery = JSON.parse(savedChatJson()) as ChatMessage[];
+  replaceChat(JSON.stringify(chatBeforeRecovery.map((m) => m.id === decisionId && m.cardReply
     ? { ...m, cardReply: { ...m.cardReply, kind: undefined }, awaitingReply: `${decisionId}-ack-retry-${crypto.randomUUID()}` }
     : m)));
-  mkdirSync(chatTempPath);
-  beforeVisibleRestartAck = () => rmdirSync(chatTempPath);
+  blockChat();
+  beforeVisibleRestartAck = () => unblockChat();
   fixture = await start();
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.id === `${decisionId}-a`) &&
     fixture!.runtime.getChatHistory("firstmate").find((m) => m.id === decisionId)?.awaitingReply === undefined, "recovered card reply ack and cleanup after restart");
   assert(fixture.runtime.bus.recent().some((e) => e.type === "chat.card_reply_error" && e.data["cardId"] === restartAckCard.id), "Startup could not backfill the legacy caption before the acknowledgement");
-  const completedDecision = (JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[]).find((m) => m.id === decisionId);
+  const completedDecision = (JSON.parse(savedChatJson()) as ChatMessage[]).find((m) => m.id === decisionId);
   assert.equal(completedDecision?.cardReply?.kind, "decided", "Completing the acknowledgement persists the recovered caption when writes return");
   assert.equal(completedDecision?.awaitingReply, undefined);
   const recoveredMsg = fixture.runtime.getChatHistory("firstmate").find((m) => m.id === `captain-${restartAckEntry.id}-a`);
@@ -1190,8 +1197,8 @@ try {
   assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.id === `${stopOrigInputId}-a`), "A stopped original decision is not recorded as acknowledged");
   await fixture.runtime.sendChatMessage("firstmate", unrelatedChat);
   await waitUntil(() => fixture!.runtime.getChatHistory("firstmate").some((m) => m.role === "assistant" && chatCopyText(m) === unrelatedReply), "An unrelated chat turn completes while the acknowledgement is pending");
-  const chatBeforeOutage = readFileSync(chatFile, "utf8");
-  mkdirSync(chatTempPath);
+  const chatBeforeOutage = savedChatJson();
+  blockChat();
   try {
     const commentResponse = await fetch(`${fixture.url}/api/cards/${blockedComment.id}/reply`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Keep a backup on call." }),
@@ -1207,7 +1214,7 @@ try {
     assert.equal(fixture.runtime.cards.get(blockedDependent.id)?.state, "waiting");
     assert.deepEqual(fixture.runtime.cards.listEntries(blockedSource.id).filter((e) => e.kind === "decision").map((e) => e.text), ["Approve"]);
     assert(!fixture.runtime.cards.listEntries(blockedDependent.id).some((e) => e.by === "captain"));
-    assert.equal(readFileSync(chatFile, "utf8"), chatBeforeOutage);
+    assert.equal(savedChatJson(), chatBeforeOutage);
     for (const id of [blockedOrdinary.id, blockedSource.id]) {
       assert(!fixture.runtime.getChatHistory("firstmate").some((m) => m.cardReply?.id === id), "An unsaved bubble never enters live history");
       assert(!fixture.runtime.bus.recent().some((e) => e.type === "chat.message" && (e.data["message"] as ChatMessage | undefined)?.cardReply?.id === id), "An unsaved bubble is never broadcast");
@@ -1216,7 +1223,7 @@ try {
     fixture.runtime.cards.hold(blockedOrdinary.id, "captain", { by: "firstmate", title: "Choose the replacement maintenance question", cardUi: { summary: "Replacement: choose the production freeze window.", uiState: {} } });
     await fixture.close();
     fixture = undefined;
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
   fixture = await start(false);
   const unavailable = fixture.runtime.cards.create({ mate: "firstmate", title: "Choose a maintenance target", body: "Apply the choice when model access returns.", state: "held", holder: "captain",
     cardUi: { uiState: { target: "staging", includeBackup: true }, openui: choices(["Continue"]) } });
@@ -1246,8 +1253,8 @@ try {
     return { cardId, id: `captain-${decision.id}` };
   });
   await fixture.close();
-  const chatBeforeRestart = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
-  writeFileSync(chatFile, JSON.stringify(chatBeforeRestart.map((message) => message.id === stopInputId ? { ...message, awaitingReply: stopInputId } : message)));
+  const chatBeforeRestart = JSON.parse(savedChatJson()) as ChatMessage[];
+  replaceChat(JSON.stringify(chatBeforeRestart.map((message) => message.id === stopInputId ? { ...message, awaitingReply: stopInputId } : message)));
   rejectDecision = false;
   stopRetryHold = true;
   entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
@@ -1302,25 +1309,25 @@ try {
   fixture = undefined;
 
   assert.equal(modelRequests.filter(({ text, firstMate }) => firstMate && isExportDecisionPrompt(text)).length, 1, "First Mate received the original export choice once before retention");
-  const retentionChat = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  const retentionChat = JSON.parse(savedChatJson()) as ChatMessage[];
   const exportAckId = retentionChat.find((m) => m.role === "assistant" && chatCopyText(m) === exportAck)?.id;
   assert(exportAckId, "The original export acknowledgement is saved before the retention scenario");
   const laterMessages: ChatMessage[] = Array.from({ length: 300 }, (_, i) => ({
     id: `retention-${i}`, mateId: "firstmate", role: "user", text: `Later chat message ${i + 1}`, ts: Date.now() + i,
   }));
-  writeFileSync(chatFile, JSON.stringify([
+  replaceChat(JSON.stringify([
     ...retentionChat.map((m) => m.id === exportBubble.id ? { ...m, awaitingReply: m.id } : m), ...laterMessages,
   ]));
-  mkdirSync(chatTempPath);
+  blockChat();
   try { fixture = await start(); }
-  finally { rmdirSync(chatTempPath); }
+  finally { unblockChat(); }
   assert.equal(fixture.runtime.getChatHistory("firstmate").find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id, "The startup outage leaves acknowledgement cleanup pending");
   const retentionCard = fixture.runtime.cards.create({ mate: "firstmate", title: "Confirm another rollout region", body: "Record one more decision.", state: "held", holder: "captain" });
   fixture.runtime.cards.create({ mate: "firstmate", title: dependentTitle, body: "Wait for the decision.", needs: [retentionCard.id] });
   entered = Promise.withResolvers<void>(); release = Promise.withResolvers<void>();
   assert.equal((await resolveCard(retentionCard.id, { reply: "Approve", context: { choice: "approve" } })).status, 200);
   await entered.promise;
-  const afterChurn = JSON.parse(readFileSync(chatFile, "utf8")) as ChatMessage[];
+  const afterChurn = JSON.parse(savedChatJson()) as ChatMessage[];
   assert.equal(afterChurn.at(-1)?.cardReply?.id, retentionCard.id, "Resolving a decision appends a new chat row");
   assert.equal(afterChurn.filter((m) => m.id.startsWith("retention-")).length, 298, "The append applies the normal retention limit");
   assert.equal(afterChurn.find((m) => m.id === exportBubble.id)?.awaitingReply, exportBubble.id);
@@ -1367,12 +1374,12 @@ try {
   const strandedText = "Tighten the legend once more", strandedClient = "0123456789abcdef0123456789abcdee";
   const strandedReplies = (cardId: string) => fixture!.runtime.cards.listEntries(cardId).filter((e) => e.by === "captain" && e.kind === "reply");
   const reachedFirstMate = (cardId: string, text: string) => modelRequests.some((r) => r.firstMate && r.text.startsWith(`Captain message from card ${expectedCardLabel(cardId)} `) && r.text.includes(text));
-  mkdirSync(chatTempPath);
+  blockChat();
   try {
     for (let attempt = 0; attempt < 2; attempt++) assert.equal((await resolveCard(strandedCard.id, { mode: "iterate", reply: strandedText, clientId: strandedClient })).status, 200, "Feedback is accepted once its record is committed");
     assert.equal(strandedReplies(strandedCard.id).length, 1, "A repeated client ID records the feedback once");
     assert(!reachedFirstMate(strandedCard.id, strandedText), "Feedback waits while chat cannot be written");
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
   await waitUntil(() => reachedFirstMate(strandedCard.id, strandedText), "Committed feedback is handed to First Mate once chat is writable again, without another submit");
   assert.equal(strandedReplies(strandedCard.id).length, 1, "The retried feedback is still recorded once");
   assert.equal(fixture.runtime.cards.get(strandedCard.id)?.holder, "captain");
@@ -1380,10 +1387,10 @@ try {
   const orderFirst = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Change the target first", body: "Revise the target.", cardUi: { uiState: {} } });
   const orderSecond = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Approve the target second", body: "Approve the target.", cardUi: { uiState: {} } });
   const orderFeedback = "Change the target to staging", orderDecision = "Approve the target now";
-  mkdirSync(chatTempPath);
+  blockChat();
   try {
     assert.equal((await resolveCard(orderFirst.id, { mode: "iterate", reply: orderFeedback })).status, 200);
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
   assert.equal((await resolveCard(orderSecond.id, { reply: orderDecision })).status, 200);
   await waitUntil(() => reachedFirstMate(orderFirst.id, orderFeedback) && reachedFirstMate(orderSecond.id, orderDecision), "Both card replies reach First Mate");
   const orderIndex = (cardId: string) => modelRequests.findIndex((r) => r.firstMate && r.text.startsWith(`Captain message from card ${expectedCardLabel(cardId)} `));
@@ -1391,10 +1398,10 @@ try {
 
   const renameCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Original legend title", body: "Tighten the legend.", cardUi: { uiState: {} } });
   const renameText = "Tighten the legend before the rename";
-  mkdirSync(chatTempPath);
+  blockChat();
   try {
     assert.equal((await resolveCard(renameCard.id, { mode: "iterate", reply: renameText })).status, 200);
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
   fixture.runtime.cards.updateCard(renameCard.id, { title: "Replacement legend title" });
   await waitUntil(() => reachedFirstMate(renameCard.id, renameText), "Delayed feedback reaches First Mate");
   assert(modelRequests.find((r) => r.firstMate && r.text.startsWith(`Captain message from card ${expectedCardLabel(renameCard.id)} `))!.text.startsWith(`Captain message from card ${expectedCardLabel(renameCard.id)} (Original legend title)`), "Delayed feedback keeps the title the captain saw");
@@ -1402,19 +1409,19 @@ try {
   const backlogCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Backlog legend", body: "Tighten the legend.", cardUi: { uiState: {} } });
   const mateHeldCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Mate held legend", body: "Waiting on First Mate." });
   const backlogText = "Backlog feedback goes first", ordinaryText = "Ordinary reply goes second";
-  mkdirSync(chatTempPath);
+  blockChat();
   try {
     assert.equal((await resolveCard(backlogCard.id, { mode: "iterate", reply: backlogText })).status, 200);
     const rejected = await fetch(`${fixture.url}/api/cards/${mateHeldCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: ordinaryText }) });
     assert.equal(rejected.status, 200, "A reply behind committed feedback is accepted into the same durable queue");
     assert.equal(strandedReplies(mateHeldCard.id).length, 1, "The accepted reply is recorded once");
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
   await waitUntil(() => reachedFirstMate(backlogCard.id, backlogText) && reachedFirstMate(mateHeldCard.id, ordinaryText), "Backlog feedback and the ordinary reply reach First Mate");
   assert(orderIndex(backlogCard.id) < orderIndex(mateHeldCard.id), "An ordinary card reply never overtakes committed feedback");
 
   const solo = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Solo legend", body: "Waiting on First Mate." });
   const soloText = "Reply during an outage with nothing queued", soloClient = "0123456789abcdef0123456789abcdef";
-  mkdirSync(chatTempPath);
+  blockChat();
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       const soloResponse: Response = await fetch(`${fixture.url}/api/cards/${solo.id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: soloText, clientId: soloClient }) });
@@ -1424,7 +1431,7 @@ try {
     const receipt = await (await fetch(`${fixture.url}/api/cards/${solo.id}/messages/receipt/${soloClient}`)).json() as { stored: boolean };
     assert.equal(receipt.stored, true, "The receipt confirms only a reply that will be delivered");
     assert(!reachedFirstMate(solo.id, soloText));
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
   await waitUntil(() => reachedFirstMate(solo.id, soloText), "The accepted reply reaches First Mate once chat is writable");
   assert.equal(strandedReplies(solo.id).length, 1);
   await Bun.sleep(300);
@@ -1441,21 +1448,22 @@ try {
   const scrubValue = "scrub-me-value-4f9c2a71";
   fixture.runtime.secretStore.set("global", "SCRUB_E2E", scrubValue);
   const scrubCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Scrub legend", body: "Waiting on First Mate." });
-  mkdirSync(chatTempPath);
+  blockChat();
   try {
     const legacy = await fetch(`${fixture.url}/api/cards/${scrubCard.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: `The token is ${scrubValue}` }) });
     assert.equal(legacy.status, 200);
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
   await waitUntil(() => modelRequests.some((r) => r.firstMate && r.text.startsWith(`Captain message from card ${expectedCardLabel(scrubCard.id)} `)), "The recovered reply reaches First Mate");
   assert(!modelRequests.some((r) => r.text.includes(scrubValue)), "A recovered ordinary reply never sends a known secret to the model");
-  assert(!readFileSync(chatFile, "utf8").includes(scrubValue), "A recovered ordinary reply never writes a known secret to the chat log");
+  assert(!savedChatJson().includes(scrubValue), "A recovered ordinary reply never writes a known secret to the chat log");
 
   const restartCard = fixture.runtime.cards.create({ mate: "firstmate", state: "held", holder: "captain", title: "Revise the legend after restart", body: "Tighten the legend.", cardUi: { uiState: { legend: "small" } } });
   const restartText = "Tighten the legend after the restart", restartState = { legend: "large" };
-  mkdirSync(chatTempPath);
+  blockChat();
   try {
     assert.equal((await resolveCard(restartCard.id, { mode: "iterate", reply: restartText, context: { choice: "tighten" }, uiState: restartState })).status, 200);
-  } finally { rmdirSync(chatTempPath); }
+  } finally { unblockChat(); }
+  chatDb.close();
   assert(!reachedFirstMate(restartCard.id, restartText));
   await fixture.close();
   fixture = await start();

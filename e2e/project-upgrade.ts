@@ -100,7 +100,7 @@ try {
   const runtime = await boot();
   let system = "";
   installFauxE2eProviders(runtime.router.models, { scenario(text, _round, ctx) { if (text === "Which rules apply?") system = ctx.systemText; return undefined; } });
-  await runtime.start();
+  await runtime.start(undefined, "manual");
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   try {
     assert(!("lanes" in runtime.configStore.get()));
