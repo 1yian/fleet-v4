@@ -220,11 +220,18 @@ try {
   await tap(0, 427);
   await page.waitForFunction(() => document.querySelector("canvas")!.width > 500);
   await page.getByTitle("Zoom in").click();
-  await start(0, 450);
-  await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [await point(-90, 430)] });
+  await page.getByTitle("Fit to screen").waitFor();
+  const cancel = [await canvas.evaluate(el => (el as HTMLCanvasElement).width / 2 - 139), 799] as const;
+  assert.ok((await point(...cancel)).x > page.viewportSize()!.width, "Zoomed picker Cancel starts off-screen");
+  await start(160, 600);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [await point(-160, 450)] });
   await end();
-  await page.waitForFunction(() => document.querySelector("canvas")!.style.transform.includes("translate(-"));
-  await button("Esc").click();
+  await page.waitForFunction(([dx, y]) => {
+    const c = document.querySelector("canvas")!;
+    const box = c.getBoundingClientRect();
+    return document.elementFromPoint(box.left + box.width * (0.5 + dx / c.width), box.top + y * box.height / c.height) === c;
+  }, cancel);
+  await tap(...cancel);
   await waitTitle("Picker closed");
   await width(500);
   await tap(132, 258);

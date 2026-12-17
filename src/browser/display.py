@@ -158,7 +158,6 @@ def stream(screen):
                 with modifiers(event.get('modifiers', 0) if 'x' in event else 0):
                     drive(event)
             x.flush()
-            due = 0
             dirty = True
         while x.pending_events():
             event = x.next_event()
@@ -169,6 +168,7 @@ def stream(screen):
         now = time.monotonic()
         if not dirty or now < due:
             continue
+        due = now + 0.09
         x.damage_subtract(watch)
         x.sync()
         dirty = False
@@ -183,16 +183,15 @@ def stream(screen):
             box = ImageChops.difference(image, previous).getbbox()
             if not box:
                 continue
-            if due and now - last < 0.33 and (box[2] - box[0]) * (box[3] - box[1]) < 6500:
+            if now - last < 0.33 and (box[2] - box[0]) * (box[3] - box[1]) < 6500:
                 dirty = True
-                due = last + 0.33
+                due = max(due, last + 0.33)
                 continue
         buf = io.BytesIO()
         image.save(buf, 'JPEG', quality=82)
         print(json.dumps({'width': image.width, 'height': image.height, 'jpeg': base64.b64encode(buf.getvalue()).decode()}))
         previous = image
         last = now
-        due = now + 0.09
 
 
 original = narrow() if mobile else None
