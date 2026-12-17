@@ -105,16 +105,14 @@ export async function runOnHost(host: HostConfig, command: string, opts?: { read
 }
 
 async function query(host: HostConfig, op: RemoteOp, path: string, fallback: string, timeout: number, signal?: AbortSignal) {
-  const deadline = Date.now() + timeout;
   if (!signal?.aborted && host.sshTarget) {
     try {
       const reply = await readRemote(host, op, path, timeout, signal);
       if (reply) return reply;
     } catch {}
   }
-  const remaining = deadline - Date.now();
-  if (remaining <= 0 || signal?.aborted) return { ok: false, stdout: "", stderr: signal?.aborted ? "aborted" : "SSH timed out" };
-  return runOnHost(host, fallback, { timeoutMs: remaining, plain: true, signal });
+  if (signal?.aborted) return { ok: false, stdout: "", stderr: "aborted" };
+  return runOnHost(host, fallback, { timeoutMs: timeout, plain: true, signal });
 }
 
 const probes = new Map<string, Promise<HostProbeResult>>();
@@ -324,12 +322,12 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
     const abs = resolveRemote(p);
     const fallback = `p=${shellQuote(abs)}
 if [ ! -e "$p" ] && [ ! -L "$p" ]; then echo NF; exit 0; fi
+${op === "stat" ? "" : `${op === "nofollow" ? 'if [ -L "$p" ]; then echo INVALID; exit 0; fi\n' : ""}if [ -d "$p" ]; then echo 'directory|0|0'; exit 0; fi
+if [ ! -f "$p" ]; then echo INVALID; exit 0; fi`}
 if [ -L "$p" ]; then kind=symlink; elif [ -d "$p" ]; then kind=directory; elif [ -f "$p" ]; then kind=file; else kind=other; fi
 meta=$(stat -c '%s|%Y' "$p" 2>/dev/null || stat -f '%z|%m' "$p") || exit 1
 echo "$kind|$meta"
-${op === "stat" ? "" : `if [ -d "$p" ]; then exit 0; fi
-${op === "nofollow" ? '[ ! -L "$p" ] || exit 0' : ""}
-[ -f "$p" ] && base64 < "$p"`}`;
+${op === "stat" ? "" : 'base64 < "$p"'}`;
     const res = await query(opts.host, op, abs, fallback, op === "stat" ? 15_000 : 30_000, context?.abortSignal);
     if (context?.abortSignal?.aborted) return err(new FileError("aborted", "aborted", abs));
     if (!res.ok) return err(new FileError("unknown", res.stderr || "Remote read failed", abs));
@@ -337,7 +335,7 @@ ${op === "nofollow" ? '[ ! -L "$p" ] || exit 0' : ""}
     if (header === "NF") return err(new FileError("not_found", `ENOENT: ${abs}`, abs));
     const [kind, size, mtime] = (header ?? "").split("|");
     if (op !== "stat" && kind === "directory") return err(new FileError("is_directory", `EISDIR: ${abs}`, abs));
-    if (header === "INVALID" || (op === "nofollow" && kind === "symlink")) return err(new FileError("invalid", `Not a regular file: ${abs}`, abs));
+    if (header === "INVALID") return err(new FileError("invalid", `Not a regular file: ${abs}`, abs));
     if (!kind || !size || !mtime) return err(new FileError("unknown", "Remote stat failed", abs));
     const bytes = Buffer.from(data.join(""), "base64");
     const info = { path: abs, name: posix.basename(abs), kind: kind as FileInfo["kind"], size: op === "stat" ? Number(size) : bytes.byteLength, mtimeMs: Number(mtime) * 1000 };
@@ -392,13 +390,16 @@ ${op === "nofollow" ? '[ ! -L "$p" ] || exit 0' : ""}
       const abs = resolveRemote(p);
       const res = await query(opts.host, "realpath", abs, `realpath ${shellQuote(abs)} 2>/dev/null || echo "__NF__"`, 10_000, context?.abortSignal);
       if (context?.abortSignal?.aborted) return err(new FileError("aborted", "aborted", abs));
+      if (!res.ok) return err(new FileError("unknown", res.stderr || "Remote canonicalization failed", abs));
       const out = res.stdout.trim();
-      return !res.ok || out === "__NF__" || !out ? err(new FileError("not_found", `ENOENT: ${abs}`, abs)) : ok(out);
+      return out === "__NF__" || !out ? err(new FileError("not_found", `ENOENT: ${abs}`, abs)) : ok(out);
     },
     exists: async (p, context) => {
       const abs = resolveRemote(p);
       const res = await query(opts.host, "exists", abs, `[ -e ${shellQuote(abs)} ] && echo 1 || echo 0`, 10_000, context?.abortSignal);
-      return context?.abortSignal?.aborted ? err(new FileError("aborted", "aborted", abs)) : ok(res.stdout.trim() === "1");
+      if (context?.abortSignal?.aborted) return err(new FileError("aborted", "aborted", abs));
+      const out = res.stdout.trim();
+      return res.ok && (out === "0" || out === "1") ? ok(out === "1") : err(new FileError("unknown", res.stderr || "Remote existence check failed", abs));
     },
     fileInfo: async (p, context) => {
       const file = await remoteFile(p, "stat", context);

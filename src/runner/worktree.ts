@@ -63,13 +63,17 @@ export async function transferBranch(from: HostRepo, to: HostRepo, srcRef: strin
   const src = srcRef.startsWith("refs/") ? srcRef : `refs/heads/${srcRef}`, dst = dstRef.startsWith("refs/") ? dstRef : `refs/heads/${dstRef}`;
   const dstPath = to.host.sshTarget ? to.path : expandHome(to.path), srcPath = from.host.sshTarget ? from.path : expandHome(from.path);
   const destination = `git show-ref --verify --hash ${shellQuote(dst)} 2>/dev/null || true`;
-  const fetch = "GIT_TERMINAL_PROMPT=0 git fetch --no-tags --no-write-fetch-head";
+  const fetch = "GIT_TERMINAL_PROMPT=0 git fetch --no-tags --no-write-fetch-head --refmap=";
+  const publish = `[ "$(${destination})" != "$sha" ] || exit 0
+${dst.startsWith("refs/heads/") ? `${fetch} --dry-run . "+$sha:"${shellQuote(dst)} || exit 1\n` : ""}git update-ref ${shellQuote(dst)} "$sha" "$previous" || [ "$(${destination})" = "$sha" ]`;
   if (from.host.id === to.host.id) {
     const path = resolveRemotePathExpr(srcPath);
     const result = await runOnHost(to.host, `set -e
+previous=$(${destination})
 sha=$(git -C ${path} show-ref --verify --hash ${shellQuote(src)})
-[ "$(${destination})" = "$sha" ] || ${fetch} ${path} "+$sha:"${shellQuote(dst)}
-[ "$(${destination})" = "$sha" ]`, { cwd: dstPath, timeoutMs: 120_000 });
+[ "$previous" != "$sha" ] || exit 0
+${fetch} ${path} "$sha"
+${publish}`, { cwd: dstPath, timeoutMs: 120_000 });
     if (!result.ok) throw Error(`Local branch transfer failed: ${result.stderr}`);
     return;
   }
@@ -85,18 +89,9 @@ git for-each-ref --count=12 --sort=-committerdate --format='%(objectname)' refs/
   const previous = line.slice(4);
   if (previous === sha) return;
   const tips = [...new Set([previous, ...heads].filter(id => commitId.test(id)))];
-  const publish = (repo: string) => {
-    const update = dst.startsWith("refs/fleet-")
-      ? `${fetch} ${repo} ${sha} && git update-ref ${shellQuote(dst)} ${sha} ${shellQuote(previous)}`
-      : `${fetch} ${repo} ${shellQuote(`+${sha}:${dst}`)}`;
-    return `current=$(${destination})
-[ "$current" != ${sha} ] || exit 0
-[ "$current" = ${shellQuote(previous)} ] || { echo "Destination changed during transfer" >&2; exit 1; }
-${update} || [ "$(${destination})" = ${sha} ] || exit 1
-[ "$(${destination})" = ${sha} ]`;
-  };
+  const publication = `sha=${sha}\nprevious=${shellQuote(previous)}\n${publish}`;
   if (tips.includes(sha)) {
-    const result = await runOnHost(to.host, publish("."), { cwd: dstPath, timeoutMs: 120_000 });
+    const result = await runOnHost(to.host, publication, { cwd: dstPath, timeoutMs: 120_000 });
     if (!result.ok) throw Error(`Local branch transfer failed: ${result.stderr}`);
     return;
   }
@@ -122,7 +117,8 @@ cat > "$file"` : `file=${shellQuote(bundle)}`;
 ${receive}
 [ "$(git bundle list-heads "$file" ${shellQuote(src)})" = ${shellQuote(`${sha} ${src}`)} ] || { echo "Bundle tip mismatch" >&2; exit 1; }
 git bundle verify --quiet "$file" || exit 42
-${publish('"$file"')}`, { cwd: dstPath, stdin: to.host.sshTarget ? Bun.file(bundle) : undefined, timeoutMs: 120_000 });
+${fetch} "$file" ${sha}
+${publication}`, { cwd: dstPath, stdin: to.host.sshTarget ? Bun.file(bundle) : undefined, timeoutMs: 120_000 });
       if (unpack.ok) return;
       if (!candidates.length || unpack.exitCode !== 42) throw Error(`Bundle unpack failed on ${to.host.id}: ${unpack.stderr}`);
     }

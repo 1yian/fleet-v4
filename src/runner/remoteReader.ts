@@ -28,7 +28,11 @@ def query(op, path):
     if op == 'exists':
         return '1' if os.path.exists(path) else '0'
     if op == 'realpath':
-        return os.path.realpath(path) if os.path.isdir(os.path.dirname(path)) else '__NF__'
+        try:
+            result = subprocess.run(['realpath', path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            return os.fsdecode(result.stdout) if result.returncode == 0 else '__NF__'
+        except OSError:
+            return '__NF__'
     if op not in ('read', 'nofollow', 'stat'):
         raise ValueError('Unknown operation')
     info = os.lstat(path)
@@ -62,7 +66,7 @@ function connect(host: HostConfig, key: string) {
   const cmd = `exec python3 -I -u -c ${shellQuote(program)} ${shellQuote(probeScript(host))}`;
   const args = sshCommand(host, `/bin/sh -lc ${shellQuote(cmd)}`);
   const child = spawn("ssh", args.slice(1), { stdio: ["pipe", "pipe", "ignore"] });
-  const pending = new Map<number, (reply?: Reply) => void>();
+  let pending: ((reply?: Reply) => void) | undefined;
   let sequence = 0, idle: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
     if (helpers.get(key) !== request) return;
@@ -70,7 +74,7 @@ function connect(host: HostConfig, key: string) {
     child.stdout.destroy();
     child.stdin.destroy();
     child.kill("SIGKILL");
-    for (const finish of pending.values()) finish();
+    pending?.();
     clearTimeout(idle);
   };
   child.on("error", stop).once("exit", stop);
@@ -80,28 +84,27 @@ function connect(host: HostConfig, key: string) {
   lines.on("error", stop).once("close", stop).on("line", line => {
     try {
       const [id, stdout, stderr] = JSON.parse(line);
-      if (!Number.isSafeInteger(id) || typeof stdout !== "string" || typeof stderr !== "string") return stop();
-      pending.get(id)?.({ ok: !stderr, stdout, stderr });
+      if (id !== sequence || !pending || typeof stdout !== "string" || typeof stderr !== "string") return stop();
+      pending({ ok: !stderr, stdout, stderr });
     } catch { stop(); }
   });
   child.unref();
   (child.stdout as NodeJS.ReadableStream & { unref?: () => void }).unref?.();
 
   function request(op: RemoteOp, path: string, timeout: number, signal?: AbortSignal) {
+    if (pending || signal?.aborted) return;
     return new Promise<Reply | undefined>(resolve => {
       clearTimeout(idle);
       const id = ++sequence;
       const timer = setTimeout(stop, timeout);
-      const abort = () => finish({ ok: false, stdout: "", stderr: "aborted" });
-      const finish = (reply?: Reply) => {
+      pending = reply => {
         clearTimeout(timer);
-        signal?.removeEventListener("abort", abort);
-        pending.delete(id);
-        if (!pending.size) idle = setTimeout(stop, 30_000).unref();
+        signal?.removeEventListener("abort", stop);
+        pending = undefined;
+        if (helpers.get(key) === request) idle = setTimeout(stop, 30_000).unref();
         resolve(reply);
       };
-      pending.set(id, finish);
-      signal?.addEventListener("abort", abort, { once: true });
+      signal?.addEventListener("abort", stop, { once: true });
       try { child.stdin.write(JSON.stringify([id, op, path]) + "\n"); } catch { stop(); }
     });
   }
