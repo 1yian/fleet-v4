@@ -49,5 +49,25 @@ export class ChromeConnection {
     });
   }
 
+  async visibleTab() {
+    const { targetInfos } = await this.send<{ targetInfos: TargetInfo[] }>("Target.getTargets");
+    const pages = targetInfos.filter(t => t.type === "page" && !t.subtype);
+    if (pages.length === 1) return pages[0]!.targetId;
+    const visible = await Promise.all(pages.map(async ({ targetId }) => {
+      const { sessionId } = await this.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+      try {
+        const { frameTree } = await this.send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree", {}, sessionId);
+        const { executionContextId } = await this.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id }, sessionId);
+        const { result } = await this.send<{ result: { value?: number } }>("Runtime.evaluate", { expression: "document.hidden ? 0 : document.hasFocus() ? 2 : 1", contextId: executionContextId }, sessionId);
+        return { targetId, rank: result.value };
+      } finally {
+        void this.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+      }
+    }).map(p => p.catch(() => undefined)));
+    const focused = visible.find(t => t?.rank === 2);
+    const candidates = visible.filter(t => t?.rank === 1);
+    return focused?.targetId ?? (candidates.length === 1 ? candidates[0]?.targetId : undefined);
+  }
+
   close() { this.ws.close(); }
 }
