@@ -16,7 +16,7 @@ import { CardDialog } from "./CardDialog.tsx";
 import type { Card, CardSnapshot, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi, openUiText } from "../../../src/ui/openIntelligentUi.tsx";
-import { CardHeading, DecisionCardSurface } from "./DecisionCardSurface.tsx";
+import { CardHeading, CardRefreshNotice, DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot, WorkingSignal } from "./ui.tsx";
 import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
 
@@ -25,7 +25,7 @@ interface ChatProps {
   streamKey?: string; liveStream?: LiveStreamState; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; worker?: boolean; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
-  onSend: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
+  onSend?: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
   retryClientId?: (text: string, attachments?: string[]) => string | undefined;
   onChatUiState?: (messageId: string, patch: Record<string, unknown>) => Promise<void>;
   onCardRefresh?: () => Promise<void>;
@@ -40,9 +40,9 @@ function previewText(card: CardSnapshot) {
   return (previewUi && firstPreviewLine(card.title, openUiText(previewUi.openui, previewUi.uiState))) || preview;
 }
 
-function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSnapshot; onDismiss: () => void } & Omit<React.ComponentProps<typeof DecisionCardSurface>, "card" | "onDismiss">) {
-  const { card, failed, retry } = useCardDetail(snapshot.id, snapshot);
-  if (card) return <DecisionCardSurface card={card} onDismiss={onDismiss} {...actions} />;
+function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSnapshot; onDismiss: () => void } & Omit<React.ComponentProps<typeof DecisionCardSurface>, "card" | "onDismiss" | "readOnly" | "notice">) {
+  const { card, failed, readOnly, retry } = useCardDetail(snapshot.id, snapshot);
+  if (card) return <DecisionCardSurface card={card} onDismiss={onDismiss} readOnly={readOnly} notice={readOnly && <CardRefreshNotice retry={failed ? retry : undefined} />} {...actions} />;
   return <CardDialog title={displayCardRefs(snapshot.title)} header={<CardHeading card={snapshot} headingId="loading-card-title" />} onClose={onDismiss}>
     {failed ? <p role="alert">Could not load this card. <button className="underline" onClick={retry}>Try again</button></p> : <p role="status">Loading card...</p>}
   </CardDialog>;
@@ -272,7 +272,7 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
           <span className="font-mono">{cardLabel(reply.id)}</span> · {displayCardRefs(reply.title)}
         </div>}
       </div>
-      {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{isPendingDelivery(msg) && <WithdrawButton id={msg.id} />}</small>}
+      {msg.delivery && <small className="text-[var(--text-muted)]">{msg.delivery === "steer" ? <><span aria-hidden="true" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current align-middle opacity-60" />Steering · delivered at next step</> : msg.delivery === "followUp" ? "Queued · after this turn" : msg.delivery === "failed" ? "Not sent" : "Withdrawn"}{onSend && isPendingDelivery(msg) && <WithdrawButton id={msg.id} />}</small>}
       <div className="mt-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"><CopyButton text={msg.text} label="Copy message" compact /></div>
     </div>;
   }
@@ -292,7 +292,7 @@ type TranscriptRow = ThreadMessageLike & { id: string; element: ReactElement };
 function transcriptRows({ rows, entering, lastAssistant, pending, thinkingSince, sendId, sentFiles, live, ...rest }: {
   rows: TimelineRow[]; entering: ReadonlySet<string>; lastAssistant?: ChatMessage; worker: boolean; pending: ChatMessage[];
   thinkingSince?: number; sendId?: string; sentFiles: ReadonlyMap<string, Attachment[]>; live?: LiveStreamState;
-} & Pick<ChatProps, "mateName" | "onChatUiState" | "onOpenCard"> & { onSend: SubmitChat }): TranscriptRow[] {
+} & Pick<ChatProps, "mateName" | "onChatUiState" | "onOpenCard"> & { onSend?: SubmitChat }): TranscriptRow[] {
   const output: TranscriptRow[] = [], placed = new Set<string>();
   const pushMessage = (msg: ChatMessage, background?: ChatMessage[], queued = false) => output.push({
     id: messageKey(msg), role: msg.role, content: msg.text, createdAt: new Date(msg.ts),
@@ -469,9 +469,10 @@ export function ChatView(p: ChatProps) {
     }
   }, [followSubmission, jumpToLatest]);
   const defaultStop = useCallback(() => { void api.stopChat(p.mateId); }, [p.mateId]);
-  const stopChat = p.onStop ?? defaultStop;
+  const { onSend, retryClientId } = p;
+  const stopChat = onSend ? p.onStop ?? defaultStop : undefined;
   useEffect(() => {
-    if (!busy) return;
+    if (!busy || !stopChat) return;
     const onKeyDown = (e: KeyboardEvent) => { if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || (e.target !== document.body && !(e.target instanceof Node && chatRef.current?.contains(e.target)))) return; e.preventDefault(); stopChat(); };
     window.addEventListener("keydown", onKeyDown); return () => window.removeEventListener("keydown", onKeyDown);
   }, [busy, stopChat]);
@@ -481,7 +482,6 @@ export function ChatView(p: ChatProps) {
   const prompts = projectCount === 0 ? ["Check Fleet health and connected machines", "Help me connect my first project", "Show what you can do"] : ["What's the current Fleet status?", "Summarize recent work and open cards", "Check project and machine health"];
   const projectLabel = `${projectCount} ${projectCount === 1 ? "project" : "projects"}`, machineLabel = `${machineCount} ${machineCount === 1 ? "machine" : "machines"}`;
   const [sendError, setSendError] = useState<string>();
-  const { onSend, retryClientId } = p;
   const dock = useRef<HTMLDivElement>(null), launchTop = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const top = launchTop.current;
@@ -492,6 +492,7 @@ export function ChatView(p: ChatProps) {
     form.animate([{ translate: `0 ${offset}px` }, { translate: "0 0" }], { duration: 360, easing: "cubic-bezier(.22,.8,.2,1)" });
   }, [isEmpty]);
   const submit = useCallback<SubmitChat>(async (text, attachments) => {
+    if (!onSend) return;
     if (isEmpty) launchTop.current = dock.current?.querySelector("form")?.getBoundingClientRect().top;
     jumpToLatest();
     const clientId = retryClientId?.(text, attachments?.map((file) => file.id)) ?? newChatClientId(), started = performance.now();
@@ -509,7 +510,7 @@ export function ChatView(p: ChatProps) {
   const draftComposer = useComposerDraft(composerKey);
   const submitDraft = (text: string) => {
     const sent = draftComposer.getSnapshot();
-    if (sent.uploading || (!text.trim() && !sent.files?.length) || !draftComposer.setDraft("", sent, { files: [], error: undefined })) return;
+    if (!onSend || sent.uploading || (!text.trim() && !sent.files?.length) || !draftComposer.setDraft("", sent, { files: [], error: undefined })) return;
     setSendError(undefined);
     void submit(text.trim(), sent.files).catch((err) => {
       draftComposer.restoreFailedSend(sent);
@@ -532,23 +533,23 @@ export function ChatView(p: ChatProps) {
       lastAssistant: delivered.findLast((msg) => msg.role === "assistant"),
     };
   }, [delivered, decisions, animateAfterId]);
-  const rows = transcriptRows({ ...timeline, pending, thinkingSince, sendId, sentFiles: sentFiles.current, live: active ? live : undefined, worker, mateName: p.mateName, onOpenCard: p.onOpenCard, onChatUiState: p.onChatUiState, onSend: submit });
+  const rows = transcriptRows({ ...timeline, pending, thinkingSince, sendId, sentFiles: sentFiles.current, live: active ? live : undefined, worker, mateName: p.mateName, onOpenCard: p.onOpenCard, onChatUiState: p.onChatUiState, onSend: onSend ? submit : undefined });
   const rowById = new Map(rows.map((row) => [row.id, row]));
   const dispatch = (message: AppendMessage) => submitDraft(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""));
   const queueItems = (mode: "steer" | "followUp"): QueueItemState[] => pending.filter((msg) => msg.delivery === mode).map((msg) => ({ id: msg.id, prompt: msg.text, parts: [{ type: "text", text: msg.text }] }));
   const runtime = useExternalStoreRuntime({
     messages: rows, convertMessage: convertRow, isRunning: busy,
-    isSendDisabled: !!draftComposer.draft.uploading,
+    isSendDisabled: !onSend || !!draftComposer.draft.uploading,
     onNew: async (message) => dispatch(message),
     queue: {
       items: queueItems("followUp"), steerItems: queueItems("steer"),
       enqueue: dispatch, steer: dispatch,
-      move: () => {}, edit: () => {}, remove: (id) => { void api.withdrawChat(mateId, id); },
+      move: () => {}, edit: () => {}, remove: (id) => { if (onSend) void api.withdrawChat(mateId, id); },
     },
-    onCancel: async () => stopChat(),
+    onCancel: async () => stopChat?.(),
   });
   const composer = <ChatComposer key={composerKey} composer={draftComposer} runtime={runtime} label={p.composerLabel ?? "Message " + p.mateName} busy={busy} submit={submitDraft} sendVoice={sendVoice} notice={sendError} />;
-  return <AssistantRuntimeProvider runtime={runtime}><FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><ThreadPrimitive.Root {...attachmentEvents(draftComposer.upload)} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  return <AssistantRuntimeProvider runtime={runtime}><FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><ThreadPrimitive.Root {...(onSend && attachmentEvents(draftComposer.upload))} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
@@ -589,10 +590,10 @@ export function ChatView(p: ChatProps) {
           <button type="button" onClick={jumpToLatest} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
         </div>
       </ThreadPrimitive.Viewport>}
-      <div ref={dock} className="relative w-full shrink-0">
+      {onSend && <div ref={dock} className="relative w-full shrink-0">
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
-      </div>
-      {isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+      </div>}
+      {onSend && isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
   </ThreadPrimitive.Root></FleetOpenUiHost.Provider>
     {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <ChatCardDialog key={openCard.id} snapshot={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={() => { setFollowSubmission(true); return onCardRefresh(); }} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}

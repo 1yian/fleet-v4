@@ -18,6 +18,8 @@ interface Props {
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   navigation?: CardNavigation;
+  readOnly?: boolean;
+  notice?: ReactNode;
   onOpenCard?: (cardId: string) => void;
 }
 
@@ -39,9 +41,14 @@ export function DecisionCardSurface(props: Props) {
   return <CardPrompt key={decisionDraftKey(props.card.id, props.card.cardUi?.promptId)} {...props} />;
 }
 
+export function CardRefreshNotice({ retry }: { retry?: () => void }) {
+  return retry ? <p role="alert">Could not refresh this card. Showing the last loaded version. <button type="button" className="cursor-pointer underline underline-offset-4" onClick={retry}>Try again</button></p>
+    : <p role="status">Refreshing card...</p>;
+}
+
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
 
-function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, navigation, onOpenCard }: Props) {
+function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, navigation, onOpenCard, readOnly, notice }: Props) {
   const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId(), snoozeId = useId();
   const composer = useComposerDraft(draftKey), { draft } = composer;
   const deferring = useContext(DeferringCards).has(card.id);
@@ -51,11 +58,11 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     dismiss.current = onDismiss;
     return () => { dismiss.current = undefined; };
   }, [onDismiss]);
-  const held = isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
+  const held = !readOnly && isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
   useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
   const program = card.cardUi?.openui;
-  const loadReview = Boolean(!held && program && promptId);
+  const loadReview = Boolean(!isCaptainHeld(card) && program && promptId);
   const [review, setReview] = useState<Awaited<ReturnType<typeof api.getCardReview>> | null>();
   useEffect(() => {
     if (!loadReview) return;
@@ -112,10 +119,11 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
         <span className="hidden sm:inline">Inspect</span><ArrowUpRight className="size-4" />
       </button>}
     </>;
-    if (onDismiss) return <CardDialog title={displayCardRefs(card.title)} header={header} navigation={navigation} onClose={onDismiss}>{body}</CardDialog>;
+    const content = readOnly && isCaptainHeld(card) ? <fieldset disabled className="contents">{body}</fieldset> : body;
+    if (onDismiss) return <CardDialog title={displayCardRefs(card.title)} header={header} navigation={navigation} onClose={onDismiss}>{notice}{content}</CardDialog>;
     return <article aria-labelledby={headingId} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
       <header className="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-2 rounded-t-2xl border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-4 py-3">{header}</header>
-      <div className="space-y-3 p-4">{body}</div>
+      <div className="space-y-3 p-4">{content}</div>
     </article>;
   };
   return <FleetOpenUiHost.Provider value={held && promptId ? {
@@ -127,7 +135,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
   } : {}}>
     <OpenUiSurface reviewStatus={reviewStatus} response={response} uiState={uiState} onStateChange={edit} managedState
-      pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }}
+      pins={readOnly ? undefined : { pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }}
       frame={frame} onReply={held ? send : undefined} footer={(pins, snapshot) => <>
         {held && <>
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { runHostCheck } from "../src/runner/hosts.ts";
+import { maverickWatchFixture } from "../test-support/maverickWatchFixture.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
 import { installReviewFixture, installServiceManagerShims } from "../test-support/reviewFixture.ts";
@@ -11,6 +11,7 @@ const tools = join(root, "bin"), home = join(root, "home"), store = new ConfigSt
 const review = join(home, "review-fixture"), project = store.managedRepoPath("app"), personal = join(root, "personal");
 const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), servicePort = probe.port;
 probe.stop(true);
+assert.ok(servicePort);
 const servicePid = join(home, "service.pid");
 try {
   mkdirSync(tools); mkdirSync(home); mkdirSync(personal);
@@ -60,8 +61,8 @@ try {
   writeFileSync(join(review, "slow"), "");
   const expired = Promise.all([localProbe(), localProbe()]);
   await Bun.sleep(500);
-  const watch = runHostCheck(store.getLocalHost(), `curl --fail --silent --show-error -o /dev/null http://127.0.0.1:${servicePort}/api/bootstrap`, 15_000);
-  assert.equal(await Promise.race([watch.then((check) => check.ok), expired.then(() => false)]), true, "The board watch must pass before the slow review finishes");
+  const watch = maverickWatchFixture(store.getLocalHost(), servicePort, home);
+  assert.equal(await Promise.race([watch().then((check) => check.ok), expired.then(() => false)]), true, "The board watch must pass before the slow review finishes");
   const liveness = await cli("daemon", "status");
   assert.equal(JSON.parse(liveness.output).healthy, true, "A slow review check made the running service look down");
   for (const host of await expired) assert.match(host?.error ?? "", /daemon/, "Settings data kept reporting stale review readiness after the reviewer stopped");

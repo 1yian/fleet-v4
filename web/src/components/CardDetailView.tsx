@@ -10,7 +10,7 @@ import { syncServerClock } from "../liveStream.ts";
 import { unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { ChatView } from "./ChatView.tsx";
-import { DecisionCardSurface, decisionDraftKey, submittedCardState } from "./DecisionCardSurface.tsx";
+import { CardRefreshNotice, DecisionCardSurface, decisionDraftKey, submittedCardState } from "./DecisionCardSurface.tsx";
 import { OpenUiSurface } from "./OpenUiSurface.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
 
@@ -169,7 +169,7 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
 
 export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
-  const { card, entries, setCard, failed, retry } = useCardDetail(cardId, initialCard, refreshTick);
+  const { card, entries, setCard, failed, readOnly, retry } = useCardDetail(cardId, initialCard, refreshTick);
   const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
   const [earlier, setEarlier] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const revision = useRef(0), conversationId = card?.conversationId ?? null;
@@ -277,7 +277,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     });
   }
   if (isCaptainHeld || card.cardUi?.openui) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} readOnly={readOnly} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   }
 
   return (
@@ -294,11 +294,11 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       hasEarlier={Boolean(conversationId && earlier !== null)}
       onEarlier={loadEarlier}
       historyHead={rows[0]?.id}
-      onSend={handleSend}
+      onSend={readOnly ? undefined : handleSend}
       retryClientId={retryId}
-      onStop={handleStop}
+      onStop={readOnly ? undefined : handleStop}
       onOpenCard={onOpenCard}
-      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{displayCardRefs(card.title)}</h2><p className="text-[14.5px] text-[var(--text-muted)]">{isCaptainHeld ? "Send your decision to First Mate." : `Send a message to ${cardLabel(card.id)}.`}</p></div>}
+      emptyState={<div className="w-full max-w-[var(--chat-max-w)] space-y-2 text-center"><h2 className="text-[24px] sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">{displayCardRefs(card.title)}</h2>{!readOnly && <p className="text-[14.5px] text-[var(--text-muted)]">{isCaptainHeld ? "Send your decision to First Mate." : `Send a message to ${cardLabel(card.id)}.`}</p>}</div>}
       header={(scrolled) => (
         <>
           <header className={`min-h-14 sm:h-14 shrink-0 px-4 sm:px-7 py-2 sm:py-0 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
@@ -313,8 +313,9 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
                 <div className="mt-0.5 sm:mt-0 shrink-0"><CardStatusLabel card={card} pill /></div>
               </div>
             </div>
-            {isOpen && <CardActionsMenu busy={busy} onCancel={() => void handleCancel()} />}
+            {isOpen && !readOnly && <CardActionsMenu busy={busy} onCancel={() => void handleCancel()} />}
           </header>
+          {readOnly && <div className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--text-muted)]"><CardRefreshNotice retry={failed ? retry : undefined} /></div>}
           {error && <div role="alert" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[13px] text-[var(--danger)]">{error}</div>}
         </>
       )}

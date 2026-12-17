@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Route } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
-import { runHostCheck } from "../src/runner/hosts.ts";
+import { CardStore } from "../src/board/store.ts";
+import { EventBus } from "../src/board/types.ts";
+import { maverickWatchFixture } from "../test-support/maverickWatchFixture.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { findChromeBinary } from "./cdp.ts";
 
@@ -12,16 +14,23 @@ const home = mkdtempSync(join(tmpdir(), "fleet-bootstrap-"));
 const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const url = `http://127.0.0.1:${server.port}`;
-const watch = () => runHostCheck(runtime.configStore.getLocalHost(), `curl --fail --silent --show-error -o /dev/null ${url}/api/bootstrap`, 15_000);
 try {
+  assert.ok(server.port);
+  const watch = maverickWatchFixture(runtime.configStore.getLocalHost(), server.port, home);
   const mate = "firstmate";
   const archived = runtime.cards.create({ mate, title: "Checkout launch", body: "Launch notes\nOriginal release brief", state: "done", cardUi: { uiState: {}, openui: 'root = Col([Markdown("Rollout complete"), Markdown("Original details")])' } });
+  runtime.cards.addEntry(archived.id, { by: mate, kind: "report", text: "Original release report" });
   const decision = runtime.cards.create({ mate, title: "Pick a region", state: "held", holder: "captain", body: "Instant decision body" });
   runtime.getChatHistory(mate).push({ id: "release", mateId: mate, role: "assistant", ts: Date.now(), text: `root = Col([CardEmbed("${archived.id}"), CardEmbed("${decision.id}")])` });
   const raw = await (await fetch(`${url}/api/bootstrap`)).text();
   assert.equal(raw.match(/"body":"Instant decision body"/gu)?.length, 1);
   assert.doesNotMatch(raw, /Original release brief|"recentEvents"|"diagnostics"|"accounts":/u);
   assert((await watch()).ok);
+  const offlineUpdate = (change: (store: CardStore) => void) => {
+    const store = new CardStore(home, new EventBus(), () => {}, (text) => text);
+    try { change(store); } finally { store.close(); }
+    runtime.bus.publish("config.updated", { kind: "repo" });
+  };
   const browser = await chromium.launch({ executablePath: findChromeBinary(), args: ["--no-sandbox"] });
   try {
     const page = await browser.newPage();
@@ -63,6 +72,13 @@ try {
     await board.fulfill({ response: oldBoard });
     await applied;
     await modal.getByText("Updated details").waitFor();
+    await page.route(summary, (route) => route.fulfill({ status: 503 }), { times: 1 });
+    offlineUpdate((store) => store.updateCard(archived.id, { cardUi: { openui: 'root = Col([Markdown("Rollout verified"), Markdown("Final details")])' } }));
+    const retryModal = modal.getByRole("button", { name: "Try again" });
+    await retryModal.waitFor();
+    await modal.getByText("Updated details").waitFor();
+    await retryModal.click();
+    await modal.getByText("Final details").waitFor();
     await modal.getByRole("button", { name: "Close" }).click();
     await stub.getByText("Rollout verified", { exact: true }).waitFor();
     await page.keyboard.press("Control+k");
@@ -70,7 +86,20 @@ try {
     await search.fill(archived.title);
     await search.press("Enter");
     await page.getByRole("heading", { name: archived.title, level: 1 }).waitFor();
-    await page.getByText("Updated details").waitFor();
+    await page.getByText("Final details").waitFor();
+    const history = page.getByText("Original release report"), composer = page.getByRole("textbox", { name: /^Message #/u });
+    await history.waitFor();
+    await composer.waitFor();
+    await page.route(summary, (route) => route.fulfill({ status: 503 }), { times: 1 });
+    offlineUpdate((store) => store.addEntry(archived.id, { by: mate, kind: "report", text: "Follow-up release report" }));
+    const retryPage = page.getByRole("button", { name: "Try again" });
+    await retryPage.waitFor();
+    await history.waitFor();
+    await page.getByText("Final details").waitFor();
+    await composer.waitFor({ state: "hidden" });
+    await retryPage.click();
+    await page.getByText("Follow-up release report").waitFor();
+    await composer.waitFor();
     await page.route("**/api/diagnostics", (route) => route.fulfill({ status: 503 }));
     await page.locator("aside").getByRole("button", { name: "Settings" }).click();
     await page.getByText("Health check unavailable").waitFor();
@@ -83,7 +112,7 @@ try {
   runtime.cards.close();
   assert.equal((await watch()).ok, false, "A broken board must still fail the deployment watch");
   assert((await fetch(`${url}/api/health`)).ok);
-  console.log("PASS: Bootstrap renders independently, hydrates closed cards, replays SSE across stale reads and fails the watch on board failure.");
+  console.log("PASS: Bootstrap renders independently, hydrates closed cards, retains open history through failed refreshes and fails the watch on board failure.");
 } finally {
   server.stop(true);
   await runtime.stop();
