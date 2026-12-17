@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -47,7 +47,7 @@ import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type B
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
 import { chatCopyText } from "./chatTranscript.ts";
-import { turnTranscript, ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
+import { turnTranscript, ChatLog, ChatTurnActivity, ChatTurnStream, checkpointWorktree, fixedReplyId, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
 const slugify = (raw: string) => raw.toLowerCase().replaceAll(/[^a-z0-9_-]/gu, "-").replace(/^-|-$/gu, "");
@@ -102,7 +102,6 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
 }
 
 const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, STALE_CARD_SWEEP_MS = 45 * 60_000;
-const fixedReplyId = (requestId: string) => `${requestId}-a`;
 type CardAnswerInput = { readonly promptId?: string; readonly clientId?: string; readonly context?: unknown; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly VisualAnnotation[]; readonly mode?: "iterate" | "resolve" };
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
 const handoffAuthor = (by: string) => by !== "captain" && !by.startsWith("worker:") && !by.startsWith("system:");
@@ -136,7 +135,7 @@ export class FleetRuntime {
   private readonly terminateConvs = new Set<string>(); private operatorToken = "";
   private readonly reservedBranches = new Map<string, Set<string>>(); private readonly branchRenames = new Map<string, Promise<void>>();
   private readonly mateConversations = new Map<string, ConversationId>(); private readonly conversationMeta = new Map<string, ConversationMeta>();
-  private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>(); private readonly chatMessages = new Map<string, ChatMessage[]>();
+  private readonly activeTurnTools = new Map<string, Map<string, ChatToolTrace>>(); private readonly chatLog: ChatLog;
   private readonly liveStreams = new Map<string, LiveStreamState>(); private readonly liveInputs = new Map<string, string>();
   private readonly activeWorkers = new Map<string, Promise<void>>(); private readonly deferredCleanup = new Set<string>();
   private readonly inFlightWorkerTools = new Map<string, Set<string>>();
@@ -150,7 +149,7 @@ export class FleetRuntime {
   private backgroundTicks = new Set<Promise<void>>();
   private nextPendingProjection = 0; private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
   private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly shutdown = new AbortController(); private startupSweep: Promise<void> = Promise.resolve(); private readonly restoredReview = new Map<string, string>(); private readonly activeTargets = new Map<string, ExecutionTarget>();
-  private readonly chatLogDir: string; private readonly convMapPath: string; private readonly hostId: string;
+  private readonly convMapPath: string; private readonly hostId: string;
 
   constructor(deps: {
     readonly configStore: ConfigStore; readonly secretStore: SecretStore; readonly scrubber: SecretScrubber;
@@ -171,9 +170,8 @@ export class FleetRuntime {
     this.slots = new DependencySlots(deps.configStore.fleetHome);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatManager(deps.configStore.fleetHome, deps.router, deps.scrubber, deps.optchatBudget ?? OPTCHAT_DEFAULT_BUDGET);
-    this.chatLogDir = join(deps.configStore.fleetHome, "harness", "chats");
+    this.chatLog = new ChatLog(join(deps.configStore.fleetHome, "harness", "chats"));
     this.convMapPath = join(deps.configStore.fleetHome, "harness", "conversations.json");
-    mkdirSync(this.chatLogDir, { recursive: true });
     this.hostId = deps.configStore.getLocalHost().id;
     this.cards.onCaptainReply = (card, entry, deliver) => this.receiveCaptainCardReply(card, entry, deliver);
     if (existsSync(this.convMapPath)) try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(this.convMapPath, "utf8")) as Record<string, number>)) this.mateConversations.set(k, Number(v) as ConversationId); } catch {}
@@ -209,18 +207,9 @@ export class FleetRuntime {
   private async notifyConfig(kind: string, id: string) { await this.diagnostics.run(); this.bus.publish("config.updated", { kind, id }); }
   private closeAndCleanup(cardId: string, result: string, by: string) { const closed = this.cards.closeCard(cardId, result, by); if (closed) this.cleanupCardWorktreeIfPresent(closed.card); return closed; }
   private saveConvMap = () => writeFileSync(this.convMapPath, JSON.stringify(Object.fromEntries([...this.mateConversations].map(([k, v]) => [k, Number(v)])), null, 2), "utf8");
-  private chatFilePath = (mateId: string) => join(this.chatLogDir, `${mateId.replaceAll(/[^A-Za-z0-9_-]/gu, "_")}.json`);
-  getChatHistory(mateId: string): ChatMessage[] { let msgs = this.chatMessages.get(mateId); if (!msgs) { msgs = []; const p = this.chatFilePath(mateId); if (existsSync(p)) try { msgs = JSON.parse(readFileSync(p, "utf8")) as ChatMessage[]; } catch {} this.chatMessages.set(mateId, msgs); } return msgs; }
-  private saveChat(mateId: string, list: ChatMessage[]) {
-    const path = this.chatFilePath(mateId);
-    const pendingAckIds = new Set(list.filter((m) => m.awaitingReply && m.cardReply).map((m) => fixedReplyId(m.id)));
-    const retained = list.filter((m, i) => m.awaitingReply || pendingAckIds.has(m.id) || (m.cardReply?.kind && m.archived === false) || i >= list.length - 300);
-    writeFileSync(`${path}.tmp`, JSON.stringify(retained), "utf8");
-    renameSync(`${path}.tmp`, path);
-    this.chatMessages.set(mateId, list);
-  }
-  private appendChatMessage(mateId: string, msg: ChatMessage): ChatMessage { const list = [...this.getChatHistory(mateId)], i = list.findIndex((m) => m.id === msg.id); if (i < 0) list.push(msg); else list[i] = msg; this.saveChat(mateId, list); this.bus.publish("chat.message", { mateId, message: msg }); return msg; }
-  updateChatMessageUiState(mateId: string, messageId: string, patch: Record<string, unknown>): ChatMessage | null { const list = [...this.getChatHistory(mateId)], idx = list.findIndex((m) => m.id === messageId); if (idx < 0) return null; const cur = list[idx]!, updated: ChatMessage = { ...cur, ui: { ...cur.ui, uiState: { ...cur.ui?.uiState, ...patch } } }; list[idx] = updated; this.saveChat(mateId, list); this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState }); return updated; }
+  getChatHistory(mateId: string) { return this.chatLog.history(mateId); }
+  private appendChatMessage(mateId: string, msg: ChatMessage): ChatMessage { const list = [...this.getChatHistory(mateId)], i = list.findIndex((m) => m.id === msg.id); if (i < 0) list.push(msg); else list[i] = msg; this.chatLog.save(mateId, list); this.bus.publish("chat.message", { mateId, message: msg }); return msg; }
+  updateChatMessageUiState(mateId: string, messageId: string, patch: Record<string, unknown>): ChatMessage | null { const list = [...this.getChatHistory(mateId)], idx = list.findIndex((m) => m.id === messageId); if (idx < 0) return null; const cur = list[idx]!, updated: ChatMessage = { ...cur, ui: { ...cur.ui, uiState: { ...cur.ui?.uiState, ...patch } } }; list[idx] = updated; this.chatLog.save(mateId, list); this.bus.publish("chat.ui_state", { mateId, messageId, uiState: updated.ui?.uiState }); return updated; }
   private async workerConversation(cardId: string) { const card = this.cards.get(cardId); if (!card?.conversationId) throw new Error("No worker conversation for this card."); const conv = await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT); if (!conv) throw new Error("Worker transcript unavailable."); return { conv, owner: { cardId, conversationId: card.conversationId, mateId: card.mate } }; }
   watchWorkerTrace = async (cardId: string, publish: (event: unknown) => void) => { const { conv, owner } = await this.workerConversation(cardId); return watchWorkerTrace(conv, owner, this.scrubber, publish); };
   olderWorkerTrace = async (cardId: string, through: number) => { const { conv, owner } = await this.workerConversation(cardId); return olderWorkerTrace(conv, owner, through, this.scrubber); };
@@ -666,7 +655,7 @@ export class FleetRuntime {
     this.stopped = true;
     this.shutdown.abort();
     await this.browserService?.stop();
-    for (const [mateId, history] of this.chatMessages) {
+    for (const [mateId, history] of this.chatLog.histories) {
       const tools = this.getLiveStream(mateId).activeTools.filter((t) => t.status === "running").map((t) => t.summary);
       for (const saved of history.filter((m) => m.awaitingReply)) {
         const input = this.classifyPendingCardReply(saved);
@@ -683,6 +672,7 @@ export class FleetRuntime {
     await this.shellJobs.killAll().catch(() => {});
     await this.harness?.close(BACKGROUND_CONTEXT); await Promise.allSettled(this.activeWorkers.values());
     await this.slots.drain();
+    this.chatLog.close();
     await this.optchat.close().catch(() => {});
     await this.codemodeSandbox?.close().catch(() => {}); this.codemodeSandbox = null;
   }
@@ -821,7 +811,7 @@ export class FleetRuntime {
     const updated: ChatMessage = { ...msg, delivery: undefined, ts: this.nextChatTs(mateId) };
     list.splice(idx, 1);
     list.push(updated);
-    this.saveChat(mateId, list);
+    this.chatLog.save(mateId, list);
     this.bus.publish("chat.message", { mateId, message: updated });
     this.archiveChat(mateId, "user", updated.text);
   }
