@@ -1,12 +1,12 @@
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
 import { fleetConfigSchema, type FleetConfig, type HostConfig, type RepoConfig, type SourceConfig } from "./schema.ts";
+import { expandHome } from "./home.ts";
 
-export const expandHome = (raw: string) => (raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : resolve(raw));
-export const resolveFleetHome = (explicitHome?: string) => expandHome(explicitHome ?? process.env["FLEET_HOME"] ?? "~/.fleet-v4");
+export { expandHome, resolveFleetHome } from "./home.ts";
 const upsertById = <T extends { readonly id: string }>(items: readonly T[], item: T) => items.some((x) => x.id === item.id) ? items.map((x) => (x.id === item.id ? item : x)) : [...items, item];
 const LEGACY_BACKGROUND_TIERS = ["compact", "dreaming", "decisions", "initiatives", "titles"] as const;
 
