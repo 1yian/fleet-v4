@@ -38,6 +38,7 @@
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
     "react-syntax-highlighter": "16.1.2",
+    "refractor": "5.0.0",
     "remark-gfm": "^4.0.1",
     "streamdown": "2.8.3",
     "typescript": "^5.8.0",

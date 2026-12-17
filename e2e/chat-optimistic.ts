@@ -84,9 +84,20 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   const composer = page.getByRole("textbox", { name: "Message First Mate" }), thinking = page.locator(`[data-activity-drawer="live"] > button`).filter({ hasText: /^Thinking(?: ·|$)/u });
   const bubble = (text: string) => page.locator(".fleet-user-message").filter({ hasText: text });
+  const eventsRequested = Promise.withResolvers<void>(), releaseEvents = Promise.withResolvers<void>(), initialOpen = Promise.withResolvers<void>();
+  let historyReads = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === "/api/chats/firstmate") historyReads++;
+  });
+  await page.route((u) => u.pathname === "/api/events", async (route) => {
+    eventsRequested.resolve();
+    await releaseEvents.promise;
+    await route.continue();
+  }, { times: 1 });
+  await page.exposeFunction("observeChatOpen", () => initialOpen.resolve());
   await page.exposeFunction("holdChatSnapshot", async (index: number) => { if (index === 1) { initialSnapshot.resolve(); await releaseSnapshot.promise; } else { resyncSnapshot.resolve(); await releaseResync.promise; } });
   await page.addInitScript(() => {
-    const tracked = window as typeof window & { holdStamped?: boolean; holdRows?: boolean; heldFrames: (() => void)[]; heldRows: (() => void)[]; releaseStamped: () => void; releaseRows: () => void };
+    const tracked = window as typeof window & { observeChatOpen: () => void; holdStamped?: boolean; holdRows?: boolean; heldFrames: (() => void)[]; heldRows: (() => void)[]; releaseStamped: () => void; releaseRows: () => void };
     tracked.heldFrames = [];
     tracked.heldRows = [];
     tracked.releaseRows = () => { tracked.holdRows = false; for (const deliver of tracked.heldRows.splice(0)) deliver(); };
@@ -94,6 +105,9 @@ try {
     const addListener = EventSource.prototype.addEventListener as (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => void;
     EventSource.prototype.addEventListener = function (this: EventSource, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
       if (type !== "fleet" || typeof listener !== "function") return addListener.call(this, type, listener, options);
+      addListener.call(this, "open", (event) => {
+        if (event.isTrusted && this.readyState === EventSource.OPEN) tracked.observeChatOpen();
+      }, { once: true });
       Object.assign(window, { reopenChat: () => this.dispatchEvent(new Event("open")) });
       return addListener.call(this, type, (event: Event) => {
         const parsed = JSON.parse((event as MessageEvent<string>).data) as { type: string; data: { stream?: { startedAt?: number }; message?: { role?: string } } };
@@ -106,7 +120,6 @@ try {
   await page.addInitScript((marker) => {
     const fetchFromServer = window.fetch;
     let chatFetches = 0;
-    Object.assign(window, { historyReads: () => chatFetches });
     window.fetch = (async (url: Parameters<typeof fetch>[0], options?: RequestInit) => {
       const index = typeof url === "string" && url.startsWith("/api/chats/firstmate?") ? ++chatFetches : 0;
       const response = await fetchFromServer(url, options);
@@ -120,13 +133,24 @@ try {
       return response;
     }) as typeof fetch;
   }, archived);
-  await page.goto(url);
+  const now = Date.now();
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await reached(eventsRequested.promise, "the initial SSE request");
+  assert.equal(historyReads, 0, "history waits for a healthy initial connection");
+  releaseEvents.resolve();
+  await reached(initialOpen.promise, "the native SSE open");
   await reached(initialSnapshot.promise, "the initial history request");
+  await page.clock.runFor(1000);
+  await page.clock.setSystemTime(Date.now());
+  await page.clock.resume();
   await composer.waitFor();
   await frames(page);
-  assert.equal(await page.evaluate(() => (window as typeof window & { historyReads(): number }).historyReads()), 1, "boot reads history once");
+  assert.equal(historyReads, 1, "boot reads history once");
   await page.evaluate(() => (window as typeof window & { reopenChat(): void }).reopenChat());
   await reached(resyncSnapshot.promise, "the connection history resync");
+  assert.equal(historyReads, 2, "reconnect reads fresh history once");
   await attach(page, "release.txt");
   const firstPost = await delayPost(page, matePath);
   await composer.fill(first);
