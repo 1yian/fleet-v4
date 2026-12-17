@@ -18,6 +18,14 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 - Dispatches, First Mate returns, and worker resumes automatically stamp a captain OptChat message anchor (`captainMsgId` / `[Captain chat anchor: #N]`): the captain's exact archived card answer (`answerAnchor`) when resuming from a card reply or decision in the current handoff, otherwise the captain's most recent `user` message in First Mate's OptChat (skipping First Mate lines). Resumed workers are instructed to call `captain_zoom(N, 1)` before acting if they have not already read that message, without automatic excerpt injection.
 - Dreamer has its own custom instructions charter (`charters/dreamer.md`, editable in Settings -> Memory) applied to both proactive runs and memory synthesis, plus its own `"dreamer"` OptChat scope recording checkpoints and alerts across runs.
 
+#### Native Reason Network
+
+At startup, `FLEET_REASON_NETWORK_BIN` in the Fleet process environment selects the executable directly. If it is set but does not resolve to an executable, Fleet does not fall back. Otherwise discovery applies only when the runtime uses the home resolved from `FLEET_HOME` (or `~/.fleet-v4` if unset). Fleet checks `REASON_NETWORK_BIN_DIR` for `reason-network` first, resolving a relative directory against the OS user's home, then checks `~/.reason/bin/reason-network` and `~/.local/bin/reason-network` in that order.
+
+If MCP discovery succeeds, First Mate receives the native server instructions and loads the server's tools on demand through `tool_search`. Workers and Dreamer do not receive the integration. Fleet uses Reason's Pi hooks to announce idle and busy presence, check for mail after tools and while idle, and end the session on orderly shutdown.
+
+Mail received during a turn can steer that turn. Idle mail and mail that could not be placed into an active turn go through Fleet's durable wake inbox without Jev screening. Fleet applies its usual secret scrubbing but does not truncate Reason wake notes or rewrite card references inside them. Reason messages are not captain inputs.
+
 ### 2. Workers & Mate-Authorized Delivery
 - Workers run in isolated Git worktrees (local or over SSH) with [dependency reuse](#worktree-provisioning), project startup scripts, and write-only project/global secrets scrubbed from all outputs.
 - **Bash execution & timeout policy (`src/harness/bashTool.ts`)**: Fleet separates non-destructive yielding, destructive hard kills, and stdin hang detection across both local and SSH executions. `bash` defaults to a **120s** hard process-group kill (model-controllable up to **86,400s**), yields non-destructively with a `jobId` on **60s silent idle** (when timeout is omitted) or at the **prompt-cache window** (**260s** Anthropic / **270s** other providers) clamped to the worker's remaining lease minus a 60s finalization reserve, and runs with closed stdin (`/dev/null`) + non-interactive env defaults and interactive-prompt / TTY-wait diagnostics. Agents continue waiting (`bash({ jobId })`), extend deadlines (`timeout`), or stop jobs (`kill: true`); live jobs are cleaned up automatically on conversation exit or Fleet shutdown.
@@ -51,7 +59,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 
 ### 5. Jev Decision Layer & Full-Context Wake Screening
 - Default classifier: `jev-latest` (TypeSafe System One), with automatic fallback to large-context OpenCode classifiers (`google/gemini-decision-1`, `openai/gpt-6-luna-decisions`) and finally routed LLM closed-set fallback.
-- Terminal handoffs (captain replies, worker `ready-to-merge`/`regressed`/`done`/`blocked`/`needs-decision`/`failed`/`stopped`, Dreamer alerts) always wake First Mate.
+- Terminal handoffs (captain replies, worker `ready-to-merge`/`regressed`/`done`/`blocked`/`needs-decision`/`failed`/`stopped`, Dreamer alerts) always wake First Mate. See also [Reason message delivery](#native-reason-network).
 - Routine/background wakes (`merged`, `worker.no_progress`, etc.) are screened by Jev with the mate's full live OptChat view, recent verbatim messages, and open cards (`wake` | `ignore` | `unclear`, failing open to `wake`).
 - A periodic stale-held-card sweep asks Jev whether a held card was dropped or is intentionally waiting, resurfacing dropped balls automatically.
 

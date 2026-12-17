@@ -20,6 +20,10 @@ A finished reply with activity has a collapsed **Thinking** row you can open. It
 
 Saved chat can load even when live updates have not connected yet. When live updates reconnect, Fleet refreshes the open conversation to pick up missed messages.
 
+## Reason Network
+
+To let First Mate work with your Reason teammates, install and configure [Reason Network](https://github.com/reason-machines/reason-network) for the OS user that runs Fleet, then restart Fleet. Ask First Mate in chat to find a teammate or send them a message. Fleet works without Reason if it isn't installed. See [native discovery and message delivery](SPEC.md#native-reason-network) for custom installations and how replies reach First Mate.
+
 ## Local code review
 
 Put `no-mistakes` and a supported review agent on the worker PATH on each machine. Check `no-mistakes doctor` for a passing gate validation and configure a Git author and committer identity. Fleet does not install credentials or change your model settings.
