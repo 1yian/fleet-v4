@@ -390,7 +390,12 @@ try {
   const jumpToLatest = page.getByRole("button", { name: "Jump to latest" });
   await page.getByText("Check 35", { exact: true }).waitFor({ state: "attached" });
   for (const annotate of [true, false]) {
-    await openZone.evaluate((button) => button.scrollIntoView({ block: "center", behavior: "instant" }));
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".fleet-chat .overflow-y-auto.overscroll-y-none")!;
+      return el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+    });
+    await transcript.hover();
+    await page.mouse.wheel(0, -10_000);
     await jumpToLatest.waitFor();
     await openZone.click();
     await modal.getByText("Choose a zone").waitFor();
