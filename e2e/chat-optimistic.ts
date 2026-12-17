@@ -94,6 +94,7 @@ try {
     const addListener = EventSource.prototype.addEventListener as (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => void;
     EventSource.prototype.addEventListener = function (this: EventSource, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
       if (type !== "fleet" || typeof listener !== "function") return addListener.call(this, type, listener, options);
+      Object.assign(window, { reopenChat: () => this.dispatchEvent(new Event("open")) });
       return addListener.call(this, type, (event: Event) => {
         const parsed = JSON.parse((event as MessageEvent<string>).data) as { type: string; data: { stream?: { startedAt?: number }; message?: { role?: string } } };
         if (parsed.type === "chat.message" && tracked.holdRows && parsed.data.message?.role === "user") tracked.heldRows.push(() => listener.call(this, event));
@@ -105,6 +106,7 @@ try {
   await page.addInitScript((marker) => {
     const fetchFromServer = window.fetch;
     let chatFetches = 0;
+    Object.assign(window, { historyReads: () => chatFetches });
     window.fetch = (async (url: Parameters<typeof fetch>[0], options?: RequestInit) => {
       const index = typeof url === "string" && url.startsWith("/api/chats/firstmate?") ? ++chatFetches : 0;
       const response = await fetchFromServer(url, options);
@@ -120,6 +122,10 @@ try {
   }, archived);
   await page.goto(url);
   await reached(initialSnapshot.promise, "the initial history request");
+  await composer.waitFor();
+  await frames(page);
+  assert.equal(await page.evaluate(() => (window as typeof window & { historyReads(): number }).historyReads()), 1, "boot reads history once");
+  await page.evaluate(() => (window as typeof window & { reopenChat(): void }).reopenChat());
   await reached(resyncSnapshot.promise, "the connection history resync");
   await attach(page, "release.txt");
   const firstPost = await delayPost(page, matePath);

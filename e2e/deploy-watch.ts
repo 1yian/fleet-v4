@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createFleetInstance } from "../src/cli.ts";
@@ -369,18 +369,23 @@ done
         const unsubscribe = app.runtime.bus.subscribe((event) => {
           if (event.type === "card.entry" && event.data.cardId === task.id && app.runtime.cards.listEntries(task.id).some(e => e.text.startsWith("Base checkout not updated:"))) completed.resolve();
         });
-        const deployment = mode === "clean" ? watch(fixture.root, (_event, file) => {
-          if (file === "live-version" && readFileSync(deployedFile, "utf8").trim() !== before) completed.resolve();
-        }) : undefined;
+        let deployment: ReturnType<typeof setInterval> | undefined;
         let reported: Awaited<ReturnType<typeof run>>;
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           reported = await run(task.id);
+          if (mode === "clean") {
+            const target = reported.watch?.commit;
+            assert.ok(target && target !== before);
+            deployment = setInterval(() => {
+              if (readFileSync(deployedFile, "utf8").trim() === target) completed.resolve();
+            }, 25);
+          }
           if (mode === "other") await app.runtime.stop();
           else await Promise.race([completed.promise, new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error(`Checkout refresh did not finish for ${mode}`)), 15_000); })]);
         } finally {
           clearTimeout(deadline);
-          deployment?.close();
+          clearInterval(deployment);
           unsubscribe();
           if (existsSync(offline)) renameSync(offline, source);
         }

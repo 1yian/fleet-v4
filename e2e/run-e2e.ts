@@ -755,8 +755,8 @@ async function launchFastFixture() {
 async function run() {
   if (SHOTS) { mkdirSync(SHOTS_DIR, { recursive: true }); console.log(`Screenshots: ${SHOTS_DIR}`); }
   console.log(`[1/6] Booting demo repo, Fleet v4 server & Chrome (${LIVE ? "live" : "fast"}${SHOTS ? "+shots" : ""})...`);
-  const [build] = await Promise.all([runCmd(["bun", "run", "build:web"], REPO_ROOT), setupDemoRepo()]);
-  assert(build.exitCode === 0, `Web build failed (${build.exitCode}):\n${build.stdout}${build.stderr}`);
+  const [build] = await Promise.all([process.argv.includes("--web-built") ? undefined : runCmd(["bun", "run", "build:web"], REPO_ROOT), setupDemoRepo()]);
+  if (build) assert(build.exitCode === 0, `Web build failed (${build.exitCode}):\n${build.stdout}${build.stderr}`);
 
   const piTiersPath = join(E2E_ROOT, "pi-tiers.json");
   const initialPiTiers = {

@@ -125,7 +125,14 @@ export function App() {
     setHasEarlier((p) => ({ ...p, [mateId]: res.hasEarlier }));
     setChatHistory((p) => ({ ...p, [mateId]: { messages: [...res.messages.filter((m) => !p[mateId]?.messages.some((row) => row.id === m.id)), ...(p[mateId]?.messages ?? [])] } }));
   }, [loadMateChat]);
-  useEffect(() => { if (view.kind === "chat") void loadMateChat(view.mateId); }, [view, loadMateChat]);
+  useEffect(() => {
+    if (view.kind !== "chat") return;
+    if (generation.current) { void loadMateChat(view.mateId); return; }
+    const fallback = window.setTimeout(() => {
+      if (!generation.current && !chatRequests.current[view.mateId] && snapshotGen.current[view.mateId] === undefined) void loadMateChat(view.mateId);
+    }, 500);
+    return () => window.clearTimeout(fallback);
+  }, [view, loadMateChat]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
@@ -183,6 +190,10 @@ export function App() {
         }
         schedule();
       } catch {}
+    };
+    es.onerror = () => {
+      const current = activeView.current;
+      if (!opened && current.kind === "chat" && !chatRequests.current[current.mateId] && snapshotGen.current[current.mateId] === undefined) void loadMateChat(current.mateId);
     };
     es.onopen = () => {
       generation.current++; appliedSeq.current = {}; streamBaseline.current = {}; fallbackOrder.current = {};
