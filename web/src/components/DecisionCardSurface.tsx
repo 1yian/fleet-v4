@@ -54,7 +54,22 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
   const held = isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
   useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
-  const uiState = cardUiState(card, draft);
+  const program = card.cardUi?.openui;
+  const loadReview = Boolean(!held && program && promptId);
+  const [review, setReview] = useState<Awaited<ReturnType<typeof api.getCardReview>> | null>();
+  useEffect(() => {
+    if (!loadReview) return;
+    const request = new AbortController();
+    void api.getCardReview(card.id, request.signal).then(
+      (result) => { if (!request.signal.aborted) setReview(result); },
+      () => { if (!request.signal.aborted) setReview(null); },
+    );
+    return () => request.abort();
+  }, [loadReview, card.id, program]);
+  const matchingReview = review && review.promptId === promptId && review.openui === program;
+  const answer = matchingReview ? review.submittedState : undefined;
+  const reviewStatus = held ? undefined : !loadReview ? "Read only" : review === undefined ? "Loading saved answer..." : !matchingReview ? "Saved answer unavailable" : answer ? "Already answered" : "Read only";
+  const uiState = held ? cardUiState(card, draft) : answer ?? card.cardUi?.uiState;
   const edit = (patch: Record<string, unknown>) => {
     if (!held) return;
     const id = nextFormEditId();
@@ -111,7 +126,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     },
     secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
   } : {}}>
-    <OpenUiSurface response={response} uiState={uiState} onStateChange={edit} managedState
+    <OpenUiSurface reviewStatus={reviewStatus} response={response} uiState={uiState} onStateChange={edit} managedState
       pins={{ pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }}
       frame={frame} onReply={held ? send : undefined} footer={(pins, snapshot) => <>
         {held && <>

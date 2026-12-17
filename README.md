@@ -41,7 +41,7 @@ In **Settings > Sources**, give a source a name and describe the account, CLI co
 
 ## Captain decisions
 
-Decision answers are saved on the card and sent to First Mate. If chat storage or model access is unavailable when Fleet accepts an answer, restore access and restart Fleet to resume delivery. Fleet retries a rejected provider request only when the durable record shows it was not processed.
+Decision answers are saved on the card and sent to First Mate. See [Submitting and reviewing decisions](docs/openui.md#submitting-and-reviewing-decisions) for how this works in the web app. If chat storage or model access is unavailable when Fleet accepts an answer, restore access and restart Fleet to resume delivery. Fleet retries a rejected provider request only when the durable record shows it was not processed.
 
 ## Worker delivery and mate-authorized merging
 

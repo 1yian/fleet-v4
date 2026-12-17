@@ -44,6 +44,8 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
       if (text === "Show the conditional") return fauxAssistantMessage('$show = true\nroot = $show ? Title("Conditional ready") : Title("Conditional waiting")');
       if (text === "Show the release review") return fauxAssistantMessage(`root = Col([Markdown("Here is the live release review."), CardEmbed(${JSON.stringify(cardId)})])`);
       if (text.startsWith("Use this reviewer count") || text.startsWith("Captain message from card ")) {
+        if (text.includes("Confirm zone")) return fauxAssistantMessage(markdownOpenUi("Zone confirmed."));
+        if (text.includes("Explain this zone")) return fauxAssistantMessage(markdownOpenUi("Zone feedback noted."));
         seen.push(text);
         return fauxAssistantMessage(markdownOpenUi("Received and recorded."));
       }
@@ -232,6 +234,10 @@ try {
   const plan = page.locator("details").filter({ hasText: "Approved Plan" });
   await plan.locator("summary").click();
   await plan.getByText("Approved selections").waitFor();
+  await plan.getByText("Already answered").waitFor();
+  assert(await plan.locator('input[type="radio"]').nth(1).isChecked());
+  assert(await plan.getByText("Confirm release").isDisabled());
+  await plan.locator("video").evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); el.pause(); });
   assert.equal(await plan.getByRole("button", { name: "Expand" }).count(), 0, "Approved plans stay inline");
   const secretProgram = 'root = Col([Markdown("Paste the deployment token."), SecretInput("global", "DEMO_INPUT", "Deployment token")])';
   const secretEmitted = await runtime.executeAxi(token, ["card", "create", "--title", "Deployment token", "--ask", "--openui", secretProgram]);
@@ -371,6 +377,146 @@ try {
   writeFileSync(bare, 'root = Col([Markdown("An extensionless program file.")])');
   const fromBare = await runtime.executeAxi(token, ["card", "create", "--title", "Extensionless program", "--ask", "--file", bare]);
   assert.equal(fromBare.exitCode, 0, "A readable program file is validated by content, not by its suffix");
+  const zone = runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Deployment zone", body: "Select a zone." });
+  runtime.cards.hold(zone.id, "captain", { by: "firstmate", cardUi: {
+    uiState: {}, openui: '$zone = ""\n$left = 30\nroot = Col([Title("Choose a zone"), RadioGroup($zone, ["East", "West"], "Zone", "pills"), Timer($left, "Review timer"), Button("Confirm zone"), Pressable([Text("Zone shortcut"), Button("Zone details", @OpenUrl("https://example.invalid/notes"))], @Set($zone, "East"))])',
+  } });
+  const checkpoints = Array.from({ length: 36 }, (_, i) => [`Check ${i}`, "Ready"]);
+  runtime.getChatHistory("firstmate").push({ id: "zone-review", mateId: "firstmate", role: "assistant", ts: Date.now(), text: `root = Col([CardEmbed("${zone.id}"), Table(["Check", "Status"], ${JSON.stringify(checkpoints)})])` });
+  await page.goto(url);
+  const openZone = page.getByRole("article", { name: zone.title }).getByRole("button", { name: "Open" });
+  const modal = page.getByRole("dialog", { name: zone.title });
+  const transcript = page.locator(".fleet-chat .overflow-y-auto.overscroll-y-none");
+  const jumpToLatest = page.getByRole("button", { name: "Jump to latest" });
+  await page.getByText("Check 35", { exact: true }).waitFor({ state: "attached" });
+  for (const annotate of [true, false]) {
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".fleet-chat .overflow-y-auto.overscroll-y-none")!;
+      return el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+    });
+    await transcript.hover();
+    await page.mouse.wheel(0, -10_000);
+    await jumpToLatest.waitFor();
+    await openZone.click();
+    await modal.getByText("Choose a zone").waitFor();
+    assert(await transcript.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight > 47), "The open card must leave the chat detached before submission");
+    if (annotate) {
+      await modal.getByRole("switch", { name: "Annotate" }).click();
+      await modal.getByText("Choose a zone").click();
+      await page.getByRole("textbox", { name: "Annotation comment" }).fill("Explain this zone");
+      await page.getByRole("button", { name: "Add pin" }).click();
+      await modal.getByRole("button", { name: "Send", exact: true }).click();
+    } else {
+      await modal.getByText("West").click();
+      await modal.getByText("Confirm zone").click();
+    }
+    await modal.waitFor({ state: "hidden" });
+    await page.getByText(annotate ? "Zone feedback noted." : "Zone confirmed.").waitFor();
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".fleet-chat .overflow-y-auto.overscroll-y-none")!;
+      return !document.getElementById("root")!.inert && el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+    });
+  }
+  await openZone.click();
+  await modal.getByText("Already answered").waitFor();
+  const assertWestReview = async (surface: typeof modal) => {
+    await surface.getByText("Zone shortcut", { exact: true }).click();
+    const [details] = await Promise.all([context.waitForEvent("page"), surface.getByText("Zone details", { exact: true }).click()]);
+    await details.waitForURL("https://example.invalid/notes");
+    await details.close();
+    assert(await surface.getByRole("radio", { name: "West", checked: true }).isDisabled());
+    assert(await surface.getByRole("radio", { name: "East", checked: false }).isDisabled());
+    const timer = surface.getByRole("timer", { name: "Review timer" });
+    assert(await timer.getByRole("button", { name: "Start" }).isDisabled());
+    assert.equal(await timer.getByText("0:30", { exact: true }).textContent(), "0:30");
+    assert(await surface.getByRole("button", { name: "Confirm zone" }).isDisabled());
+  };
+  await assertWestReview(modal);
+  await modal.getByRole("button", { name: "Inspect" }).click();
+  const inlineZone = page.getByRole("article", { name: zone.title });
+  await inlineZone.getByText("Already answered").waitFor();
+  await assertWestReview(inlineZone);
+
+  const cardUrl = `${url}/api/cards/${zone.id}`;
+  const reviewUrl = `${cardUrl}/summary?review=1`, fleetPage = { Referer: `${url}/` };
+  const reviewResponse = await context.request.get(reviewUrl, { headers: fleetPage });
+  assert.equal(reviewResponse.status(), 200);
+  assert.equal(reviewResponse.headers()["access-control-allow-origin"], undefined);
+  assert.deepEqual((await reviewResponse.json()).submittedState, { $zone: "West", $left: 30 });
+  for (const headers of [undefined, { Origin: "http://elsewhere.invalid", ...fleetPage }]) {
+    const denied = await context.request.get(reviewUrl, { headers });
+    assert.equal(denied.status(), 403);
+    assert.equal(denied.headers()["access-control-allow-origin"], undefined);
+  }
+  for (const path of ["", "?review=1", "/summary", "/diff", "/worker-logs"]) {
+    const response = await context.request.get(`${cardUrl}${path}`);
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).submittedState, undefined);
+  }
+
+  for (const query of ["review", "review=", "review=0", "review=other"]) {
+    const response = await context.request.get(`${cardUrl}/summary?${query}`);
+    assert.equal(response.status(), 200);
+    const summary = await response.json();
+    assert.equal(summary.card.title, "Deployment zone");
+    assert.equal(summary.submittedState, undefined);
+  }
+
+  runtime.cards.addEntry(zone.id, { by: "firstmate", kind: "reply", text: "Zone review transcript retained." });
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: (request) => {
+    const { pathname, search } = new URL(request.url);
+    return fetch(`${url}${pathname}${search}`, { headers: request.headers, signal: request.signal });
+  } });
+  const proxiedPage = await context.newPage();
+  try {
+    await proxiedPage.goto(proxy.url.href);
+    await proxiedPage.getByRole("article", { name: zone.title }).getByRole("button", { name: "Open" }).click();
+    const proxiedModal = proxiedPage.getByRole("dialog", { name: zone.title });
+    await proxiedModal.getByText("Saved answer unavailable", { exact: true }).waitFor();
+    await proxiedModal.getByRole("button", { name: "Inspect" }).click();
+    await proxiedPage.getByRole("article", { name: zone.title }).getByText("Saved answer unavailable", { exact: true }).waitFor();
+    await proxiedPage.getByText("Zone review transcript retained.", { exact: true }).waitFor();
+  } finally {
+    await proxiedPage.close();
+    proxy.stop(true);
+  }
+
+  const planned = await runtime.executeAxi(token, ["card", "dispatch", zone.id]);
+  assert.equal(planned.exitCode, 0, planned.stdout);
+  const reaskZone = async () => {
+    const result = await runtime.executeAxi(token, ["card", "ask", zone.id, "--force-ask"]);
+    assert.equal(result.exitCode, 0, result.stdout);
+  };
+  await reaskZone();
+  await page.goto(url);
+  await openZone.click();
+  await modal.getByText("East", { exact: true }).click();
+  await modal.getByText("Confirm zone", { exact: true }).click();
+  await modal.waitFor({ state: "hidden" });
+  await openZone.click();
+  await modal.getByText("Already answered").waitFor();
+  assert(await modal.locator('input[type="radio"]').first().isChecked());
+  await modal.getByRole("button", { name: "Inspect" }).click();
+  await inlineZone.getByText("Already answered").waitFor();
+  assert(await inlineZone.locator('input[type="radio"]').first().isChecked());
+  const zonePlan = page.locator("details").filter({ hasText: "Approved Plan" });
+  await zonePlan.locator("summary").click();
+  await zonePlan.getByText("Already answered").waitFor();
+  await assertWestReview(zonePlan);
+
+  await reaskZone();
+  const canceled = await context.request.post(`${cardUrl}/cancel`, { data: { reason: "No new zone needed" } });
+  assert.equal(canceled.status(), 200);
+  const canceledReview = await context.request.get(reviewUrl, { headers: fleetPage });
+  assert.equal(canceledReview.status(), 200);
+  assert.equal((await canceledReview.json()).submittedState, undefined);
+  await page.goto(url);
+  await openZone.click();
+  await modal.getByText("Read only", { exact: true }).waitFor();
+  assert.equal(await modal.locator('input[type="radio"]:checked').count(), 0);
+  await modal.getByRole("button", { name: "Inspect" }).click();
+  await inlineZone.getByText("Read only", { exact: true }).waitFor();
+  assert.equal(await inlineZone.locator('input[type="radio"]:checked').count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, attachment images, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {
