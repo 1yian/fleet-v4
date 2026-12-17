@@ -90,31 +90,31 @@ try {
   const account: AccountStatus = { id: "fixture", family: "openai", name: "Fixture account", preferred: false, paused: false,
     status: "Needs sign-in", allowance: null, remainingPercent: null, lastUsed: null, authType: "oauth", healthy: false,
     cooldownUntil: null, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 };
-  let repaired = false;
-  runtime.router.getAccountStatuses = async () => {
-    if (repaired) return [{ ...account, status: "Ready", healthy: true }];
-    observed.resolve();
-    await release.promise;
-    return [account];
-  };
+  runtime.router.getAccountStatuses = async () => [account];
   const diagnosticsReport = async (query = "", timeout = 30_000) => {
     const response = await fetch(`${url}/api/diagnostics${query}`, { signal: AbortSignal.timeout(timeout) });
     assert(response.ok, `Diagnostics returned ${response.status}`);
     return ((await response.json()) as { diagnostics: DiagnosticsReport }).diagnostics;
   };
+  const warningReport = await diagnosticsReport("?probe=true");
+  runtime.router.getAccountStatuses = async () => {
+    observed.resolve();
+    await release.promise;
+    return [account];
+  };
   const first = diagnosticsReport("?probe=true");
-  let warningReport: DiagnosticsReport, reader: Promise<DiagnosticsReport> | undefined;
+  let reader: Promise<DiagnosticsReport> | undefined;
   try {
     await Promise.race([observed.promise, first.then(() => { throw Error("The first check was not held"); })]);
     reader = diagnosticsReport();
-    repaired = true;
+    runtime.router.getAccountStatuses = async () => [{ ...account, status: "Ready", healthy: true }];
     const second = await diagnosticsReport("?probe=true", 12_000);
     assert(!second.issues.some((issue) => issue.id === "auth-signin-fixture"));
   } finally {
     release.resolve();
     try {
       const [report, joined] = await Promise.all([first, reader]);
-      warningReport = report;
+      assert(!report.issues.some((issue) => issue.id === "auth-signin-fixture"), "The slower Re-check must not report a superseded warning");
       assert(!joined?.issues.some((issue) => issue.id === "auth-signin-fixture"));
     } finally { runtime.router.getAccountStatuses = getAccounts; }
   }
@@ -187,7 +187,7 @@ try {
     runtime.cards.updateCard(archived.id, { cardUi: { openui: 'root = Col([Markdown("Rollout verified"), Markdown("Updated details")])' } });
     await modal.getByText("Updated details").waitFor();
     await load.fulfill({ response: oldDetail });
-    const applied = page.waitForRequest("**/api/diagnostics");
+    const applied = page.waitForResponse("**/api/bootstrap");
     await board.fulfill({ response: oldBoard });
     await applied;
     await modal.getByText("Updated details").waitFor();
@@ -263,11 +263,21 @@ try {
     await page.getByText("Checking Fleet health...", { exact: true }).waitFor();
     await knownWarning.waitFor();
     await sidebar.getByTitle("Last known health issues", { exact: true }).waitFor();
+    const resync = page.waitForResponse("**/api/bootstrap");
+    runtime.bus.publish("config.updated", { kind: "charter" });
+    await resync;
     const repairedReport = await recheckRoute.fetch();
     assert(repairedReport.ok());
     await recheckRoute.fulfill({ response: repairedReport });
     await knownWarning.waitFor({ state: "hidden" });
     await page.getByText("No projects added yet").waitFor();
+    await page.route("**/api/bootstrap", (route) => route.fulfill({ status: 503 }), { times: 1 });
+    await page.route("**/api/diagnostics", serveWarning);
+    const failedBoard = page.waitForResponse("**/api/bootstrap");
+    runtime.bus.publish("config.updated", { kind: "repo" });
+    assert.equal((await failedBoard).status(), 503);
+    await knownWarning.waitFor();
+    await sidebar.getByTitle("Health issues", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
   runtime.cards.close();

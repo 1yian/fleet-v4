@@ -71,7 +71,7 @@ export class DiagnosticsEngine {
     }
     return promise.then((report) => {
       if (config !== this.deps.configStore.get()) return this.current(probe);
-      if (!probe && (this.pending || this.lastReport !== report || this.reportWrites !== this.writes)) return this.current();
+      if (this.pending || this.lastReport !== report || this.reportWrites !== this.writes) return this.current();
       return report;
     });
   }

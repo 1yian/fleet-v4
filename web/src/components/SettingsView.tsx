@@ -26,8 +26,6 @@ export function SettingsView(props: Props) {
   const { initialTab = "general", data, projectId } = props;
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
-  const { onCheck } = props;
-  useEffect(() => { if (tab === "general" || tab === "machines" || tab === "projects") void onCheck(); }, [tab, onCheck]);
   return <PageFrame title="Settings">
     <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-4 sm:px-7 py-5 sm:py-7 flex flex-col md:flex-row gap-5 md:gap-10">
       <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 grid grid-cols-2 min-[370px]:grid-cols-3 sm:grid-cols-4 md:flex md:flex-col gap-1.5 md:gap-1">

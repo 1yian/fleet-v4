@@ -56,23 +56,26 @@ export function App() {
 
   const [diagnostics, setDiagnostics] = useState<DiagnosticsReport>();
   const [diagnosticsCheck, setDiagnosticsCheck] = useState<DiagnosticsCheck>("checking");
-  const checkRequest = useRef(0);
+  const checkRequest = useRef<{ probe: boolean } | null>(null);
   const checkDiagnostics = useCallback(async (probe = false) => {
-    const id = ++checkRequest.current;
+    if (!probe && checkRequest.current?.probe) return;
+    const request = checkRequest.current = { probe };
     setDiagnosticsCheck("checking");
     try {
       const result = await api.diagnostics(probe);
-      if (id === checkRequest.current) { setDiagnostics(result.diagnostics); setDiagnosticsCheck("current"); }
-    } catch { if (id === checkRequest.current) setDiagnosticsCheck("failed"); }
+      if (request === checkRequest.current) { setDiagnostics(result.diagnostics); setDiagnosticsCheck("current"); }
+    } catch { if (request === checkRequest.current) setDiagnosticsCheck("failed"); }
+    finally { if (request === checkRequest.current) checkRequest.current = null; }
   }, []);
 
   const snapshotRequest = useRef(0);
   const refreshBootstrap = useCallback(async () => {
     const reqId = ++snapshotRequest.current; patches.current = [];
     try {
-      const b = await api.bootstrap();
-      if (reqId !== snapshotRequest.current) return;
+      const board = api.bootstrap();
       void checkDiagnostics();
+      const b = await board;
+      if (reqId !== snapshotRequest.current) return;
       setData((patches.current ?? []).reduce(patchBoard, b)); patches.current = null; setError(null); setRefreshTick((t) => t + 1); setBoardUpdatedAt(Date.now()); setBoardRefreshFailed(false);
     } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setBoardRefreshFailed(true); setError(errorMessage(err)); } }
   }, [checkDiagnostics]);
@@ -175,9 +178,8 @@ export function App() {
         }
         if (parsed.type === "worker.log") { if (activeView.current.kind === "card" && activeView.current.cardId === parsed.data.cardId) setRefreshTick((t) => t + 1); return; }
         if (parsed.type === "config.updated") {
-          checkRequest.current++;
-          setDiagnosticsCheck("checking");
           if (parsed.data["kind"] === "charter") setCharterRevision((v) => v + 1);
+          else { checkRequest.current = null; setDiagnosticsCheck("checking"); }
         }
         schedule();
       } catch {}
