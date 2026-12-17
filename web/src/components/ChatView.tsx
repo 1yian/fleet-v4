@@ -515,31 +515,21 @@ export function ChatView(p: ChatProps) {
     }
   }, [mateId, onSend, retryClientId, p.streamKey, jumpToLatest, isEmpty]);
   const draftComposer = useComposerDraft(composerKey);
-  const submitDraft = (text: string) => {
-    const sent = draftComposer.getSnapshot();
-    if (!canCompose || sent.uploading || (!text.trim() && !sent.files?.length)) return;
+  const submitDraft = (text: string, source: "draft" | "voice" = "draft") => {
+    const sent = draftComposer.getSnapshot(), dictated = source === "voice";
+    if (!canCompose || (!dictated && (sent.uploading || (!text.trim() && !sent.files?.length)))) return;
     if (onReviewDraft) {
-      if (text !== sent.text && !draftComposer.setDraft(text, sent)) return;
+      if (dictated) draftComposer.appendTranscript(text);
+      else if (text !== sent.text && !draftComposer.setDraft(text, sent)) return;
       setSendError(undefined);
       onReviewDraft();
       return;
     }
-    if (!draftComposer.setDraft("", sent, { files: [], error: undefined })) return;
+    if (!dictated && !draftComposer.setDraft("", sent, { files: [], error: undefined })) return;
     setSendError(undefined);
-    void submit(text.trim(), sent.files).catch((err) => {
-      draftComposer.restoreFailedSend(sent);
-      setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
-    });
-  };
-  const sendVoice = (text: string) => {
-    setSendError(undefined);
-    if (onReviewDraft) {
-      draftComposer.appendTranscript(text);
-      onReviewDraft();
-      return;
-    }
-    void submit(text).catch((err) => {
-      draftComposer.appendTranscript(text);
+    void submit(dictated ? text : text.trim(), dictated ? undefined : sent.files).catch((err) => {
+      if (dictated) draftComposer.appendTranscript(text);
+      else draftComposer.restoreFailedSend(sent);
       setSendError(sendFailureMessage(err, "Message not sent. Your draft is ready to resend."));
     });
   };
@@ -567,7 +557,7 @@ export function ChatView(p: ChatProps) {
     },
     onCancel: async () => stopChat?.(),
   });
-  const composer = <ChatComposer key={composerKey} composer={draftComposer} runtime={runtime} label={p.composerLabel ?? "Message " + p.mateName} busy={busy} submit={submitDraft} sendVoice={sendVoice} notice={sendError} />;
+  const composer = <ChatComposer key={composerKey} composer={draftComposer} runtime={runtime} label={p.composerLabel ?? "Message " + p.mateName} busy={busy} submit={submitDraft} sendVoice={(text) => submitDraft(text, "voice")} notice={sendError} />;
   return <AssistantRuntimeProvider runtime={runtime}><FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><ThreadPrimitive.Root {...(canCompose && attachmentEvents(draftComposer.upload))} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>

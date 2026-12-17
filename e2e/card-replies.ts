@@ -736,22 +736,13 @@ try {
   })()`);
   const deliveredState = (cardId: string, state: string) => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(cardId)} `) && text.includes(`Interactive state: {"$target":"${state}"}`));
   const refreshedTitle = "Review the updated target", refreshedLabel = "Confirm updated target", reviewText = "Go with the reviewed target";
-  const refreshedCard = fixture.runtime.cards.create({ mate: "firstmate", title: refreshedTitle, body: "Confirm the updated target.", state: "held", holder: "captain", cardUi: targetUi(refreshedLabel) });
-  const activeTarget = (label: string) => `Array.from(document.querySelectorAll('[role=dialog] button[aria-checked="true"]')).some(b => b.innerText.trim() === ${JSON.stringify(label)})`;
-  await openDetail(refreshedTitle, refreshedLabel);
-  await page.waitFor(activeTarget("staging"), "The original staging selection is visible");
-  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
-  const refreshedPreview = "The release target changed in another session.";
-  const updatedTarget = fixture.runtime.cards.updateCardUi(refreshedCard.id, { uiState: { $target: "production" }, summary: refreshedPreview });
-  assert.equal(updatedTarget?.cardUi?.promptId, refreshedCard.cardUi?.promptId, "The refresh updates the same prompt");
-  await page.waitForText(refreshedPreview);
+  const refreshedCard = fixture.runtime.cards.create({ mate: "firstmate", title: refreshedTitle, body: "Confirm the updated target.", state: "held", holder: "captain", cardUi: {
+    uiState: {}, openui: choices([refreshedLabel], 'root = Col([SegmentedControl($target, ["staging", "production"], true)])'),
+  } });
+  const productionSelected = `Array.from(document.querySelectorAll('[role=dialog] button[aria-checked="true"]')).some(b => b.innerText.trim() === "production")`;
+  await inspect(refreshedTitle);
   const detailComposer = 'textarea[aria-label="Send decision to First Mate"]';
   await page.fill(detailComposer, reviewText);
-  await page.pressEnter(detailComposer);
-  await page.waitFor(activeTarget("production"), "Enter opens review with the refreshed production selection");
-  assert.equal(await page.eval(`document.querySelector('[role=dialog] [aria-label="Decision reply"]').value`), reviewText);
-  assert.equal(fixture.runtime.cards.listEntries(refreshedCard.id).filter((entry) => entry.by === "captain").length, 0, "Production is not approved until reviewed");
-  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
   const dictatedText = "after the backup";
   await page.eval(`(() => {
     window.nativeFetch ??= window.fetch;
@@ -769,11 +760,20 @@ try {
   })()`);
   await page.clickSelector('main button[aria-label="Dictate message"]');
   await page.waitForSelector('main button[aria-label="Send dictated message"]');
+  const refreshedPreview = "The release target changed in another session.";
+  const updatedTarget = fixture.runtime.cards.updateCardUi(refreshedCard.id, { uiState: { $target: "production" }, summary: refreshedPreview });
+  assert.equal(updatedTarget?.cardUi?.promptId, refreshedCard.cardUi?.promptId, "The refresh updates the prompt being recorded for");
+  await page.waitForText(refreshedPreview);
   await page.clickSelector('main button[aria-label="Send dictated message"]');
   const reviewedReply = `${reviewText} ${dictatedText}`;
-  await page.waitFor(`document.querySelector('[role=dialog] [aria-label="Decision reply"]')?.value === ${JSON.stringify(reviewedReply)}`, "Dictated send opens review and preserves the existing reply");
+  await page.waitFor(productionSelected, "Dictated send opens review with the selection that arrived during recording");
+  assert.equal(await page.eval(`document.querySelector('[role=dialog] [aria-label="Decision reply"]').value`), reviewedReply);
   await page.eval("window.fetch = window.nativeFetch; delete navigator.mediaDevices.getUserMedia;");
   assert.equal(fixture.runtime.cards.listEntries(refreshedCard.id).filter((entry) => entry.by === "captain").length, 0, "Dictating does not bypass review");
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
+  await page.pressEnter(detailComposer);
+  await page.waitFor(productionSelected, "Enter also opens review with the refreshed selection");
+  assert.equal(await page.eval(`document.querySelector('[role=dialog] [aria-label="Decision reply"]').value`), reviewedReply);
   await page.clickText('[role=dialog] button[type=submit]', "Send");
   await waitUntil(() => deliveredState(refreshedCard.id, "production"), "Only the dialog sends the reviewed production selection");
   assert.deepEqual(fixture.runtime.cards.listEntries(refreshedCard.id).filter((entry) => entry.by === "captain").map(({ kind, text }) => ({ kind, text })), [{ kind: "decision", text: reviewedReply }]);
