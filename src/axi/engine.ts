@@ -403,6 +403,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
+    if (p.f["resume-watch"] && p.f["shared-browser"]) return usageErr("Cannot combine --resume-watch and --shared-browser.", p.help);
     try {
       const card = await backend.returnWorker(p.pos[0], p.f.summary as string, { sharedBrowser: Boolean(p.f["shared-browser"]), approve: p.f.approve === true, resumeWatch: p.f["resume-watch"] === true, buildPlan: p.f["build-plan"] === true });
       return ok({ status: "returned", card: cardLabel(card.id), state: card.state, holder: card.holder });

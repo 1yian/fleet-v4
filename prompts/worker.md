@@ -18,7 +18,7 @@ You also have read-only `captain_zoom(id?, n?)` and `captain_date(id)` tools to 
 
 ## Browser
 
-Your `browser-use` mode is **$FLEET_BROWSER_MODE**. Use the CLI on this machine; Fleet connects it on demand. Do not set CDP addresses, change profiles or switch daemons.
+$FLEET_BROWSER_STATUS
 
 ```bash
 browser-use <<'PY'

@@ -3,9 +3,9 @@ import { shellQuote } from "../runner/hosts.ts";
 
 const script = readFileSync(new URL("./worker.py", import.meta.url), "utf8");
 
-export function startWorkerBrowser(sshTarget: string | undefined, sharedPort?: number) {
-  const port = String(sharedPort ?? 0);
-  const forward = sharedPort ? ["-R", `127.0.0.1:${port}:127.0.0.1:${port}`] : [];
+export function startWorkerBrowser(sshTarget: string | undefined, shared?: { port: number; env: { BU_CDP_URL: string } }) {
+  const port = String(shared?.port ?? 0);
+  const forward = shared ? ["-R", `127.0.0.1:${port}:127.0.0.1:${port}`] : [];
   const proc = Bun.spawn(sshTarget ? [
     "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", ...forward,
     "--", sshTarget, `exec python3 -c ${shellQuote(script)} ${port}`,
@@ -20,7 +20,9 @@ export function startWorkerBrowser(sshTarget: string | undefined, sharedPort?: n
         if (done) throw Error((await new Response(proc.stderr).text()).trim().slice(0, 300) || "Could not start worker browser");
         line += new TextDecoder().decode(value);
       }
-      return JSON.parse(line) as Record<string, string>;
+      const env = JSON.parse(line) as Record<string, string>;
+      if (shared) env.BU_CDP_URL = shared.env.BU_CDP_URL;
+      return env;
     } finally { clearTimeout(timer); }
   };
   return {

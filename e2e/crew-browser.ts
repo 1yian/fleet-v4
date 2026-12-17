@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, watch } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { chromium, webkit } from "playwright";
+import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import { bootstrapRemoteHost, shellQuote } from "../src/runner/hosts.ts";
@@ -26,6 +26,9 @@ process.env.FLEET_BROWSER_PROFILE = `${dir}/profile`;
 process.env.FLEET_BROWSER_PORT = port;
 installReviewFixture(join(home, "bin"));
 process.env.REVIEW_HOME = home;
+process.env.BH_RUNTIME_DIR = home;
+process.env.BH_TMP_DIR = home;
+process.env.BH_OWNER_PID = String(process.pid);
 process.env.PATH = `${home}/bin:${process.env.PATH}`;
 new ConfigStore(home).update({ piAuthPath: join(home, "auth.json"), piTiersPath: join(home, "tiers.json") });
 const shots = process.argv[2] || "artifacts/crew-browser";
@@ -59,7 +62,6 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
     return task.next && round === 1 ? shell(task.next) : fauxAssistantMessage("Done.");
   } }),
 });
-const before = process.env.FLEET_BASE_WEB && startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve(process.env.FLEET_BASE_WEB) });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const base = `http://127.0.0.1:${server.port}`;
 const bridge = Bun.spawn(["ssh", "-T", "-o", "ExitOnForwardFailure=yes", ...[site.port, server.port].flatMap(p => ["-R", `127.0.0.1:${p}:127.0.0.1:${p}`]), sshTarget, "echo ready; exec cat >/dev/null"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
@@ -125,16 +127,15 @@ try {
   const check = () => {
     if (["Alpine", "Aspen"].every(key => card(key).state === "done") && profiles.every(p => !existsSync(p))) cleaned.resolve();
   };
-  const watcher = watch(dirname(profiles[0]), check);
-  const unwatch = runtime.bus.subscribe(check);
+  const observation = setInterval(check, 100);
   const timer = setTimeout(() => cleaned.reject(Error(`Isolated cleanup timed out: ${["Alpine", "Aspen"].map(key => `${key}=${card(key).state}`).join(", ")}; remaining profiles: ${profiles.filter(p => existsSync(p)).join(", ")}`)), 25_000);
   try {
     finish.open();
+    check();
     await cleaned.promise;
   } finally {
     clearTimeout(timer);
-    watcher.close();
-    unwatch();
+    clearInterval(observation);
   }
   console.log("PASS: parallel isolated workers kept separate cookies and removed both profiles after reporting done");
   const done = gate("done");
@@ -142,13 +143,14 @@ try {
   assert.match(shared, /journal=signed-in/);
   await tab("Popup").waitFor();
   assert.match(await worker("Contender", cli('print(page_info())'), true), /Browser busy: leased by card/);
-  assert.match(await mate("Challenge lease", cli('print(page_info())')), /Browser busy: leased by card/);
+  assert.match(await mate("Challenge lease", 'curl -sS "$BU_CDP_URL/json/version"'), /Browser busy: leased by card/);
   assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 409);
   done.open();
   await page.getByText("First Mate driving").waitFor();
-  await tab("Popup").waitFor({ state: "detached" });
+  await tab("Shared").waitFor({ state: "detached" });
+  await tab("Popup").waitFor();
   await tab("Original").waitFor();
-  console.log("PASS: other drivers blocked until release; lease cleanup closed the worker popup and preserved its original tab");
+  console.log("PASS: other drivers blocked until release; cleanup closed the explicitly created tab and preserved the ambiguous popup and original tab");
   const peer = { ...local, id: "remote", sshTarget, label: sshTarget, fleetHome: dir };
   assert((await bootstrapRemoteHost(peer)).shimsInstalled);
   remote(initRepo(`${dir}/demo`));
@@ -166,29 +168,18 @@ try {
   await tab("Remote").waitFor();
   await page.getByLabel("Live browser").waitFor();
   assert.equal(await Bun.spawn([process.execPath, "e2e/screenshot.ts", `${base}/#browser`, join(shots, "page.png"), "[data-ready] canvas.block"], { stdout: "inherit", stderr: "inherit" }).exited, 0);
-  if (before) {
-    const safari = await webkit.launch();
-    try {
-      for (const [engine, client] of [["Chrome", browser], ["WebKit", safari]] as const) {
-        for (const width of [1440, 390]) for (const theme of ["light", "dark"]) {
-          const viewport = { width, height: width === 390 ? 844 : 900 };
-          const view = await client.newPage({ viewport, reducedMotion: "reduce" });
-          await view.addInitScript(theme => localStorage.setItem("fleet-theme", theme), theme);
-          for (const [side, port] of [["before", before.port], ["after", server.port]] as const) {
-            await view.goto(`http://127.0.0.1:${port}/#browser`);
-            await view.getByText(side === "before" ? "First Mate driving" : label, { exact: true }).waitFor();
-            await view.getByLabel("Live browser").waitFor();
-            await view.screenshot({ path: join(shots, `${side}-${engine}-${width}-${theme}.png`), animations: "disabled" });
-          }
-          await view.close();
-        }
-      }
-    } finally { await safari.close(); }
-  }
   pause.open();
   await page.getByText("Confirm journal access.", { exact: true }).first().waitFor();
   assert.equal(card("Remote").state, "waiting");
-  assert.equal(runtime.cards.listInbox("active").length, 1);
+  const [handoffTask] = runtime.cards.list({ holder: "captain", state: "held" }).filter(c => c.cardUi?.browserHandoff);
+  assert(handoffTask);
+  const wrongAction = await fetch(`${base}/api/cards/${handoffTask.id}/resolve`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ promptId: handoffTask.cardUi?.promptId, reply: "Signed in" }),
+  });
+  assert.match(await wrongAction.text(), /Done \(hand back\)/);
+  assert.equal(runtime.cards.get(handoffTask.id)?.state, "held");
+  assert.equal(card("Remote").state, "waiting");
   await button("Take control").click();
   await page.waitForFunction(() => document.querySelector("canvas")?.width === 1440);
   await page.getByLabel("Live browser").focus();
@@ -220,7 +211,6 @@ try {
   await browser.close();
   bridge.kill();
   await site.stop(true);
-  if (before) await before.stop(true);
   await server.stop(true);
   await runtime.stop(); runtime.cards.close();
   remote(`systemctl --user stop fleet-chrome-${port} 2>/dev/null || :; rm -rf ${dir}`);

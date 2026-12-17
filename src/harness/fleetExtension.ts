@@ -67,6 +67,7 @@ export interface ConversationMeta {
   readonly memorySummary: string;
   readonly cardId?: string;
   readonly sharedBrowser?: boolean;
+  readonly browserError?: string;
   readonly repoId?: string;
   readonly worktreePath?: string;
   readonly branchName?: string;
@@ -118,7 +119,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       section("tools", (i) => ROLE_TOOLS[metaOf(i)?.role ?? "mate"]),
       section("rules", (i) => (metaOf(i)?.role === "dreamer" ? READONLY_RULES : FULL_RULES)),
       section("cwd", (i) => (metaOf(i)?.worktreePath ?? homedir()).replaceAll("\\", "/")),
-      section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_BROWSER_MODE", m.sharedBrowser ? "shared" : "isolated").replaceAll("$FLEET_CARD", cardLabel(m.cardId ?? "")).replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt; }),
+      section("role", (i) => { const m = metaOf(i); return !m ? opts.matePrompt : m.role === "dreamer" ? opts.dreamerPrompt : m.role === "worker" ? opts.workerPrompt.replaceAll("$FLEET_BROWSER_STATUS", m.browserError ?? `Your browser-use mode is ${m.sharedBrowser ? "shared" : "isolated"}. Use the CLI on this machine; Fleet connects it on demand. Do not set CDP addresses, change profiles or switch daemons.`).replaceAll("$FLEET_CARD", cardLabel(m.cardId ?? "")).replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "") : opts.matePrompt; }),
       section("browser", (i) => { const m = metaOf(i); return m?.role === "mate" && m.mateId === "firstmate" ? opts.browserPrompt : undefined; }),
       section("sources", () => {
         const sources = callbacks.getSources();

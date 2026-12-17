@@ -15,7 +15,7 @@ import { attachedText, type Attachment } from "../attachments.ts";
 import { BrowserService } from "../server/browser.ts";
 import { runAxi, type ActionReply, type AskCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type DispatchCardAxiArgs, type UpdateCardAxiArgs } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
-import { skillsFor, type Skill } from "../axi/skills.ts";
+import { skillsFor } from "../axi/skills.ts";
 import { cardLabel, displayCardRefs, referencedCards } from "../board/cardIds.ts";
 import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
@@ -289,18 +289,19 @@ export class FleetRuntime {
   }
 
   private browserService?: BrowserService;
+  private localBrowserError?: string;
   get browser() {
     if (this.stopped) throw Error("Fleet stopped");
     return this.browserService ??= new BrowserService(this);
   }
   browserPrincipal(token: string) {
     const principal = this.axiTokens.get(token);
-    if (principal?.role === "mate") return principal;
+    if (principal?.role === "mate" && principal.mateId === "firstmate") return principal;
     if (principal?.role !== "worker") return;
     const card = this.cards.get(principal.cardId);
     if (card?.state !== "running" || card.epoch !== principal.epoch || card.conversationId !== principal.convId) return;
     const meta = this.conversationMeta.get(principal.convId);
-    if (meta?.role === "worker" && meta.cardId === card.id) return { ...principal, card, host: this.workerHost(meta) };
+    if (meta?.role === "worker" && meta.cardId === card.id) return { ...principal, card, host: this.workerHost(meta), browserError: meta.browserError };
   }
 
   pauseBrowserWorker(convId: string) { this.terminateConvs.add(convId); }
@@ -347,7 +348,7 @@ export class FleetRuntime {
       const home = this.homeHost(repo);
       if (!home.sshTarget && this.configStore.isManagedRepo(repo)) await protectManagedCheckout(home, repo.path);
     }
-    ensureRoleShims(this.configStore.shimsDir);
+    this.localBrowserError = ensureRoleShims(this.configStore.shimsDir);
     const secretsDir = join(this.configStore.fleetHome, "secrets"), tokenPath = join(secretsDir, "axi.token");
     mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
     this.operatorToken = `flt_${randomBytes(18).toString("base64url")}`;
@@ -1562,6 +1563,7 @@ export class FleetRuntime {
   }
 
   private requireDecisionPrompt(card: Card, promptId?: string) {
+    if (card.cardUi?.browserHandoff) throw new InvalidCardAction("Open Browser and select Done (hand back) to complete this task.");
     if (!isCaptainHeld(card) || !card.cardUi?.promptId || promptId !== card.cardUi.promptId) throw new InvalidCardAction("This decision prompt is no longer active. Reload the card.");
     return card.cardUi;
   }
@@ -1826,7 +1828,7 @@ export class FleetRuntime {
     }
     for (const { settled, repo, owner, conversationId, branchName, worktreePath, key } of resumable) {
       if (!await this.ensureWorkerReview(settled, repo, owner, worktreePath, branchName, key)) { await this.abortWorkerConversation(conversationId); continue; }
-      const skills = await provisionWorker(owner, worktreePath, skillsFor("worker"));
+      const provision = await provisionWorker(owner, worktreePath, skillsFor("worker"), this.localBrowserError);
       const live = this.cards.get(settled.id);
       if (!live || live.state !== "running" || live.epoch !== settled.epoch || live.conversationId !== conversationId || live.branchName !== branchName || live.host !== settled.host || live.worktreePath !== worktreePath || this.liveReviewKey(repo.id, settled.host ?? "") !== key) {
         await this.abortWorkerConversation(conversationId);
@@ -1835,7 +1837,7 @@ export class FleetRuntime {
         continue;
       }
       restored.add(settled.id); this.restoredReview.set(settled.id, `${settled.epoch}|${worktreePath}|${key}`);
-      this.bindWorker(settled, conversationId, repo, worktreePath, branchName, skills, key);
+      this.bindWorker(settled, conversationId, repo, worktreePath, branchName, provision, key);
     }
     for (const card of this.cards.list({ state: "running" })) {
       if (this.activeWorkers.has(card.id)) continue;
@@ -1844,13 +1846,13 @@ export class FleetRuntime {
     }
   }
 
-  private bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string, skills: readonly Skill[], reviewKey: string | null) {
+  private bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string, provision: Awaited<ReturnType<typeof provisionWorker>>, reviewKey: string | null) {
     const archive = card.captainMsgId === null ? [] : this.captainArchive();
     let dispatchCaptainMsgId: number | null = null;
     for (let i = Math.min(card.captainMsgId ?? -1, archive.length - 1); i >= 0; i--) {
       if (archive[i]?.kind === "user") { dispatchCaptainMsgId = i; break; }
     }
-    this.conversationMeta.set(convKey, { role: "worker", skills, mateId: card.mate, charter: this.configStore.projectGuidance([repo]), memorySummary: "", sharedBrowser: card.sharedBrowser, cardId: card.id, repoId: repo.id, worktreePath, branchName, reviewKey, dispatchCaptainMsgId });
+    this.conversationMeta.set(convKey, { role: "worker", ...provision, mateId: card.mate, charter: this.configStore.projectGuidance([repo]), memorySummary: "", sharedBrowser: card.sharedBrowser, cardId: card.id, repoId: repo.id, worktreePath, branchName, reviewKey, dispatchCaptainMsgId });
     this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
     return dispatchCaptainMsgId;
   }
@@ -1933,7 +1935,7 @@ export class FleetRuntime {
       this.deliverPendingCardReplies();
       return { card };
     }
-    if (isCaptainHeld(card)) throw new InvalidCardAction("This card is waiting on your decision. Reload it and send the decision to First Mate.");
+    if (isCaptainHeld(card)) throw new InvalidCardAction(card.cardUi?.browserHandoff ? "Open Browser and select Done (hand back) to complete this task." : "This card is waiting on your decision. Reload it and send the decision to First Mate.");
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
     const isWorkerCard = Boolean(card.project && (card.state === "queued" || card.state === "running" || card.state === "watching" || card.attempts > 0 || card.conversationId !== null || card.kindSource !== "mate:emit")), closed = card.state === "done" || card.state === "canceled";
@@ -2209,7 +2211,7 @@ export class FleetRuntime {
       if (!unchanged()) { requeue(); return; }
       if (!verified && !await this.ensureWorkerReview(card, canonical, host, worktreePath, branchName, reviewed)) return;
       const title = displayCardRefs(card.title), brief = displayCardRefs(card.body);
-      const skills = await provisionWorker(host, worktreePath, skillsFor("worker")), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
+      const provision = await provisionWorker(host, worktreePath, skillsFor("worker"), this.localBrowserError), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
       const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
@@ -2228,7 +2230,7 @@ export class FleetRuntime {
       else await conv.configure({ maxTurns: null, ...agent }, BACKGROUND_CONTEXT);
       const convKey = (workerConvKey = String(conv.id)), workerTools = new Map<string, ChatToolTrace>();
       if (!unchanged()) { await conv.abort(BACKGROUND_CONTEXT).catch(() => {}); requeue(); return; }
-      const dispatchAnchor = this.bindWorker(card, convKey, repo, worktreePath, branchName, skills, reviewed);
+      const dispatchAnchor = this.bindWorker(card, convKey, repo, worktreePath, branchName, provision, reviewed);
       this.activeWorkerAborts.set(card.id, async () => { await conv!.abort(BACKGROUND_CONTEXT).catch(() => {}); });
       watch = await conv.watch(BACKGROUND_CONTEXT);
       let prevSig = `${watch.value.entries.length}:0:0`;

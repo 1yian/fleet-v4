@@ -258,6 +258,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
   const { plan } = card;
   const openDecision = () => setOpen("decision");
   const dismiss = () => setOpen(undefined);
+  const canReply = !readOnly && !card.cardUi?.browserHandoff;
   const reviewRequired = Boolean(isCaptainHeld && card.cardUi?.openui && Object.keys(submittedCardState(card, decisionDraft.draft)).length);
   const notice = readOnly && <CardRefreshNotice retry={failed ? retry : undefined} />;
   let dialog: ReactElement | undefined;
@@ -281,7 +282,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     </CardDialog>;
   }
   if (isCaptainHeld || card.cardUi?.openui) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <ChatCard key={card.id} card={card} onOpen={openDecision} pendingPins={readOnly ? 0 : decisionDraft.annotations.pins.length} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <ChatCard key={card.id} card={card} onOpen={openDecision} pendingPins={canReply ? decisionDraft.annotations.pins.length : 0} /> });
     if (open === "decision") dialog = <DecisionCardSurface card={card} onDismiss={dismiss} readOnly={readOnly} notice={notice} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} />;
   }
 
@@ -299,8 +300,8 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       hasEarlier={Boolean(conversationId && earlier !== null)}
       onEarlier={loadEarlier}
       historyHead={rows[0]?.id}
-      onSend={readOnly || reviewRequired ? undefined : handleSend}
-      onReviewDraft={!readOnly && reviewRequired ? openDecision : undefined}
+      onSend={canReply && !reviewRequired ? handleSend : undefined}
+      onReviewDraft={canReply && reviewRequired ? openDecision : undefined}
       retryClientId={retryId}
       onStop={readOnly ? undefined : handleStop}
       onOpenCard={onOpenCard}

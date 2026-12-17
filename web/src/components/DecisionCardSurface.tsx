@@ -69,6 +69,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     dismiss.current = onDismiss;
     return () => { dismiss.current = undefined; };
   }, [onDismiss]);
+  const canReply = held && !card.cardUi?.browserHandoff;
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
   const program = card.cardUi?.openui;
   const loadReview = Boolean(!isCaptainHeld(card) && program && promptId);
@@ -140,9 +141,9 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
   } : {}}>
     <OpenUiSurface reviewStatus={reviewStatus} response={response} uiState={uiState} onStateChange={edit} managedState
-      pins={readOnly ? undefined : composer.annotations}
-      frame={frame} onReply={held ? send : undefined} footer={(pins, snapshot) => <>
-        {held && <>
+      pins={readOnly || card.cardUi?.browserHandoff ? undefined : composer.annotations}
+      frame={frame} onReply={canReply ? send : undefined} footer={(pins, snapshot) => <>
+        {canReply && <>
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
           <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || pins.length) void send({ message: "", annotations: pins, uiState: snapshot() }, pins.length > 0).catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply.")); }} className="fleet-field-shell flex min-w-0 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
             <ReplyField composer={composer} label="Decision reply" placeholder={pins.length ? "Optional note with your annotations..." : "Reply to First Mate..."} />
