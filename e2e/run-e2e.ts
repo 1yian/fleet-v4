@@ -116,7 +116,7 @@ async function verifyFluidPlacement() {
       if (req.id === "task-tier") tierDecisions.push({ value: answer.value, outcome: answer.outcome, fallbackCalls: runtime.decisions.getStats().fallbackCalls - calls });
       return answer;
     }) as typeof prevDecide;
-    await runtime.start();
+    await runtime.start(undefined, "manual");
     const local = runtime.configStore.getLocalHost();
     const { repo } = await runtime.addOrCloneRepo({ id: "app", name: "App", source: src, cowPaths: ["node_modules"], startupScript: "true\nprintf '%s' \"$REMOTE_TEST_SECRET\" > .startup" });
     runtime.secretStore.set(repo.id, "REMOTE_TEST_SECRET", "ssh-secret-ok");
@@ -288,7 +288,7 @@ async function verifyFluidPlacement() {
       },
     });
     gateHits = 0;
-    await restarted.start();
+    await restarted.start(undefined, "manual");
     await Bun.sleep(150);
     const offlineRestarted = restarted.cards.get(child.id)!;
     assert(offlineRestarted.state === "queued" && offlineRestarted.host === child.host && offlineRestarted.worktreePath === child.worktreePath && offlineRestarted.conversationId === child.conversationId, "Restart with offline owner must abort and re-queue without losing pin");
@@ -433,7 +433,7 @@ async function verifyJarvisCore() {
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   const jarvisUrl = `http://127.0.0.1:${server.port}`;
   try {
-    await runtime.start();
+    await runtime.start(undefined, "manual");
     const { repo } = await runtime.addOrCloneRepo({ id: "core-repo", name: "Core Repo", source: repoSrc });
 
     for (let i = 0; i < 6; i++) runtime.optchat.append("firstmate", i % 2 === 0 ? "user" : "talk", `Message ${i}: ${"context ".repeat(20)} secret-anchor-${i}`);
@@ -1197,7 +1197,7 @@ async function run(webBuilt: boolean) {
         beforeStart: (inst) => { installFauxE2eProviders(inst.router.models, { workerCommit, scenario: (_user, _results, ctx) => { modelRequests.push({ system: ctx.systemText, provider: ctx.provider }); return undefined; } }); inst.bus.subscribe((e) => { autoEvents.push({ type: e.type, data: e.data }); }); },
       });
       autoRt.router.applyTiers({ background: { chain: ["google-vertex/gemini-4-neon:low"] } });
-      await autoRt.start();
+      await autoRt.start(undefined, "manual");
       await autoRt.sendChatMessage("firstmate", "Trigger high-context compaction");
       assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "tokens") && autoRt.optchat.latestId("firstmate") >= 0, "240K+ compaction failed");
       await autoRt.sendChatMessage("firstmate", "Trigger cold-cache compaction");

@@ -36,7 +36,7 @@ export async function verifyDeployWatch(root: string, shots: boolean) {
       else return;
       return fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" });
     } }) });
-    const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve("web/dist") }); await runtime.start();
+    const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve("web/dist") }); await runtime.start(undefined, "manual");
     return { runtime, server, stop: async () => { await runtime.stop(); server.stop(true); runtime.cards.close(); } };
   };
   let app = await start();
