@@ -1,23 +1,21 @@
 import { z } from "zod";
 import { ChromeConnection, type CdpEvent, type TargetInfo } from "./cdp.ts";
-import { ChromeHost } from "./host.ts";
+import { ChromeHost, type DisplayFrame } from "./host.ts";
 import { startProxy } from "./proxy.ts";
 
 export const Command = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("navigate"), tab: z.string(), url: z.string().trim().min(1).max(8192) }),
-  z.object({ action: z.enum(["back", "forward", "reload"]), tab: z.string() }),
   z.object({ action: z.literal("restart") }),
-  z.object({ action: z.literal("tab"), op: z.enum(["new", "close", "activate"]), id: z.string().optional() }),
-  z.object({ action: z.literal("viewport"), tab: z.string(), mode: z.enum(["mobile", "reset"]) }),
+  z.object({ action: z.literal("viewport"), surface: z.string(), mobile: z.boolean() }),
 ]);
 export const Input = z.discriminatedUnion("type", [
-  z.object({ type: z.enum(["move", "down", "up", "click", "wheel"]), tab: z.string(), mobile: z.boolean(), x: z.number(), y: z.number(), button: z.enum(["left", "middle", "right", "none"]).optional(), buttons: z.number().int().optional(), clickCount: z.number().int().optional(), modifiers: z.number().int().optional(), deltaX: z.number().optional(), deltaY: z.number().optional() }),
-  z.object({ type: z.enum(["keyDown", "rawKeyDown", "keyUp"]), tab: z.string(), mobile: z.boolean(), key: z.string(), code: z.string().optional(), text: z.string().optional(), windowsVirtualKeyCode: z.number().int().optional(), modifiers: z.number().int().optional(), autoRepeat: z.boolean().optional() }),
-  z.object({ type: z.literal("text"), tab: z.string(), mobile: z.boolean(), text: z.string().max(100_000) }),
+  z.object({ type: z.enum(["move", "down", "up", "click", "wheel"]), surface: z.string(), x: z.number(), y: z.number(), button: z.enum(["left", "middle", "right"]).optional(), deltaX: z.number().optional(), deltaY: z.number().optional(), modifiers: z.number().int().optional() }),
+  z.object({ type: z.literal("key"), surface: z.string(), key: z.string().min(1).max(64), modifiers: z.number().int() }),
+  z.object({ type: z.literal("text"), surface: z.string(), text: z.string().min(1).max(100_000) }),
+  z.object({ type: z.literal("reset"), surface: z.string() }),
 ]);
 export type BrowserCommand = z.infer<typeof Command>;
 export type BrowserInput = z.infer<typeof Input>;
-export type BrowserFrame = { id: string; width: number; height: number; jpeg: string };
+export type BrowserFrame = DisplayFrame & { surface: string };
 export interface BrowserState {
   status: "stopped" | "starting" | "ready" | "error";
   host: string;
@@ -27,6 +25,8 @@ export interface BrowserState {
   controller: "agent" | "captain";
   handoff?: { note: string; cardId: string };
   mobile: boolean;
+  surface: string;
+  displayError?: string;
 }
 
 export class BrowserSession {
@@ -34,12 +34,14 @@ export class BrowserSession {
   private readonly viewers = new Set<(state: BrowserState, frame?: BrowserFrame) => void>();
   private readonly proxy = startProxy(async () => (await this.ensure()).base, () => this.state.controller === "captain" || !!this.state.handoff, (id) => this.select(id));
   readonly env = this.proxy.env;
-  readonly state: BrowserState = { status: "stopped", host: this.host.name, tabs: [], controller: "agent", mobile: false };
+  readonly state: BrowserState = { status: "stopped", host: this.host.name, tabs: [], controller: "agent", mobile: false, surface: crypto.randomUUID() };
   private connection?: ChromeConnection;
   private connecting?: Promise<ChromeConnection>;
   private retry?: ReturnType<typeof setTimeout>;
   private refresh?: ReturnType<typeof setInterval>;
-  private session?: { id: string; tab: string; streaming: boolean };
+  private session?: { id: string; tab: string };
+  private display?: ReturnType<ChromeHost["display"]>;
+  private releasing = false;
   private lastTab?: string;
   private frame?: BrowserFrame;
   private casting = Promise.resolve();
@@ -59,10 +61,18 @@ export class BrowserSession {
     return () => { this.viewers.delete(notify); this.syncCast(); };
   }
 
+  private changeSurface(patch: Partial<BrowserState>) {
+    this.frame = undefined;
+    this.update({ surface: crypto.randomUUID(), ...patch });
+  }
+
   private select(id?: string) {
     if (id === this.state.activeTabId || (id && !this.state.tabs.some((t) => t.id === id))) return;
-    this.frame = undefined;
-    this.update({ activeTabId: id });
+    if (this.state.controller === "captain") {
+      this.update({ activeTabId: id });
+      return;
+    }
+    this.changeSurface({ activeTabId: id });
     this.syncCast();
   }
 
@@ -86,39 +96,55 @@ export class BrowserSession {
     } else if (evt.method === "Page.screencastFrame") {
       const { metadata, data, sessionId } = evt.params;
       void cdp.send("Page.screencastFrameAck", { sessionId }, evt.sessionId).catch(() => {});
-      if (evt.sessionId !== this.session?.id || this.session.tab !== this.state.activeTabId) return;
-      this.frame = { id: this.session.tab, width: metadata.deviceWidth, height: metadata.deviceHeight, jpeg: data };
-      for (const notify of this.viewers) notify(this.state, this.frame);
+      if (this.state.controller !== "agent" || evt.sessionId !== this.session?.id || this.session.tab !== this.state.activeTabId) return;
+      this.draw({ width: metadata.deviceWidth, height: metadata.deviceHeight, jpeg: data });
     }
   }
 
-  private syncCast() {
+  private draw(image: DisplayFrame) {
+    if (this.frame && (image.width !== this.frame.width || image.height !== this.frame.height)) this.changeSurface({});
+    this.frame = { ...image, surface: this.state.surface };
+    for (const notify of this.viewers) notify(this.state, this.frame);
+  }
+
+  private syncCast(reset = false) {
     this.casting = this.casting.then(async () => {
       const cdp = this.connection;
-      if (!cdp || this.state.status !== "ready") return;
-      const stream = this.viewers.size > 0;
-      const tab = stream || this.state.controller === "captain" ? this.state.activeTabId : undefined;
+      const live = !!cdp && this.state.status === "ready" && this.viewers.size && !this.releasing;
+      const native = live && this.state.controller === "captain";
+      const tab = live && !native ? this.state.activeTabId : undefined;
+      if (this.display && (!native || reset)) {
+        const display = this.display;
+        this.display = undefined;
+        this.changeSurface({});
+        await display.stop();
+      }
+      if (!cdp || cdp !== this.connection) return;
       if (this.session && tab !== this.session.tab) {
         const sessionId = this.session.id;
         this.session = this.frame = undefined;
         await cdp.send("Target.detachFromTarget", { sessionId }).catch(() => {});
       }
-      if (!tab) return;
-      if (!this.session) {
+      if (cdp !== this.connection) return;
+      if (native && !this.display && !this.state.displayError) {
+        const display = this.host.display(this.state.mobile, image => {
+          if (this.display === display) this.draw(image);
+        }, reason => {
+          if (this.display !== display) return;
+          this.display = undefined;
+          this.changeSurface({ displayError: reason });
+        });
+        this.display = display;
+      }
+      if (tab && !this.session) {
         await cdp.send("Target.activateTarget", { targetId: tab });
         const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId: tab, flatten: true });
         if (cdp !== this.connection) return;
-        this.session = { id: sessionId, tab, streaming: false };
-        if (this.state.mobile) await this.viewport(cdp, sessionId, true);
-      }
-      if (cdp !== this.connection || stream === this.session.streaming) return;
-      this.session.streaming = stream;
-      if (stream) await cdp.send("Page.startScreencast", { format: "jpeg", quality: 82 }, this.session.id);
-      else {
-        this.frame = undefined;
-        await cdp.send("Page.stopScreencast", {}, this.session.id);
+        this.session = { id: sessionId, tab };
+        await cdp.send("Page.startScreencast", { format: "jpeg", quality: 82 }, sessionId);
       }
     }).catch((err) => { if (this.state.status === "ready") this.disconnect(err); });
+    return this.casting;
   }
 
   private disconnect(error?: unknown) {
@@ -127,7 +153,8 @@ export class BrowserSession {
     this.connection?.close();
     this.connection = this.frame = this.session = undefined;
     this.host.close();
-    this.update({ status: error ? "error" : "stopped", tabs: [], activeTabId: undefined, error: error instanceof Error ? error.message : undefined });
+    void this.syncCast();
+    this.changeSurface({ status: error ? "error" : "stopped", tabs: [], activeTabId: undefined, displayError: undefined, error: error instanceof Error ? error.message : undefined });
     clearTimeout(this.retry);
     if (!this.stopped && this.viewers.size) this.retry = setTimeout(() => { if (this.viewers.size) void this.ensure().catch(() => {}); }, error ? 5000 : 500);
   }
@@ -164,82 +191,45 @@ export class BrowserSession {
     return cdp;
   }
 
-  private viewport(cdp: ChromeConnection, session: string, mobile: boolean) {
-    return mobile ? cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, session) : cdp.send("Emulation.clearDeviceMetricsOverride", {}, session);
+  async take(mobile = false) {
+    this.changeSurface({ controller: "captain", mobile, displayError: undefined });
+    await this.syncCast(true);
   }
 
-  private recast() {
-    this.frame = undefined;
-    this.casting = this.casting.then(async () => {
-      const cdp = this.connection, session = this.session;
-      if (!cdp || !session?.streaming) return;
-      session.streaming = false;
-      await cdp.send("Page.stopScreencast", {}, session.id);
-      this.frame = undefined;
-    }).catch((err) => { if (this.state.status === "ready") this.disconnect(err); });
-    this.syncCast();
-  }
-
-  async control(action: "take" | "release" | "done") {
-    const reset = action !== "take" && this.state.mobile;
-    if (reset && this.session) await this.connection?.send("Emulation.clearDeviceMetricsOverride", {}, this.session.id).catch(() => {});
-    if (action === "take") this.update({ controller: "captain" });
-    else this.update({ controller: "agent", mobile: false });
-    if (reset) this.recast();
-    else this.syncCast();
+  async handBack() {
+    const cdp = this.connection;
+    if (!cdp) throw Error("Reconnect Chrome before handing back.");
+    this.releasing = true;
+    try {
+      await this.syncCast();
+      await this.host.restoreDisplay();
+      const visible = await Promise.race([
+        cdp.visibleTab().catch(() => undefined), Bun.sleep(1500).then(() => undefined),
+      ]);
+      if (!visible || cdp !== this.connection || !this.state.tabs.some(tab => tab.id === visible)) {
+        throw Error("Could not verify the visible Chrome tab. Close any open dialog and try again.");
+      }
+      this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, activeTabId: visible });
+      return visible;
+    } finally {
+      this.releasing = false;
+      void this.syncCast();
+    }
   }
 
   async command(cmd: BrowserCommand) {
     if (cmd.action === "restart") { await this.ensure(true); return; }
-    const cdp = await this.ensure();
-    if (cmd.action === "tab") {
-      if (cmd.op === "new") return cdp.send("Target.createTarget", { url: "about:blank" });
-      if (!cmd.id || !this.state.tabs.some((t) => t.id === cmd.id)) throw Error("Tab unavailable");
-      if (cmd.op === "close") return cdp.send("Target.closeTarget", { targetId: cmd.id });
-      this.select(cmd.id);
-      return this.casting;
-    }
-    const session = await this.target(cmd.tab);
-    switch (cmd.action) {
-      case "viewport":
-        await this.viewport(cdp, session, cmd.mode === "mobile");
-        this.update({ mobile: cmd.mode === "mobile" });
-        this.recast();
-        break;
-      case "reload": return cdp.send("Page.reload", {}, session);
-      case "navigate": {
-        const url = new URL(/^https?:\/\//iu.test(cmd.url) ? cmd.url : `https://${cmd.url}`);
-        const { errorText } = await cdp.send<{ errorText?: string }>("Page.navigate", { url: url.href }, session);
-        if (errorText) throw Error(`Navigation failed: ${errorText}`);
-        return;
-      }
-      case "back": case "forward": {
-        const history = await cdp.send<{ currentIndex: number; entries: { id: number }[] }>("Page.getNavigationHistory", {}, session);
-        const entry = history.entries[history.currentIndex + (cmd.action === "back" ? -1 : 1)];
-        if (entry) await cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, session);
-      }
-    }
+    if (cmd.surface !== this.state.surface) throw Error("The display changed. Try again.");
+    await this.take(cmd.mobile);
   }
 
-  private async target(tab: string, mobile = this.state.mobile) {
-    await this.casting;
-    const session = this.session;
-    if (!session || session.tab !== tab || this.state.activeTabId !== tab || this.state.mobile !== mobile) throw Error("The page changed. Try again.");
-    return session.id;
-  }
-
-  async input({ tab, mobile, ...input }: BrowserInput) {
-    const cdp = await this.ensure();
-    const session = await this.target(tab, mobile);
-    if (input.type === "text") return cdp.send("Input.insertText", { text: input.text }, session);
-    if ("key" in input) return cdp.send("Input.dispatchKeyEvent", input, session);
-    const mouse = (type: string) => cdp.send("Input.dispatchMouseEvent", { ...input, type }, session);
-    if (input.type === "click") {
-      const params = { ...input, button: input.button ?? "left", clickCount: input.clickCount ?? 1 };
-      await cdp.send("Input.dispatchMouseEvent", { ...params, type: "mousePressed" }, session);
-      return cdp.send("Input.dispatchMouseEvent", { ...params, type: "mouseReleased" }, session);
+  async input(input: BrowserInput) {
+    if (!this.display || input.surface !== this.frame?.surface || this.releasing) throw Error("The display changed. Try again.");
+    if ("x" in input) {
+      input.x = Math.max(0, Math.min(this.frame.width - 1, input.x));
+      input.y = Math.max(0, Math.min(this.frame.height - 1, input.y));
     }
-    return mouse(({ move: "mouseMoved", down: "mousePressed", up: "mouseReleased", wheel: "mouseWheel" })[input.type]);
+    await this.display.send(input);
   }
 
   stop() {

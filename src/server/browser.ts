@@ -6,19 +6,19 @@ import type { Card } from "../board/types.ts";
 import { BrowserSession, Command, Input, type BrowserFrame, type BrowserState } from "../browser/session.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
 
-const control = z.object({ action: z.enum(["take", "release", "done"]) });
+const control = z.object({ action: z.enum(["take", "release", "done"]), mobile: z.boolean().optional() });
 const handoff = z.object({ note: z.string().trim().min(1).max(500) });
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
 function stream(session: BrowserSession) {
   const encoder = new TextEncoder();
   let cleanup: () => void;
-  let state: BrowserState | undefined, frame: BrowserFrame | undefined, mobile: boolean | undefined;
+  let state: BrowserState | undefined, frame: BrowserFrame | undefined;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       const unwatch = session.watch((next, image) => {
         if (image) frame = image;
-        else { state = next; if (frame?.id !== next.activeTabId || mobile !== next.mobile) frame = undefined; mobile = next.mobile; }
+        else { state = next; if (frame?.surface !== next.surface) frame = undefined; }
         this.pull?.(controller);
       });
       const timer = setInterval(() => { if (controller.desiredSize) controller.enqueue(encoder.encode(": keepalive\n\n")); }, 15_000);
@@ -27,9 +27,10 @@ function stream(session: BrowserSession) {
     pull(controller) {
       if (!controller.desiredSize || (!state && !frame)) return;
       const type = state ? "state" : "frame";
-      controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify(state ?? frame)}\n\n`));
+      const data = state ?? frame;
       if (state) state = undefined;
       else frame = undefined;
+      controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`));
     },
     cancel() { cleanup(); },
   });
@@ -68,14 +69,18 @@ export class BrowserService {
     return reply(this.session.state.handoff, 201);
   }
 
-  private async changeControl(action: z.infer<typeof control>["action"]) {
+  private async changeControl({ action, mobile }: z.infer<typeof control>) {
+    if (action === "take") {
+      writeFileSync(this.marker, "captain");
+      await this.session.take(mobile);
+      return reply(this.session.state);
+    }
+    const visible = await this.session.handBack();
+    rmSync(this.marker, { force: true });
     const { handoff } = this.session.state;
-    if (action === "take") writeFileSync(this.marker, "captain");
-    await this.session.control(action);
-    if (action !== "take") rmSync(this.marker, { force: true });
     if (action === "done" && handoff) {
       const { cardId, note } = handoff;
-      this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain", { mate: "firstmate", type: "browser.done", note: `The captain handed back the browser (${cardLabel(cardId)}: ${note}). Check the page and resume the task.` });
+      this.runtime.cards.closeCard(cardId, "Browser handed back to First Mate.", "captain", { mate: "firstmate", type: "browser.done", note: `The captain handed back the browser (${cardLabel(cardId)}: ${note}). Use switch_tab("${visible}", activate=True) to resume on the tab the captain left visible. Check the page and resume the task.` });
       this.session.update({ handoff: undefined });
     }
     return reply(this.session.state);
@@ -88,7 +93,7 @@ export class BrowserService {
     const body: unknown = await req.json().catch(() => undefined);
     const run = async () => {
       if (path === "handoff") return this.requestHandoff(this.runtime.scrubber.scrubText(handoff.parse(body).note));
-      if (path === "control") return this.changeControl(control.parse(body).action);
+      if (path === "control") return this.changeControl(control.parse(body));
       if (this.session.state.controller !== "captain") return reply({ error: "Take control first" }, 409);
       if (path === "input") await this.session.input(Input.parse(body));
       else if (path === "command") await this.session.command(Command.parse(body));
