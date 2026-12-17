@@ -43,16 +43,20 @@ function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSna
   </CardDialog>;
 }
 
-function ChatCard({ card, onOpen }: { card: CardSnapshot; onOpen: (id: string) => void }) {
+export function ChatCard({ card, onOpen }: { card: CardSnapshot; onOpen: (id: string) => void }) {
   const heading = useId(), summary = useMemo(() => "body" in card ? cardPreview(card) : card.preview, [card]);
+  return <ChatCardPreview heading={heading} onOpen={() => onOpen(card.id)}>
+    <CardHeading card={card} headingId={heading} preview />
+    {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
+  </ChatCardPreview>;
+}
+
+export function ChatCardPreview({ heading, onOpen, children }: { heading: string; onOpen: () => void; children: ReactNode }) {
   return <article aria-labelledby={heading} onClick={(event) => {
-    if (event.target instanceof Element && !event.target.closest("a, button")) onOpen(card.id);
+    if (event.target instanceof Element && !event.target.closest("a, button")) onOpen();
   }} className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] sm:gap-5 sm:px-5">
-    <div className="min-w-0 flex-1">
-      <CardHeading card={card} headingId={heading} preview />
-      {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
-    </div>
-    <button type="button" aria-haspopup="dialog" onClick={() => onOpen(card.id)} className="cursor-pointer rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</button>
+    <div className="min-w-0 flex-1">{children}</div>
+    <button type="button" aria-haspopup="dialog" onClick={onOpen} className="cursor-pointer rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</button>
   </article>;
 }
 

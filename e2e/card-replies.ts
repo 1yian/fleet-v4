@@ -603,15 +603,23 @@ try {
   assert(firstMateTranscripts.length > 0, "Memory extraction received the direct decision transcript");
   assert(firstMateTranscripts.some((lines) => lines.includes(`user: ${dependencyChoice}`)), "The answer stays in First Mate’s transcript");
 
+  const inspect = async (title: string) => {
+    await page!.clickText(nav, "Inbox");
+    await page!.clickText("main article h3", title);
+    await page!.clickText("[role=dialog] button", "Inspect");
+  };
+  const openDetail = async (title: string, label: string) => {
+    await inspect(title);
+    await page!.clickText("main article button", "Open");
+    await page!.waitForText(label);
+  };
   const detailTitle = "Pick the project release window", detailAnswer = "Ship on Tuesday after the backup.";
   const detailCard = fixture.runtime.cards.create({ mate: "firstmate", project: "project-release", title: detailTitle, body: "Pick a release window.", state: "held", holder: "captain" });
   const formDraft = "backup-rotation-internal-only";
   const oldVisual = fixture.runtime.cards.hold(detailCard.id, "captain", { by: "firstmate", cardUi: {
     uiState: {}, openui: '$window = "early"\nroot = Col([SegmentedControl($window, ["early", "late"], true)])',
   } })!;
-  await page.clickText(nav, "Inbox");
-  await page.clickText("main article h3", detailTitle);
-  await page.clickText("[role=dialog] button", "Inspect");
+  await openDetail(detailTitle, "late");
   await page.eval(`(() => {
     const send = window.fetch;
     window.fetch = (url, init) => {
@@ -636,9 +644,8 @@ try {
   assert.equal((await resolveCard(detailCard.id, { mode: "iterate", promptId: oldVisual.cardUi?.promptId, uiState: { note: "stale-iteration" } })).status, 400);
   assert.equal((await resolveCard(detailCard.id, { mode: "iterate", promptId: undefined, reply: "Send this to Ops instead", annotations: [{ id: "pin-1", source: "card", targetLabel: "Chart", comment: "Wrong axis" }] })).status, 400, "Unbound iterate cannot bypass prompt validation");
   assert.equal(fixture.runtime.cards.listEntries(detailCard.id).filter((entry) => entry.by === "captain").length, 0, "Rejected feedback leaves no captain entry");
-  await page.clickText(nav, "Inbox");
-  await page.clickText("main article h3", detailTitle);
-  await page.clickText("[role=dialog] button", "Inspect");
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
+  await inspect(detailTitle);
   await page.fill('textarea[aria-label="Send decision to First Mate"]', detailAnswer);
   await page.clickText('main button[aria-label="Send message"]', "");
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(detailCard.id)} `) && text.endsWith(detailAnswer)), "First Mate receives the card detail answer");
@@ -683,25 +690,16 @@ try {
   const targetCard = fixture.runtime.cards.create({ mate: "firstmate", title: targetTitle, body: "Confirm the target.", state: "held", holder: "captain", cardUi: {
     uiState: { $target: "staging" }, openui: choices([targetLabel], '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], true)])'),
   } });
-  await page.clickText(nav, "Inbox");
-  await page.clickText("main article h3", targetTitle);
-  await page.clickText("[role=dialog] button", "Inspect");
-  await page.waitForText(targetLabel);
-  await page.clickText("main article button", "production");
+  await openDetail(targetTitle, targetLabel);
+  await page.clickText("[role=dialog] button", "production");
   await waitUntil(() => fixture!.runtime.cards.get(targetCard.id)?.cardUi?.uiState["$target"] === "production", "The first tab saves its form edit");
   await Bun.sleep(300);
   writeWithoutSse((cards) => cards.updateUiState(targetCard.id, { $target: "staging" }));
-  await page.clickText("main article button", targetLabel);
+  await page.clickText("[role=dialog] button", targetLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(targetCard.id)} `) && text.includes('Interactive state: {"$target":"production"}')), "The state the captain confirmed is recorded even when another tab saved a newer value");
   const targetUi = (label: string) => ({
     uiState: { $target: "staging" }, openui: choices([label], '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], true)])'),
   });
-  const openDetail = async (title: string, label: string) => {
-    await page!.clickText(nav, "Inbox");
-    await page!.clickText("main article h3", title);
-    await page!.clickText("[role=dialog] button", "Inspect");
-    await page!.waitForText(label);
-  };
   const planPatches = (handler: string) => page!.eval(`(() => {
     window.nativeFetch ??= window.fetch; const send = window.nativeFetch, handle = ${handler};
     window.fetch = (url, init) => {
@@ -714,6 +712,7 @@ try {
   const frozenTitle = "Confirm the lagging target", frozenLabel = "Confirm lagging";
   const frozenCard = fixture.runtime.cards.create({ mate: "firstmate", title: frozenTitle, body: "Confirm the lagging target.", state: "held", holder: "captain", cardUi: targetUi(frozenLabel) });
   await openDetail(frozenTitle, frozenLabel);
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
   await page.eval(`(() => { window.nativeFetch ??= window.fetch; const send = window.nativeFetch; window.fetch = (url, init) => /\\/api\\/(bootstrap|cards\\/[^/]+\\/summary)/.test(String(url)) ? new Promise(() => {}) : send(url, init); })()`);
   writeWithoutSse((cards) => cards.updateUiState(frozenCard.id, { $target: "production" }));
   await page.fill('textarea[aria-label="Send decision to First Mate"]', "Go with what I see");
@@ -723,7 +722,8 @@ try {
   const quotedTitle = "Held worker card with a quoted program", quotedProgram = 'root = Col([Title("Quoted worker program")])';
   const quotedCard = fixture.runtime.cards.create({ mate: "firstmate", title: quotedTitle, body: "A worker quoted a program.", state: "held", holder: "captain", cardUi: { uiState: {} } });
   fixture.runtime.cards.addEntry(quotedCard.id, { by: "worker", kind: "reply", text: quotedProgram });
-  await openDetail(quotedTitle, 'Title("Quoted worker program")');
+  await inspect(quotedTitle);
+  await page.waitForText('Title("Quoted worker program")');
   assert.equal(await page.eval<boolean>(`document.querySelector('main').innerText.includes(${JSON.stringify(quotedProgram)}) && !document.querySelector('main [data-fleet-openui]')?.innerText.includes('Quoted worker program')`), true, "A crewmate's quoted OpenUI stays literal text even while the card is held by the captain");
   const lostTitle = "Paste the lost-response token", lostText = "The link expired, can you resend?";
   const lostCard = fixture.runtime.cards.create({ mate: "firstmate", title: lostTitle, body: "Paste the token.", state: "held", holder: "captain", cardUi: { uiState: {}, openui: 'root = Col([Markdown("Paste the token."), SecretInput("global", "LOST_KEY", "Token")])' } });
@@ -766,12 +766,12 @@ try {
   const failCard = fixture.runtime.cards.create({ mate: "firstmate", title: failTitle, body: "Confirm the failover target.", state: "held", holder: "captain", cardUi: targetUi(failLabel) });
   await openDetail(failTitle, failLabel);
   await planPatches(`() => { window.rejected = true; return Promise.resolve(new Response(JSON.stringify({ error: "save failed" }), { status: 500, headers: { "Content-Type": "application/json" } })); }`);
-  await page.clickText("main article button", "production");
+  await page.clickText("[role=dialog] button", "production");
   await page.waitFor(`window.rejected === true`, "The form save is rejected");
   await Bun.sleep(300);
   await page.waitFor(`!window.bootstrapsInFlight`, "The page settles after the rejected save");
   assert.equal(fixture.runtime.cards.get(failCard.id)?.cardUi?.uiState["$target"], "staging", "The rejected save never reached the card");
-  await page.clickText("main article button", failLabel);
+  await page.clickText("[role=dialog] button", failLabel);
   await waitUntil(() => deliveredState(failCard.id, "production"), "A rejected form save stays an unsaved edit and travels with the decision");
   const raceTitle = "Confirm the replica target", raceLabel = "Confirm replica";
   const raceCard = fixture.runtime.cards.create({ mate: "firstmate", title: raceTitle, body: "Confirm the replica target.", state: "held", holder: "captain", cardUi: targetUi(raceLabel) });
@@ -786,15 +786,15 @@ try {
       return new Promise(() => {});
     };
   })()`);
-  await page.clickText("main article button", "production");
+  await page.clickText("[role=dialog] button", "production");
   await waitUntil(() => fixture!.runtime.cards.get(raceCard.id)?.cardUi?.uiState["$target"] === "production", "The first save reaches the card");
-  await page.clickText("main article button", "staging");
-  await page.clickText("main article button", "production");
+  await page.clickText("[role=dialog] button", "staging");
+  await page.clickText("[role=dialog] button", "production");
   await page.waitFor(`typeof window.releaseFirst === "function"`, "The first save response is delayed");
   await page.eval(`window.releaseFirst()`);
   await page.waitFor(`window.held > 0`, "The newest save is held before reaching the card");
   await waitUntil(() => fixture!.runtime.cards.get(raceCard.id)?.cardUi?.uiState["$target"] === "staging", "The middle save reaches the card");
-  await page.clickText("main article button", raceLabel);
+  await page.clickText("[role=dialog] button", raceLabel);
   await waitUntil(() => deliveredState(raceCard.id, "production"), "A delayed response to an equal earlier value cannot retire the newest unsaved edit");
   const orderTitle = "Confirm the ordering target", orderLabel = "Confirm ordering";
   const orderCard = fixture.runtime.cards.create({ mate: "firstmate", title: orderTitle, body: "Confirm the ordering target.", state: "held", holder: "captain", cardUi: targetUi(orderLabel) });
@@ -805,14 +805,14 @@ try {
       if (first && body.patch.$target === "production") { first = false; return new Promise((resolve) => { window.releaseFirst = () => send(url, init).then(resolve); }); }
     };
   })()`);
-  await page.clickText("main article button", "production");
+  await page.clickText("[role=dialog] button", "production");
   await page.waitFor(`typeof window.releaseFirst === "function"`, "The older save is delayed before reaching the card");
-  await page.clickText("main article button", "staging");
+  await page.clickText("[role=dialog] button", "staging");
   await Bun.sleep(500);
   await page.eval(`window.releaseFirst()`);
   await Bun.sleep(1500);
   assert.equal(fixture.runtime.cards.get(orderCard.id)?.cardUi?.uiState["$target"], "staging", "An older delayed save cannot commit after a newer edit");
-  await page.clickText("main article button", orderLabel);
+  await page.clickText("[role=dialog] button", orderLabel);
   await waitUntil(() => deliveredState(orderCard.id, "staging"), "The newest edit is the one delivered");
   const lagTitle = "Confirm the lagging target", lagLabel = "Confirm lagging";
   const lagCard = fixture.runtime.cards.create({ mate: "firstmate", title: lagTitle, body: "Confirm the lagging target.", state: "held", holder: "captain", cardUi: targetUi(lagLabel) });
@@ -827,13 +827,13 @@ try {
       return read ? new Promise((resolve) => { window.heldReads.push(() => send(url, init).then(resolve)); }) : send(url, init);
     };
   })()`);
-  const targetIsActive = (label: string) => page!.eval<boolean>(`Array.from(document.querySelectorAll("main article button")).find((b) => b.innerText.trim() === ${JSON.stringify(label)})?.getAttribute("aria-checked") === "true"`);
-  await page.clickText("main article button", "production");
+  const targetIsActive = (label: string) => page!.eval<boolean>(`Array.from(document.querySelectorAll("[role=dialog] button")).find((b) => b.innerText.trim() === ${JSON.stringify(label)})?.getAttribute("aria-checked") === "true"`);
+  await page.clickText("[role=dialog] button", "production");
   await waitUntil(() => fixture!.runtime.cards.get(lagCard.id)?.cardUi?.uiState["$target"] === "production", "The lagging card's save reaches the card");
   await Bun.sleep(600);
   assert.equal(await targetIsActive("production"), true, "The saved value stays visible while the card refresh is delayed");
   await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
-  await page.clickText("main article button", lagLabel);
+  await page.clickText("[role=dialog] button", lagLabel);
   await waitUntil(() => deliveredState(lagCard.id, "production"), "The visible saved value is the delivered value");
   const twoTitle = "Confirm the two-field target", twoLabel = "Confirm two fields";
   const twoCard = fixture.runtime.cards.create({ mate: "firstmate", title: twoTitle, body: "Confirm the two-field target.", state: "held", holder: "captain", cardUi: {
@@ -851,14 +851,14 @@ try {
     };
   })()`);
   assert.equal((await patchForm(twoCard.id, { $window: "late" }, twoCard.cardUi?.promptId)).status, 200);
-  await page.waitFor(`Array.from(document.querySelectorAll("main article button")).some(b => b.innerText.trim() === "late" && b.getAttribute("aria-checked") === "true" && !b.matches(":disabled"))`, "The other tab's edit arrives over SSE before history loads");
-  await page.clickText("main article button", "production");
+  await page.waitFor(`Array.from(document.querySelectorAll("[role=dialog] button")).some(b => b.innerText.trim() === "late" && b.getAttribute("aria-checked") === "true" && !b.matches(":disabled"))`, "The other tab's edit arrives over SSE before history loads");
+  await page.clickText("[role=dialog] button", "production");
   await waitUntil(() => fixture!.runtime.cards.get(twoCard.id)?.cardUi?.uiState["$target"] === "production", "The second tab's save reaches the card");
   await Bun.sleep(600);
   assert.equal(await targetIsActive("production"), true, "The saved field stays visible while the card refresh is delayed");
   assert.equal(await targetIsActive("late"), true, "The other tab's saved field is visible after this tab's save");
   await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
-  await page.clickText("main article button", twoLabel);
+  await page.clickText("[role=dialog] button", twoLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(twoCard.id)} `) && text.includes('"$target":"production"') && text.includes('"$window":"late"')), "Both saved fields are delivered");
   const defaultsTitle = "Confirm the default target", defaultsLabel = "Confirm defaults";
   const defaultsCard = fixture.runtime.cards.create({ mate: "firstmate", title: defaultsTitle, body: "Confirm the default target.", state: "held", holder: "captain", cardUi: {
@@ -866,7 +866,7 @@ try {
   } });
   await openDetail(defaultsTitle, defaultsLabel);
   assert.equal(await targetIsActive("staging"), true, "The declared default is visible");
-  await page.clickText("main article button", defaultsLabel);
+  await page.clickText("[role=dialog] button", defaultsLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(defaultsCard.id)} `) && text.includes('"$target":"staging"') && text.includes('"$window":"early"')), "Visible defaults are delivered with an unchanged confirmation");
   const revTitle = "Confirm the revised form", revLabel = "Confirm revised form";
   const revCard = fixture.runtime.cards.create({ mate: "firstmate", title: revTitle, body: "Confirm the revised form.", state: "held", holder: "captain", cardUi: {
@@ -943,12 +943,12 @@ try {
     uiState: {}, openui: choices([buttonLabel], '$target = "staging"\nroot = Col([SegmentedControl($target, ["staging", "production"], true), Button("Use production", @Set($target, "production")), Button("Reset form", @Reset($target))])'),
   } });
   await openDetail(buttonTitle, buttonLabel);
-  await page.clickText("main article button", "Use production");
+  await page.clickText("[role=dialog] button", "Use production");
   await waitUntil(() => fixture!.runtime.cards.get(buttonCard.id)?.cardUi?.uiState["$target"] === "production", "A Set button edit is saved");
-  await page.clickText("main article button", "Reset form");
+  await page.clickText("[role=dialog] button", "Reset form");
   await waitUntil(() => fixture!.runtime.cards.get(buttonCard.id)?.cardUi?.uiState["$target"] === "staging", "A Reset button edit is saved");
-  await page.clickText("main article button", "Use production");
-  await page.clickText("main article button", buttonLabel);
+  await page.clickText("[role=dialog] button", "Use production");
+  await page.clickText("[role=dialog] button", buttonLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(buttonCard.id)} `) && text.includes('"$target":"production"')), "A button-driven form edit is delivered");
   const clockCard = fixture.runtime.cards.create({ mate: "firstmate", title: "Order the card clock", body: "Order the card clock.", state: "held", holder: "firstmate", cardUi: { uiState: {} } });
   let clock = fixture.runtime.cards.get(clockCard.id)!.updatedAt;
@@ -977,10 +977,11 @@ try {
     };
   })()`);
   writeWithoutSse((cards) => cards.updateCardUi(staleCard.id, { openui: staleProgram("production") }));
-  await page.clickText("main article button", staleLabel);
+  await page.clickText("[role=dialog] button", staleLabel);
   await page.waitForText("no longer active");
   assert.equal(fixture.runtime.cards.listEntries(staleCard.id).some((entry) => entry.kind === "decision"), false, "The stale confirmation was rejected");
   await page.eval(`window.heldReads.splice(0).forEach((release) => release()); window.fetch = window.nativeFetch;`);
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
   const hydTitle = "Confirm the mixed form", hydLabel = "Confirm mixed form";
   const hydCard = fixture.runtime.cards.create({ mate: "firstmate", title: hydTitle, body: "Confirm the mixed form.", state: "held", holder: "captain", cardUi: {
     uiState: {}, openui: choices([hydLabel], '$note = ""\n$window = "early"\nroot = Col([Input($note, "Enter a note"), SegmentedControl($window, ["early", "late"], true)])'),
@@ -998,7 +999,7 @@ try {
       return read ? new Promise((resolve) => { window.heldReads.push(() => send(url, init).then(resolve)); }) : send(url, init);
     };
   })()`);
-  await page.fill('main article input[type="text"]', "typed here");
+  await page.fill('[role=dialog] input[type="text"]', "typed here");
   await page.waitFor(`window.bodies.length >= 1`, "The typed note is saved");
   const typedPatch = await page.eval<Record<string, unknown>>(`window.bodies[0].patch`);
   const noteKey = "$note";
@@ -1012,6 +1013,7 @@ try {
   assert.equal(await page.eval<number>(`window.bodies.length`), patchesBeforeRefresh, "Refreshing a tab never saves renderer hydration as an edit");
   assert.equal(fixture.runtime.cards.get(hydCard.id)?.cardUi?.uiState["$window"], "late", "The other tab's bound field survives this tab's refresh");
   await page.eval(`window.fetch = window.nativeFetch;`);
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
   const longTitle = "Confirm the long question", longLabel = "Confirm long", longTail = "Tail condition: staging only.";
   const longProgram = choices([longLabel], markdownOpenUi(`${"Background detail. ".repeat(150)}${longTail}`));
   const longCard = fixture.runtime.cards.create({ mate: "firstmate", title: longTitle, body: "Confirm the long question.", state: "held", holder: "captain", cardUi: {
@@ -1028,22 +1030,23 @@ try {
   await page.eval(`(() => {
     const send = window.fetch;
     window.fetch = (url, init) => String(url).endsWith("/api/attachments") ? new Promise(() => {}) : send(url, init);
-    const input = document.querySelector('main article input[type="file"]');
+    const input = document.querySelector('[role=dialog] input[type="file"]');
     const data = new DataTransfer();
     data.items.add(new File(["pending"], "pending.txt", { type: "text/plain" }));
     input.files = data.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
   })()`);
   await page.waitForText("Uploading");
-  await page.clickText("main article button", uploadLabel);
+  await page.clickText("[role=dialog] button", uploadLabel);
   await Bun.sleep(800);
   assert.equal(fixture.runtime.cards.listEntries(uploadCard.id).filter((entry) => entry.by === "captain").length, 0, "A confirm made while an upload is pending is not sent");
-  assert.equal(await page.eval(`document.querySelector('main article [aria-label="Decision reply"]')?.value`), uploadNote, "The skipped confirm keeps the reply");
+  assert.equal(await page.eval(`document.querySelector('[role=dialog] [aria-label="Decision reply"]')?.value`), uploadNote, "The skipped confirm keeps the reply");
+  await page.clickSelector('[role=dialog] button[aria-label="Close"]');
   const noteTitle = "Confirm the archive target", noteLabel = "Confirm archive", cardNote = "Only if the backup is verified.";
   const noteCard = fixture.runtime.cards.create({ mate: "firstmate", title: noteTitle, body: "Confirm the archive target.", state: "held", holder: "captain", cardUi: targetUi(noteLabel) });
   await openDetail(noteTitle, noteLabel);
   await page.fill('[aria-label="Decision reply"]', cardNote);
-  await page.clickText("main article button", noteLabel);
+  await page.clickText("[role=dialog] button", noteLabel);
   await waitUntil(() => modelRequests.some(({ text, firstMate }) => firstMate && text.startsWith(`Captain message from card ${expectedCardLabel(noteCard.id)} `) && text.endsWith(cardNote)), "Card confirmation includes the decision reply");
   const oldPrompt = newVisual.cardUi?.promptId;
   assert.equal((await patchForm(detailCard.id, { note: "already-consumed" }, oldPrompt)).status, 400);

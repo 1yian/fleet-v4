@@ -7,14 +7,14 @@ import { submissionKey, submitOnce } from "../promptSubmissions.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
-import type { Card, CardSnapshot, DecisionCard } from "../types.ts";
+import type { Card, CardSnapshot, DecisionCard, VisualAnnotation } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { CardDialog, cardAction, type CardNavigation } from "./CardDialog.tsx";
 
 interface Props {
-  card: DecisionCard; onDismiss?: () => void; onRefresh: () => Promise<void>;
+  card: DecisionCard; onDismiss: () => void; onRefresh: () => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   navigation?: CardNavigation;
@@ -37,6 +37,16 @@ export const submittedCardState = (card: DecisionCard, draft: CardDraft): Record
 
 export const decisionDraftKey = (cardId: string, promptId?: string): `card:${string}` => `card:${cardId}:${promptId ?? ""}:decision`;
 
+export function useDecisionDraft(key: ReturnType<typeof decisionDraftKey>, active: boolean) {
+  useEffect(() => { if (active) retireSupersededDrafts(key); }, [active, key]);
+  const composer = useComposerDraft(key);
+  const annotations = {
+    pins: composer.draft.pins ?? [],
+    onChange: (pins: VisualAnnotation[]) => composer.patch(() => ({ pins: pins.length ? pins : undefined })),
+  };
+  return { ...composer, annotations };
+}
+
 export function DecisionCardSurface(props: Props) {
   return <CardPrompt key={decisionDraftKey(props.card.id, props.card.cardUi?.promptId)} {...props} />;
 }
@@ -50,16 +60,15 @@ const isCaptainHeld = (card: DecisionCard) => card.state === "held" && card.hold
 
 function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, navigation, onOpenCard, readOnly, notice }: Props) {
   const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId(), snoozeId = useId();
-  const composer = useComposerDraft(draftKey), { draft } = composer;
+  const held = !readOnly && isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
+  const composer = useDecisionDraft(draftKey, held), { draft } = composer;
   const deferring = useContext(DeferringCards).has(card.id);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const dismiss = useRef(onDismiss);
+  const dismiss = useRef<(() => void) | undefined>(onDismiss);
   useLayoutEffect(() => {
     dismiss.current = onDismiss;
     return () => { dismiss.current = undefined; };
   }, [onDismiss]);
-  const held = !readOnly && isCaptainHeld(card), snoozed = cardStatus(card) === "snoozed";
-  useEffect(() => { if (held) retireSupersededDrafts(draftKey); }, [held, draftKey]);
   const hasReply = Boolean(draft.text.trim() || draft.files?.length);
   const program = card.cardUi?.openui;
   const loadReview = Boolean(!isCaptainHeld(card) && program && promptId);
@@ -115,16 +124,12 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     const header = <>
       <CardHeading card={card} headingId={headingId} />
       {annotate}
-      {onOpenCard && <button type="button" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => { onDismiss?.(); onOpenCard(card.id); }}>
+      {onOpenCard && <button type="button" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => { onDismiss(); onOpenCard(card.id); }}>
         <span className="hidden sm:inline">Inspect</span><ArrowUpRight className="size-4" />
       </button>}
     </>;
     const content = readOnly && isCaptainHeld(card) ? <fieldset disabled className="contents">{body}</fieldset> : body;
-    if (onDismiss) return <CardDialog title={displayCardRefs(card.title)} header={header} navigation={navigation} onClose={onDismiss}>{notice}{content}</CardDialog>;
-    return <article aria-labelledby={headingId} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
-      <header className="flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-2 rounded-t-2xl border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-4 py-3">{header}</header>
-      <div className="space-y-3 p-4">{content}</div>
-    </article>;
+    return <CardDialog title={displayCardRefs(card.title)} header={header} navigation={navigation} onClose={onDismiss}>{notice}{content}</CardDialog>;
   };
   return <FleetOpenUiHost.Provider value={held && promptId ? {
     saveSecret: card.cardUi?.secretSaved ? undefined : async (scope, name, value) => {
@@ -135,7 +140,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
   } : {}}>
     <OpenUiSurface reviewStatus={reviewStatus} response={response} uiState={uiState} onStateChange={edit} managedState
-      pins={readOnly ? undefined : { pins: draft.pins ?? [], onChange: (pins) => composer.patch(() => ({ pins: pins.length ? pins : undefined })) }}
+      pins={readOnly ? undefined : composer.annotations}
       frame={frame} onReply={held ? send : undefined} footer={(pins, snapshot) => <>
         {held && <>
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}

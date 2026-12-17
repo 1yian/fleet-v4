@@ -205,7 +205,9 @@ try {
     await search.fill(archived.title);
     await search.press("Enter");
     await page.getByRole("heading", { name: archived.title, level: 1 }).waitFor();
-    await page.getByText("Final details").waitFor();
+    await stub.getByRole("button", { name: "Open" }).click();
+    await modal.getByText("Final details").waitFor();
+    await modal.getByRole("button", { name: "Close" }).click();
     const history = page.getByText("Original release report"), composer = page.getByRole("textbox", { name: /^Message #/u });
     await history.waitFor();
     await composer.waitFor();
@@ -214,7 +216,9 @@ try {
     const retryPage = page.getByRole("button", { name: "Try again" });
     await retryPage.waitFor();
     await history.waitFor();
-    await page.getByText("Final details").waitFor();
+    await stub.getByRole("button", { name: "Open" }).click();
+    await modal.getByText("Final details").waitFor();
+    await modal.getByRole("button", { name: "Close" }).click();
     await composer.waitFor({ state: "hidden" });
     await retryPage.click();
     await page.getByText("Follow-up release report").waitFor();
@@ -224,7 +228,11 @@ try {
     await search.press("Enter");
     const decisionReply = page.getByRole("textbox", { name: "Decision reply" });
     const decisionComposer = page.getByRole("textbox", { name: "Send decision to First Mate" });
+    const openDecision = page.getByRole("article", { name: decision.title }).getByRole("button", { name: "Open" });
+    await openDecision.click();
     await decisionReply.waitFor();
+    const decisionDialog = page.getByRole("dialog", { name: decision.title });
+    await decisionDialog.getByRole("button", { name: "Close" }).click();
     const decisionHistory = page.getByText("Prior region research", { exact: true });
     await decisionHistory.waitFor();
     const decisionSummary = `**/api/cards/${decision.id}/summary`;
@@ -232,11 +240,14 @@ try {
     await page.route(decisionSummary, (route) => route.fulfill({ status: 503 }), { times: 1 });
     runtime.bus.publish("worker.log", { cardId: decision.id });
     await retryPage.waitFor();
-    await decisionReply.waitFor({ state: "hidden" });
+    assert.equal(await decisionComposer.count(), 0);
+    await openDecision.click();
+    await decisionDialog.getByText("Read only", { exact: true }).waitFor();
+    assert.equal(await decisionReply.count(), 0);
     const pendingRetry = await pause(decisionSummary);
-    await retryPage.click();
+    await decisionDialog.getByRole("button", { name: "Try again" }).click();
     const retryRoute = await pendingRetry.route;
-    await page.getByText("Refreshing card...", { exact: true }).waitFor();
+    await decisionDialog.getByText("Refreshing card...", { exact: true }).waitFor();
     assert.equal(await decisionReply.count(), 0);
     assert.equal(await decisionComposer.count(), 0);
     await decisionHistory.waitFor();
@@ -244,6 +255,7 @@ try {
     assert.equal((await retryResponse.json()).card.updatedAt, initialSummary.card.updatedAt);
     await retryRoute.fulfill({ response: retryResponse });
     await decisionReply.waitFor();
+    await decisionDialog.getByRole("button", { name: "Close" }).click();
     await decisionComposer.waitFor();
 
     await page.unroute("**/api/diagnostics", serveWarning);
