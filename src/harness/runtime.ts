@@ -194,7 +194,6 @@ export class FleetRuntime {
     const live = this.cards.get(card.id);
     return live?.state === card.state && live.epoch === card.epoch && JSON.stringify(live.watch) === JSON.stringify(card.watch) && this.deployTarget(live.project)?.key === key;
   }
-  private cardHost = (card: Card, repo: RepoConfig) => this.configStore.getHost(card.host ?? repo.cloneHostId ?? repo.hostId);
   private captainArchive(): readonly OptChatEntry[] {
     try { return this.optchat.memory("firstmate").entries; }
     catch { return []; }
