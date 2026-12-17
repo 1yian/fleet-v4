@@ -17,7 +17,7 @@ import { runAxi, type ActionReply, type AskCardAxiArgs, type AxiBackend, type Ax
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor } from "../axi/skills.ts";
 import { cardLabel, displayCardRefs, referencedCards } from "../board/cardIds.ts";
-import { MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
+import { browserDoneRequired, MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   VisualAnnotationSchema, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice,
   type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type Entry, type EventBus, type WorkerReport,
@@ -1503,6 +1503,7 @@ export class FleetRuntime {
     const readTarget = () => {
       const existing = this.cards.get(targetCardId);
       if (!existing) return `Card ${cardLabel(targetCardId)} not found.`;
+      if (existing.cardUi?.browserHandoff) return browserDoneRequired;
       return existing;
     };
     let existing = readTarget();
@@ -1563,7 +1564,7 @@ export class FleetRuntime {
   }
 
   private requireDecisionPrompt(card: Card, promptId?: string) {
-    if (card.cardUi?.browserHandoff) throw new InvalidCardAction("Open Browser and select Done (hand back) to complete this task.");
+    if (card.cardUi?.browserHandoff) throw new InvalidCardAction(browserDoneRequired);
     if (!isCaptainHeld(card) || !card.cardUi?.promptId || promptId !== card.cardUi.promptId) throw new InvalidCardAction("This decision prompt is no longer active. Reload the card.");
     return card.cardUi;
   }
@@ -1935,7 +1936,7 @@ export class FleetRuntime {
       this.deliverPendingCardReplies();
       return { card };
     }
-    if (isCaptainHeld(card)) throw new InvalidCardAction(card.cardUi?.browserHandoff ? "Open Browser and select Done (hand back) to complete this task." : "This card is waiting on your decision. Reload it and send the decision to First Mate.");
+    if (isCaptainHeld(card)) throw new InvalidCardAction(card.cardUi?.browserHandoff ? browserDoneRequired : "This card is waiting on your decision. Reload it and send the decision to First Mate.");
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
     const isWorkerCard = Boolean(card.project && (card.state === "queued" || card.state === "running" || card.state === "watching" || card.attempts > 0 || card.conversationId !== null || card.kindSource !== "mate:emit")), closed = card.state === "done" || card.state === "canceled";
@@ -1964,6 +1965,10 @@ export class FleetRuntime {
   async stopCardWorker(cardId: string): Promise<void> {
     const card = this.cards.get(cardId);
     if (!card) return;
+    if (card.state === "waiting" && card.sharedBrowser) {
+      const handoff = card.needs.map(id => this.cards.get(id)).find(task => task?.state === "held" && task.cardUi?.browserHandoff);
+      if (handoff) this.cards.cancelCard(handoff.id, "Worker stopped.", "captain");
+    }
     if (card.state === "running" && this.activeWorkers.has(cardId)) {
       this.cards.recordWorkerReport(cardId, card.epoch, { status: "stopped", summary: "Stopped by captain.", needs: "Send a message to resume." }, { synthetic: true });
     }

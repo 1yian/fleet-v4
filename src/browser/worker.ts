@@ -29,7 +29,7 @@ export function startWorkerBrowser(sshTarget: string | undefined, shared?: { por
     env: ready(), exited: proc.exited,
     async stop() {
       proc.stdin.end();
-      const timer = setTimeout(() => proc.kill(), 8_000);
+      const timer = setTimeout(() => proc.kill("SIGKILL"), 8_000);
       try { await proc.exited; } finally { clearTimeout(timer); }
     },
   };

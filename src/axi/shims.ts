@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const FLEET_AXI_VERSION = "0.2.0";
@@ -65,7 +65,6 @@ export function ensureRoleShims(shimsDir: string): string | undefined {
     writeFileSync(file, axiShimScript(bin), "utf8");
     chmodSync(file, 0o755);
   }
-  rmSync(join(roleShimsDir(shimsDir, "mate"), "browser-use"), { force: true });
   const browser = join(roleShimsDir(shimsDir, "worker"), "browser-use");
   try {
     writeFileSync(browser, BROWSER_SHIM, { mode: 0o755 });

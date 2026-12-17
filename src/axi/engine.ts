@@ -415,8 +415,10 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     const p = parseCardCmd(args, `${bin} card ${sub} <card_id> --${closing ? "result" : "reason"} "..."`, closing ? "Mark a finished card done" : "Cancel an obsolete card", closing ? { result: ["string!", "Concise final result"] } : { reason: ["string!", "Why canceled"], "cancel-exclusive-needs": ["boolean", "Also cancel exclusive unmet needs"] });
     if (!p.ok) return p.res;
     if (!p.pos[0]) return usageErr("card id is required", p.help);
-    const r = closing ? backend.closeCard(principal, p.pos[0], p.f.result as string) : backend.cancelCard(principal, p.pos[0], p.f.reason as string, Boolean(p.f["cancel-exclusive-needs"]));
-    return r.status === "not_found" ? cmdErr(r.message, `Run \`${bin} card list --all\` to list cards`) : cardResult({ ...r, card: p.pos[0] });
+    try {
+      const r = closing ? backend.closeCard(principal, p.pos[0], p.f.result as string) : backend.cancelCard(principal, p.pos[0], p.f.reason as string, Boolean(p.f["cancel-exclusive-needs"]));
+      return r.status === "not_found" ? cmdErr(r.message, `Run \`${bin} card list --all\` to list cards`) : cardResult({ ...r, card: p.pos[0] });
+    } catch (e) { return cmdErr(e instanceof Error ? e.message : String(e)); }
   }
 
   if (sub === "needs") {

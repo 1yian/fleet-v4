@@ -93,7 +93,7 @@ exec cat >/dev/null`;
       },
       async stop() {
         closed = true;
-        const timeout = setTimeout(() => proc.kill(), 3000);
+        const timeout = setTimeout(() => proc.kill("SIGKILL"), 3000);
         try { proc.stdin.end(); await proc.exited; }
         finally { clearTimeout(timeout); }
       },

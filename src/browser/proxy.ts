@@ -4,11 +4,12 @@ type Bridge = { upstream: WebSocket; pending: string[]; requests: Map<string, st
 export function startProxy(ensure: () => Promise<string>, busy: () => string | undefined, follow: (id: string) => void, created?: (id: string) => void) {
   const prefix = created ? `/flt_${crypto.randomUUID()}` : "";
   const connections = new Set<Bridge>();
-  let http = 0, paused = false, stopped = false;
+  let http = 0, paused = false, stopped = false, unconfirmed = false;
   let drain: ReturnType<typeof Promise.withResolvers<void>> | undefined;
-  const denied = () => stopped ? "Browser lease ended" : busy() || (paused ? lockedMessage : undefined);
-  const active = () => http > 0 || [...connections].some(c => c.requests.size > 0);
+  const denied = () => stopped ? "Browser lease ended" : busy() || (paused || drain ? lockedMessage : undefined);
+  const active = () => unconfirmed || http > 0 || [...connections].some(c => c.requests.size > 0);
   function settled(bridge?: Bridge) {
+    if (bridge && !bridge.client) bridge.pending.length = 0;
     if (bridge && !bridge.client && !bridge.requests.size) {
       connections.delete(bridge);
       bridge.upstream.close();
@@ -26,7 +27,7 @@ export function startProxy(ensure: () => Promise<string>, busy: () => string | u
   }
   function forward(bridge: Bridge, text: string) {
     const { upstream, pending, requests, client } = bridge;
-    if (!client) return;
+    if (!client || client.readyState !== WebSocket.OPEN) return;
     try {
       const { method, id, sessionId, params } = JSON.parse(text);
       const key = JSON.stringify([sessionId ?? "", id]);
@@ -37,6 +38,7 @@ export function startProxy(ensure: () => Promise<string>, busy: () => string | u
         return;
       }
       if (upstream.readyState === WebSocket.CONNECTING) { pending.push(text); return; }
+      if (upstream.readyState !== WebSocket.OPEN) return client.close(1011);
       upstream.send(text);
       requests.set(key, method);
       if ((method === "Target.attachToTarget" || method === "Target.activateTarget") && typeof params?.targetId === "string") follow(params.targetId);
@@ -55,6 +57,7 @@ export function startProxy(ensure: () => Promise<string>, busy: () => string | u
       const conflict = denied();
       if (conflict) return new Response(conflict, { status: 409 });
       http++;
+      let awaitingMutation = false;
       try {
         const base = await ensure();
         const conflict = denied();
@@ -66,8 +69,10 @@ export function startProxy(ensure: () => Promise<string>, busy: () => string | u
           return new Response(null, { status: 400 });
         }
         const mutates = /^\/json\/(?:new|close|activate)/u.test(pathname);
+        awaitingMutation = mutates;
         const res = await fetch(base + pathname + search, { method: req.method, signal: mutates ? undefined : AbortSignal.timeout(5_000) });
         let body = await res.text();
+        awaitingMutation = false;
         if (created && pathname === "/json/new" && res.ok) created(JSON.parse(body).id);
         if (res.ok && pathname !== "/json/protocol" && !/^\/json\/(close|activate)\//u.test(pathname)) {
           const data = JSON.parse(body);
@@ -81,7 +86,10 @@ export function startProxy(ensure: () => Promise<string>, busy: () => string | u
         const ended = denied();
         if (ended) return new Response(ended, { status: 409 });
         return new Response(body, { status: res.status, headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" } });
-      } catch { return new Response("Chrome unavailable", { status: 503 }); }
+      } catch {
+        if (awaitingMutation) unconfirmed = true;
+        return new Response("Chrome unavailable", { status: 503 });
+      }
       finally { http--; settled(); }
     },
     websocket: {
@@ -104,6 +112,7 @@ export function startProxy(ensure: () => Promise<string>, busy: () => string | u
           settled(bridge);
         };
         upstream.onclose = () => {
+          if (requests.size) unconfirmed = true;
           requests.clear();
           bridge.client?.close();
           bridge.client = undefined;
@@ -120,10 +129,11 @@ export function startProxy(ensure: () => Promise<string>, busy: () => string | u
     env: { BU_CDP_URL: `http://127.0.0.1:${server.port}${prefix}`, BU_NAME: `fleet-${server.port}` },
     active, pause,
     resume() { paused = false; },
-    async stop() {
+    stop() {
       stopped = true;
-      await pause();
-      await server.stop(true);
+      const drained = pause();
+      void server.stop(true);
+      return drained;
     },
   };
 }

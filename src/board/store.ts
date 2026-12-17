@@ -17,6 +17,7 @@ export interface WakeBatch {
 }
 type WakeSnapshot = { retry: number; card_updated_at: number | null; card_entries: number | null };
 type WakeRow = WakeSnapshot & { seq: number; note: string; quiet: number; terminal: number; type: string; card_id: string | null };
+export const browserDoneRequired = "Open Browser and select Done (hand back) to complete this task.";
 const WAKE_SELECT = "SELECT m.*, e.type, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq";
 const heldBy = (card: Card, mate: string) => card.state === "held" && card.holder === mate && (card.snoozeUntil ?? 0) <= Date.now();
 const untouched = (card: Card, mate: string, row: WakeSnapshot) => heldBy(card, mate) && card.updatedAt === row.card_updated_at && card.entryCount === row.card_entries;
@@ -665,6 +666,7 @@ export class CardStore {
     return this.db.transaction(() => {
       const existing = this.get(id);
       if (!existing) return null;
+      if (existing.cardUi?.browserHandoff) throw Error(browserDoneRequired);
       const by = opts?.by ?? "system:board";
       if (holder !== "firstmate" && holder !== "captain") throw new Error("Only First Mate or the captain may hold a card.");
       if (holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may ask the captain.");
@@ -840,11 +842,17 @@ export class CardStore {
     })();
   }
 
-  handBackBrowser(id: string, workerId: string, note: string) {
+  handBackBrowser(id: string, visibleTab: string, workerId?: string) {
     this.db.transaction(() => {
-      const closed = this.closeCard(id, `Browser handed back to card ${cardLabel(workerId)}.`, "captain");
-      const worker = closed?.unlocked.find(card => card.id === workerId);
-      if (worker) this.addEntry(workerId, { by: "system:browser", kind: "status", text: note, meta: { epoch: worker.epoch + 1 } });
+      const task = this.get(id);
+      if (!task?.cardUi?.browserHandoff || task.state !== "held" || task.holder !== "captain") throw Error("Browser handoff is no longer pending.");
+      const wake = `The captain handed back the browser (${cardLabel(id)}: ${task.body}). Use switch_tab(${JSON.stringify(visibleTab)}, activate=True) to resume on the tab the captain left visible. Check the page and resume the task.`;
+      const worker = workerId ? this.get(workerId) : null;
+      if (workerId && (worker?.state !== "waiting" || !worker.needs.includes(id))) throw Error("Worker is no longer waiting for the browser.");
+      const result = worker ? `Browser handed back to card ${cardLabel(worker.id)}.` : "Browser handed back to First Mate.";
+      this.completeCard(id, result, "captain");
+      if (worker) this.addEntry(worker.id, { by: "system:browser", kind: "status", text: wake, meta: { epoch: worker.epoch + 1 } });
+      else this.enqueueSystemWake("firstmate", "browser.done", wake, { handoffId: id }, { terminal: true, coalesce: false });
     })();
   }
 
@@ -860,17 +868,21 @@ export class CardStore {
     return unlocked;
   }
 
-  closeCard(id: string, result: string, by = "firstmate", wake?: { readonly mate: string; readonly type: string; readonly note: string }) {
+  closeCard(id: string, result: string, by = "firstmate") {
     return this.db.transaction(() => {
-      if (!this.get(id)) return null;
-      this.patchCard(id, { state: "done", result, worker_status: null, claim_by: null, lease_until: null, snooze_until: null });
-      if (result) this.addEntry(id, { by, kind: "status", text: result });
-      const card = this.get(id)!;
-      this.emit("card.done", id, { card, result });
-      if (wake) this.enqueueSystemWake(wake.mate, wake.type, wake.note, { handoffId: id }, { terminal: true, coalesce: false });
-      const unlocked = this.unlockDependents(id);
-      return { card, unlocked };
+      const card = this.get(id);
+      if (!card) return null;
+      if (card.cardUi?.browserHandoff) throw Error(browserDoneRequired);
+      return this.completeCard(id, result, by);
     })();
+  }
+
+  private completeCard(id: string, result: string, by: string) {
+    this.patchCard(id, { state: "done", result, worker_status: null, claim_by: null, lease_until: null, snooze_until: null });
+    if (result) this.addEntry(id, { by, kind: "status", text: result });
+    const card = this.get(id)!;
+    this.emit("card.done", id, { card, result });
+    return { card, unlocked: this.unlockDependents(id) };
   }
 
   cancelCard(id: string, reason: string, by = "firstmate", opts?: { readonly cancelExclusiveNeeds?: boolean }) {

@@ -138,19 +138,65 @@ try {
     clearInterval(observation);
   }
   console.log("PASS: parallel isolated workers kept separate cookies and removed both profiles after reporting done");
-  const done = gate("done");
-  const shared = await worker("Shared", cli(`switch_tab("${original}", activate=True)\njs('void window.open("${target}/Popup")')\nnew_tab("${target}/Shared")\nprint(js("document.cookie"))`), true, `${done.command}; ${report}`);
+  const done = gate("done"), modal = gate("native-modal"), revoked = gate("driver-revoked");
+  modal.open(); revoked.open();
+  const prompt = `bun -e ${shellQuote(`
+    const env = await fetch(process.env.FLEET_API_URL + "/api/browser/connect", {
+      method: "POST", headers: { Authorization: "Bearer " + process.env.FLEET_AXI_TOKEN, "Content-Type": "application/json" }, body: "{}",
+    }).then(r => r.json());
+    const browser = env.BU_CDP_URL;
+    const tabs = await fetch(browser + "/json/list").then(r => r.json());
+    const target = tabs.find(t => t.title === "Shared");
+    if (!(await fetch(browser + "/json/activate/" + target.id)).ok) throw Error("Could not activate Shared");
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Page.enable" }));
+    socket.onmessage = ({ data }) => {
+      const msg = JSON.parse(data);
+      if (msg.id === 1) socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: {
+        expression: 'document.title = confirm("Fleet takeover test") ? "Modal accepted" : "Modal dismissed"',
+      } }));
+      if (msg.id === 2) throw Error("Evaluation finished before takeover revoked it");
+      if (msg.method === "Page.javascriptDialogOpening" && msg.params.message === "Fleet takeover test") void fetch(${JSON.stringify(`${target}/native-modal`)});
+    };
+    socket.onclose = async ({ code }) => {
+      if (code !== 1008) throw Error("Expected takeover to revoke the driver socket");
+      await fetch(${JSON.stringify(`${target}/driver-revoked`)});
+    };
+  `)}`;
+  const shared = await worker("Shared", cli(`switch_tab("${original}", activate=True)\njs('void window.open("${target}/Popup")')\nnew_tab("${target}/Shared")\nprint(js("document.cookie"))\njs('void window.open("${target}/OwnedChild")')`), true, `${prompt} && ${done.command} && ${report}`);
   assert.match(shared, /journal=signed-in/);
   await tab("Popup").waitFor();
+  await tab("OwnedChild").waitFor();
   assert.match(await worker("Contender", cli('print(page_info())'), true), /Browser busy: leased by card/);
   assert.match(await mate("Challenge lease", 'curl -sS "$BU_CDP_URL/json/version"'), /Browser busy: leased by card/);
+  const deadline = async (promise: Promise<void>, message: string) => {
+    const timeout = Promise.withResolvers<never>();
+    const timer = setTimeout(() => timeout.reject(Error(message)), 25_000);
+    try { await Promise.race([promise, timeout.promise]); }
+    finally { clearTimeout(timer); }
+  };
+  await deadline(modal.entered, "Chrome did not open the native dialog");
+  await button("Take control").click();
+  await page.getByText("You have control").waitFor({ timeout: 8_000 });
+  await deadline(revoked.entered, "Takeover did not revoke the worker socket");
   assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 409);
+  const earlyDone = await page.evaluate(async () => {
+    const res = await fetch("/api/browser/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"action":"done"}' });
+    return { status: res.status, body: await res.text() };
+  });
+  assert.equal(earlyDone.status, 409);
+  assert.match(earlyDone.body, /commands are still settling/);
+  await button("Esc").click({ timeout: 8_000 });
+  await page.waitForFunction(async () => (await (await fetch("/api/browser/state")).json()).tabs.some((t: { title: string }) => t.title === "Modal dismissed"));
+  await button("Done (hand back)").click();
+  await tab("Modal dismissed").waitFor();
   done.open();
   await page.getByText("First Mate driving").waitFor();
-  await tab("Shared").waitFor({ state: "detached" });
+  await tab("Modal dismissed").waitFor({ state: "detached" });
+  await tab("OwnedChild").waitFor({ state: "detached" });
   await tab("Popup").waitFor();
   await tab("Original").waitFor();
-  console.log("PASS: other drivers blocked until release; cleanup closed the explicitly created tab and preserved the ambiguous popup and original tab");
+  console.log("PASS: captain dismissed an in-flight worker dialog after revocation; cleanup closed worker lineage and preserved the ambiguous popup and original tab");
   const peer = { ...local, id: "remote", sshTarget, label: sshTarget, fleetHome: dir };
   assert((await bootstrapRemoteHost(peer)).shimsInstalled);
   remote(initRepo(`${dir}/demo`));
@@ -178,6 +224,9 @@ try {
     body: JSON.stringify({ promptId: handoffTask.cardUi?.promptId, reply: "Signed in" }),
   });
   assert.match(await wrongAction.text(), /Done \(hand back\)/);
+  const wrongClose = await runtime.executeAxi(operator, ["card", "close", handoffTask.id, "--result", "Signed in"]);
+  assert.notEqual(wrongClose.exitCode, 0);
+  assert.match(wrongClose.stdout, /Done \(hand back\)/);
   assert.equal(runtime.cards.get(handoffTask.id)?.state, "held");
   assert.equal(card("Remote").state, "waiting");
   await button("Take control").click();
