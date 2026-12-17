@@ -168,14 +168,14 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
 
 export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
-  const [card, setCard] = useState<(Card & { submittedState?: Record<string, unknown> }) | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
+  const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
   const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
   const [earlier, setEarlier] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const revision = useRef(0), conversationId = card?.conversationId ?? null;
 
   useEffect(() => {
     let active = true;
-    api.getCardDetail(cardId).then((res) => { if (active) { setCard({ ...res.card, submittedState: res.submittedState }); setEntries(res.entries); } }).catch(() => {});
+    api.getCardDetail(cardId).then((res) => { if (active) { setCard(res.card); setEntries(res.entries); } }).catch(() => {});
     return () => { active = false; };
   }, [cardId, refreshTick]);
 
@@ -280,7 +280,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     });
   }
   if (isCaptainHeld || card.cardUi?.openui) {
-    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} submittedState={card.submittedState} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
+    inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   }
 
   return (

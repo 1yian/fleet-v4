@@ -379,16 +379,22 @@ try {
   assert.equal(fromBare.exitCode, 0, "A readable program file is validated by content, not by its suffix");
   const zone = runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Deployment zone", body: "Select a zone." });
   runtime.cards.hold(zone.id, "captain", { by: "firstmate", cardUi: {
-    uiState: {}, openui: '$zone = ""\nroot = Col([Title("Choose a zone"), RadioGroup($zone, ["East", "West"], "Zone", "pills"), Button("Confirm zone"), Button("Zone details", @OpenUrl("https://example.invalid/notes"))])',
+    uiState: {}, openui: '$zone = ""\n$left = 30\nroot = Col([Title("Choose a zone"), RadioGroup($zone, ["East", "West"], "Zone", "pills"), Timer($left, "Review timer"), Button("Confirm zone"), Button("Zone details", @OpenUrl("https://example.invalid/notes"))])',
   } });
   const checkpoints = Array.from({ length: 36 }, (_, i) => [`Check ${i}`, "Ready"]);
   runtime.getChatHistory("firstmate").push({ id: "zone-review", mateId: "firstmate", role: "assistant", ts: Date.now(), text: `root = Col([CardEmbed("${zone.id}"), Table(["Check", "Status"], ${JSON.stringify(checkpoints)})])` });
   await page.goto(url);
   const openZone = page.getByRole("article", { name: zone.title }).getByRole("button", { name: "Open" });
   const modal = page.getByRole("dialog", { name: zone.title });
+  const transcript = page.locator(".fleet-chat .overflow-y-auto.overscroll-y-none");
+  const jumpToLatest = page.getByRole("button", { name: "Jump to latest" });
+  await page.getByText("Check 35", { exact: true }).waitFor({ state: "attached" });
   for (const annotate of [true, false]) {
+    await openZone.evaluate((button) => button.scrollIntoView({ block: "center", behavior: "instant" }));
+    await jumpToLatest.waitFor();
     await openZone.click();
     await modal.getByText("Choose a zone").waitFor();
+    assert(await transcript.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight > 47), "The open card must leave the chat detached before submission");
     if (annotate) {
       await modal.getByRole("switch", { name: "Annotate" }).click();
       await modal.getByText("Choose a zone").click();
@@ -408,22 +414,28 @@ try {
   }
   await openZone.click();
   await modal.getByText("Already answered").waitFor();
-  assert(await modal.locator('input[type="radio"]').nth(1).isChecked());
-  assert(await modal.locator('input[type="radio"]').first().isDisabled());
-  assert(await modal.getByText("Confirm zone").isDisabled());
+  const assertWestReview = async (surface: typeof modal) => {
+    assert(await surface.getByRole("radio", { name: "West", checked: true }).isDisabled());
+    assert(await surface.getByRole("radio", { name: "East", checked: false }).isDisabled());
+    const timer = surface.getByRole("timer", { name: "Review timer" });
+    assert(await timer.getByRole("button", { name: "Start" }).isDisabled());
+    assert.equal(await timer.getByText("0:30", { exact: true }).textContent(), "0:30");
+    assert(await surface.getByRole("button", { name: "Confirm zone" }).isDisabled());
+  };
+  await assertWestReview(modal);
   const [details] = await Promise.all([context.waitForEvent("page"), modal.getByText("Zone details").click()]);
   await details.close();
   await modal.getByRole("button", { name: "Inspect" }).click();
   const inlineZone = page.getByRole("article", { name: zone.title });
   await inlineZone.getByText("Already answered").waitFor();
-  assert(await inlineZone.getByText("Confirm zone", { exact: true }).isDisabled());
+  await assertWestReview(inlineZone);
 
   const cardUrl = `${url}/api/cards/${zone.id}`;
   const reviewUrl = `${cardUrl}/summary?review=1`, fleetPage = { Referer: `${url}/` };
   const reviewResponse = await context.request.get(reviewUrl, { headers: fleetPage });
   assert.equal(reviewResponse.status(), 200);
   assert.equal(reviewResponse.headers()["access-control-allow-origin"], undefined);
-  assert.deepEqual((await reviewResponse.json()).submittedState, { $zone: "West" });
+  assert.deepEqual((await reviewResponse.json()).submittedState, { $zone: "West", $left: 30 });
   for (const headers of [undefined, { Origin: "http://elsewhere.invalid", ...fleetPage }]) {
     const denied = await context.request.get(reviewUrl, { headers });
     assert.equal(denied.status(), 403);
@@ -433,6 +445,25 @@ try {
     const response = await context.request.get(`${cardUrl}${path}`);
     assert.equal(response.status(), 200);
     assert.equal((await response.json()).submittedState, undefined);
+  }
+
+  runtime.cards.addEntry(zone.id, { by: "firstmate", kind: "reply", text: "Zone review transcript retained." });
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: (request) => {
+    const { pathname, search } = new URL(request.url);
+    return fetch(`${url}${pathname}${search}`, { headers: request.headers, signal: request.signal });
+  } });
+  const proxiedPage = await context.newPage();
+  try {
+    await proxiedPage.goto(proxy.url.href);
+    await proxiedPage.getByRole("article", { name: zone.title }).getByRole("button", { name: "Open" }).click();
+    const proxiedModal = proxiedPage.getByRole("dialog", { name: zone.title });
+    await proxiedModal.getByText("Saved answer unavailable", { exact: true }).waitFor();
+    await proxiedModal.getByRole("button", { name: "Inspect" }).click();
+    await proxiedPage.getByRole("article", { name: zone.title }).getByText("Saved answer unavailable", { exact: true }).waitFor();
+    await proxiedPage.getByText("Zone review transcript retained.", { exact: true }).waitFor();
+  } finally {
+    await proxiedPage.close();
+    proxy.stop(true);
   }
 
   const planned = await runtime.executeAxi(token, ["card", "dispatch", zone.id]);
@@ -456,7 +487,7 @@ try {
   const zonePlan = page.locator("details").filter({ hasText: "Approved Plan" });
   await zonePlan.locator("summary").click();
   await zonePlan.getByText("Already answered").waitFor();
-  assert(await zonePlan.locator('input[type="radio"]').nth(1).isChecked());
+  await assertWestReview(zonePlan);
 
   await reaskZone();
   const canceled = await context.request.post(`${cardUrl}/cancel`, { data: { reason: "No new zone needed" } });

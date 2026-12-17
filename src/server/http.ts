@@ -208,14 +208,14 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", cardDetailPath, async ({ m, cardReview }) => {
       const id = dec(m), card = runtime.cards.get(id); if (!card) return notFound("Card not found");
       if (m[2] === "worker-logs") return json({ workerLogs: runtime.getWorkerLogs(id) });
-      const sum = () => ({ card, entries: runtime.cards.listEntries(id, true), initiative: card.initiativeId ? runtime.cards.getInitiative(card.initiativeId) : null, needsCards: card.needs.map((n) => runtime.cards.get(n)).filter((c): c is NonNullable<typeof c> => Boolean(c)), unblocksCards: runtime.cards.listDependents(id) });
       if (cardReview) {
-        const detail = sum(), { promptId, openui } = card.cardUi ?? {};
-        const decision = promptId && openui && detail.entries.findLast((e) => e.by === "captain" && e.kind === "decision" && e.meta?.promptId === promptId);
+        const { promptId, openui } = card.cardUi ?? {};
+        const decision = promptId && openui && runtime.cards.listEntries(id, true).findLast((e) => e.by === "captain" && e.kind === "decision" && e.meta?.promptId === promptId);
         const snapshot = decision ? runtime.cards.decisionSnapshot(decision.id) : undefined;
         const submittedState = snapshot && snapshot.openui === openui ? snapshot.state ?? {} : undefined;
-        return Response.json({ ...detail, submittedState }, { headers: { "Cache-Control": "no-store" } });
+        return Response.json({ promptId, openui, submittedState }, { headers: { "Cache-Control": "no-store" } });
       }
+      const sum = () => ({ card, entries: runtime.cards.listEntries(id, true), initiative: card.initiativeId ? runtime.cards.getInitiative(card.initiativeId) : null, needsCards: card.needs.map((n) => runtime.cards.get(n)).filter((c): c is NonNullable<typeof c> => Boolean(c)), unblocksCards: runtime.cards.listDependents(id) });
       if (m[2] === "summary") return json(sum());
       const repo = card.project ? runtime.configStore.getRepo(card.project) : undefined;
       const diff = card.worktreePath ? await getWorktreeDiff(card.worktreePath, repo?.baseBranch ?? "main", runtime.configStore.getHost(card.host ?? repo?.cloneHostId)) : null;

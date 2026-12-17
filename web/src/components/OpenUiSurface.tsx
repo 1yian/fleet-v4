@@ -13,14 +13,15 @@ type UiState = Record<string, unknown>;
 export type OpenUiReply = { message: string; context?: unknown; uiState: UiState; annotations: VisualAnnotation[] };
 const noState: UiState = {};
 const reviewLibrary = fleetOpenUiLibrary.extend({ components: { override: [
-  "Input", "TextArea", "Select", "SegmentedControl", "Slider", "Checkbox", "RadioGroup", "DatePicker", "Button", "IconButton", "Pressable",
+  "Input", "TextArea", "Select", "SegmentedControl", "Slider", "Checkbox", "RadioGroup", "DatePicker", "Timer", "Button", "IconButton", "Pressable",
 ].map((name) => {
   const binding = fleetOpenUiLibrary.components[name]!, Control = binding.component;
   return { ...binding, component: (args: Parameters<typeof Control>[0]) => {
     const action = args.props.action as ActionPlan | undefined;
-    const control = <Control {...args} />;
-    if (action?.steps?.length && action.steps.every((step) => step.type === ACTION_STEPS.OpenUrl || (step.type === "custom_action" && step.name === "CopyToClipboard"))) return control;
-    return <fieldset disabled inert className="contents [&_button]:opacity-50">{control}</fieldset>;
+    if (action?.steps?.length && action.steps.every((step) => step.type === ACTION_STEPS.OpenUrl || (step.type === "custom_action" && step.name === "CopyToClipboard"))) return <Control {...args} />;
+    return <fieldset disabled aria-disabled={name === "Pressable" || undefined} className={`contents [&_button]:opacity-50${name === "DatePicker" || name === "Select" ? " pointer-events-none" : ""}`}>
+      <Control {...args} props={name === "Pressable" ? { ...args.props, action: undefined } : args.props} />
+    </fieldset>;
   } };
 }) } });
 const pauseOnUnmount = (node: HTMLDivElement | null) => {
@@ -29,7 +30,7 @@ const pauseOnUnmount = (node: HTMLDivElement | null) => {
 const themeMode = () => document.documentElement.classList.contains("dark") ? "dark" as const : "light" as const;
 
 export function OpenUiSurface({ response, isStreaming, inert, reviewStatus, uiState = noState, onStateChange, onReply, frame, footer, managedState, pins: controlledPins }: {
-  response: string; reviewStatus?: "Already answered" | "Read only"; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
+  response: string; reviewStatus?: "Already answered" | "Read only" | "Loading saved answer..." | "Saved answer unavailable"; isStreaming?: boolean; inert?: boolean; uiState?: UiState; onStateChange?: (patch: UiState) => void;
   onReply?: (reply: OpenUiReply) => Promise<void>;
   frame?: (body: ReactNode, annotate: ReactNode) => ReactNode;
   footer?: (pins: VisualAnnotation[], snapshot: () => UiState) => ReactNode;
