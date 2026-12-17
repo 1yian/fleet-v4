@@ -1809,7 +1809,7 @@ export class FleetRuntime {
   }
 
   private occupiedSlots() {
-    const running = new Map(this.cards.list({ state: "running" }).map((c) => [c.id, c.host]));
+    const running = this.cards.runningHosts();
     for (const id of this.activeWorkers.keys()) {
       if (!running.has(id)) running.set(id, this.activeTargets.get(id)?.host.id ?? this.cards.get(id)?.host ?? null);
     }

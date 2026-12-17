@@ -638,11 +638,18 @@ export class CardStore {
   }
 
   claimCard(id: string, leaseMs = WORKER_ACTIVE_LEASE_MS): Card | null {
-    const now = Date.now();
-    if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
-    const card = this.get(id)!;
-    this.emit("card.claimed", card.id, { card, hostId: card.host });
-    return card;
+    return this.db.transaction(() => {
+      const now = Date.now();
+      if (!this.db.query(`UPDATE cards AS c SET state = 'running', worker_status = 'working', claim_by = NULL, lease_until = ?, running_since = ?, epoch = epoch + 1, attempts = attempts + 1, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'queued' AND ${NEEDS_MET}`).run(now + leaseMs, now, now, id).changes) return null;
+      const card = this.get(id)!;
+      this.emit("card.claimed", card.id, { card, hostId: card.host });
+      return card;
+    })();
+  }
+
+  runningHosts() {
+    const rows = this.db.query("SELECT id, host FROM cards WHERE state = 'running'").all() as { id: string; host: string | null }[];
+    return new Map(rows.map(({ id, host }) => [id, host]));
   }
 
   renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'running'").run(Date.now() + leaseMs, Date.now(), id).changes > 0;
