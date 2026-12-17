@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Check, Ellipsis, Globe, House, Inbox, Moon, Repeat, Search, Settings, Sun, X } from "lucide-react";
 import { cardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
-import type { Card, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig } from "../types.ts";
+import type { CardSnapshot, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
@@ -12,7 +12,7 @@ export type NavView =
   | { kind: "chat"; mateId: "firstmate" } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
 
 interface Props {
-  view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: Card[];
+  view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: CardSnapshot[];
   repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
   diagnostics?: DiagnosticsReport; theme: "dark" | "light";
@@ -141,7 +141,7 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
         </button>
         <button type="button" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn(view.kind === "browser")}>
           <span className="flex items-center gap-2.5"><Globe aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Browser</span>
-          {cards.some((c) => c.state === "held" && c.cardUi?.browserHandoff) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
+          {cards.some((c) => c.state === "held" && ("body" in c ? c.cardUi?.browserHandoff : c.browserHandoff)) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
         </button>
       </nav>
 

@@ -1,7 +1,8 @@
 import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 import { ArrowLeft, Ellipsis, XCircle } from "lucide-react";
-import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState } from "../types.ts";
+import { useCardDetail } from "../useCardDetail.ts";
+import type { Card, CardSnapshot, ChatMessage, ChatToolTrace, ChatTurnBlock, EntryRecord, LiveStreamState } from "../types.ts";
 import type { Attachment } from "../../../src/attachments.ts";
 import { api } from "../api.ts";
 import { retryClientId, submissionKey, submitOnce } from "../promptSubmissions.ts";
@@ -14,7 +15,7 @@ import { OpenUiSurface } from "./OpenUiSurface.tsx";
 import { SidebarOpenButton } from "./ui.tsx";
 
 interface Props {
-  cardId: string; initialCard?: Card; refreshTick: number;
+  cardId: string; initialCard?: CardSnapshot; refreshTick: number;
   onBack: () => void;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze: (cardId: string) => Promise<void>;
@@ -168,16 +169,10 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
 
 export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
-  const [card, setCard] = useState<Card | null>(initialCard ?? null), [entries, setEntries] = useState<EntryRecord[]>([]);
+  const { card, entries, setCard, failed, retry } = useCardDetail(cardId, initialCard, refreshTick);
   const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
   const [earlier, setEarlier] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const revision = useRef(0), conversationId = card?.conversationId ?? null;
-
-  useEffect(() => {
-    let active = true;
-    api.getCardDetail(cardId).then((res) => { if (active) { setCard(res.card); setEntries(res.entries); } }).catch(() => {});
-    return () => { active = false; };
-  }, [cardId, refreshTick]);
 
   useEffect(() => {
     setRows([]); setRawStream(undefined); setEarlier(null); setStreamStatus("loading");
@@ -248,7 +243,9 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
 
   const messages = useMemo(() => card ? mergeCardMessages(card, entries, conversationId ? rows : [], workerChat?.messages ?? []) : [], [card, entries, conversationId, rows, workerChat]);
 
-  if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">Loading {cardLabel(cardId)}...</div>;
+  if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">
+    {failed ? <p role="alert">Could not load {cardLabel(cardId)}. <button className="underline" onClick={retry}>Try again</button> or <button className="underline" onClick={onBack}>return home</button>.</p> : <p role="status">Loading {cardLabel(cardId)}...</p>}
+  </div>;
 
   const isOpen = card.state !== "done" && card.state !== "canceled";
   const inlineItems: Array<{ ts: number; element: ReactElement }> = [];

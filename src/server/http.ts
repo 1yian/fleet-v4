@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
-import type { Card } from "../board/types.ts";
+import { snapshotCard } from "../board/snapshot.ts";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../config/schema.ts";
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
@@ -146,12 +146,16 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
     ["GET", /^\/api\/health$/u, () => json({ ok: true })],
     ["GET", /^\/api\/service-check$/u, async () => json(await runtime.checkLocalService())],
-    ["GET", /^\/api\/bootstrap$/u, async () => {
-      const [accounts, diagnostics] = await Promise.all([runtime.router.getAccountStatuses(), runtime.diagnostics.current()]);
-      const inboxNow = Date.now(), cards = runtime.cards.list();
-      return json({ config: runtime.configStore.get(), pulse: runtime.cards.getPulse(), cards, triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), inbox: runtime.cards.listInbox("active", inboxNow), snoozed: runtime.cards.listInbox("snoozed", inboxNow), accounts, jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(), sourceSecrets: runtime.secretStore.listSourceMeta(runtime.configStore.get().sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(), diagnostics, recentEvents: runtime.bus.recent(40).map((event) => { const card = event.data["card"] as Card | undefined; return card?.id ? { ...event, data: { ...event.data, card: runtime.cards.withoutConsumedForm(card) } } : event; }) });
+    ["GET", /^\/api\/bootstrap$/u, () => {
+      const config = runtime.configStore.get();
+      return json({
+        config, inboxNow: Date.now(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
+        triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), jev: runtime.decisions.getStats(),
+        scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(),
+        sourceSecrets: runtime.secretStore.listSourceMeta(config.sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(),
+      });
     }],
-    ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.runDiagnostics({ probeRemoteHosts: url.searchParams.get("probe") === "true" }) })],
+    ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.diagnostics.current(url.searchParams.get("probe") === "true") })],
     ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
     ["GET", /^\/api\/hosts$/u, () => json({ hosts: runtime.configStore.get().hosts, probes: runtime.diagnostics.getCachedHostProbes(), discoveredPeers: runtime.discoverPeers() })],
     ["GET", /^\/api\/hosts\/discover$/u, () => json({ peers: runtime.discoverPeers() })],

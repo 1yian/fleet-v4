@@ -10,7 +10,10 @@ import { attachedText, displayText, type Attachment } from "../../../src/attachm
 import { AttachmentChips, attachmentEvents } from "./Attachments.tsx";
 import { ChatComposer } from "./ChatComposer.tsx";
 import { useComposerDraft } from "../composerDrafts.ts";
-import type { Card, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
+import { firstPreviewLine, previewInputs } from "../../../src/board/snapshot.ts";
+import { useCardDetail } from "../useCardDetail.ts";
+import { CardDialog } from "./CardDialog.tsx";
+import type { Card, CardSnapshot, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi, openUiText } from "../../../src/ui/openIntelligentUi.tsx";
 import { CardHeading, DecisionCardSurface } from "./DecisionCardSurface.tsx";
@@ -18,7 +21,7 @@ import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot, Workin
 import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
 
 interface ChatProps {
-  mateId: string; mateName: string; messages: ChatMessage[]; cards?: Card[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
+  mateId: string; mateName: string; messages: ChatMessage[]; cards?: CardSnapshot[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
   streamKey?: string; liveStream?: LiveStreamState; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; worker?: boolean; onStop?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; projectCount?: number; machineCount?: number;
@@ -32,19 +35,20 @@ interface ChatProps {
   onOpenCard?: (cardId: string) => void;
   onOpenSettings?: (tab?: "general" | "projects" | "machines" | "models") => void;
 }
-function previewText(card: Card) {
-  const firstLine = (source?: string) => {
-    for (const raw of source?.split("\n") ?? []) {
-      const line = raw.trim().replace(/^#+\s+/u, "").replaceAll(/\[([^\]]+)\]\([^)]+\)/gu, "$1").replaceAll(/\*\*|__|`/gu, "");
-      if (!line || line.toLowerCase() === card.title.trim().toLowerCase()) continue;
-      return line;
-    }
-  };
-  const ui = card.cardUi;
-  return firstLine(ui?.summary) || (ui?.openui && firstLine(openUiText(ui.openui, ui.uiState))) || firstLine(card.body);
+function previewText(card: CardSnapshot) {
+  const { preview, previewUi } = "body" in card ? previewInputs(card) : card;
+  return (previewUi && firstPreviewLine(card.title, openUiText(previewUi.openui, previewUi.uiState))) || preview;
 }
 
-function ChatCard({ card, onOpen }: { card: Card; onOpen: (id: string) => void }) {
+function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSnapshot; onDismiss: () => void } & Omit<React.ComponentProps<typeof DecisionCardSurface>, "card" | "onDismiss">) {
+  const { card, failed, retry } = useCardDetail(snapshot.id, snapshot);
+  if (card) return <DecisionCardSurface card={card} onDismiss={onDismiss} {...actions} />;
+  return <CardDialog title={displayCardRefs(snapshot.title)} header={<CardHeading card={snapshot} headingId="loading-card-title" />} onClose={onDismiss}>
+    {failed ? <p role="alert">Could not load this card. <button className="underline" onClick={retry}>Try again</button></p> : <p role="status">Loading card...</p>}
+  </CardDialog>;
+}
+
+function ChatCard({ card, onOpen }: { card: CardSnapshot; onOpen: (id: string) => void }) {
   const heading = useId(), summary = useMemo(() => previewText(card), [card]);
   return <article aria-labelledby={heading} onClick={(event) => {
     if (event.target instanceof Element && !event.target.closest("a, button")) onOpen(card.id);
@@ -591,6 +595,6 @@ export function ChatView(p: ChatProps) {
       {isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
   </ThreadPrimitive.Root></FleetOpenUiHost.Provider>
-    {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <DecisionCardSurface card={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={() => { setFollowSubmission(true); return onCardRefresh(); }} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}
+    {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <ChatCardDialog key={openCard.id} snapshot={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={() => { setFollowSubmission(true); return onCardRefresh(); }} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}
   </AssistantRuntimeProvider>;
 }

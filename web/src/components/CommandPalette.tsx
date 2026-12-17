@@ -1,13 +1,13 @@
 import { cardKey, cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Cpu, FolderGit2, Globe, House, Inbox, Brain, Moon, Repeat, Search, Server, Settings, Sun } from "lucide-react";
-import type { Card, RepoConfig } from "../types.ts";
+import type { CardSnapshot, RepoConfig } from "../types.ts";
 import { cardStatus, CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import { usePresence } from "./ui.tsx";
 import type { NavView } from "./Sidebar.tsx";
 
-interface Props { open: boolean; onClose: () => void; repos: RepoConfig[]; cards: Card[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onToggleTheme: () => void; }
+interface Props { open: boolean; onClose: () => void; repos: RepoConfig[]; cards: CardSnapshot[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onToggleTheme: () => void; }
 export function CommandPalette(props: Props) {
   const { mounted } = usePresence(props.open);
   return mounted ? <PaletteDialog {...props} /> : null;

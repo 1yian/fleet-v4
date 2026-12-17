@@ -7,7 +7,7 @@ import { submissionKey, submitOnce } from "../promptSubmissions.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
-import type { Card } from "../types.ts";
+import type { Card, CardSnapshot } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
@@ -151,7 +151,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
   </FleetOpenUiHost.Provider>;
 }
 
-export function CardHeading({ card, headingId, preview }: { card: Card; headingId: string; preview?: boolean }) {
+export function CardHeading({ card, headingId, preview }: { card: CardSnapshot; headingId: string; preview?: boolean }) {
   const pr = card.prUrl && <a href={card.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]">PR <ArrowUpRight className="size-3" /></a>;
   return <div className={preview ? "" : "contents sm:block sm:min-w-0 sm:flex-1"}>
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[var(--text-muted)] sm:gap-x-2 max-sm:[&>span]:text-[11px]">

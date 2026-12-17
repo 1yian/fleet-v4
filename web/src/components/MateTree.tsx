@@ -1,7 +1,7 @@
 import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Hourglass } from "lucide-react";
-import type { Card, HostConfig, RepoConfig } from "../types.ts";
+import type { CardSnapshot, HostConfig, RepoConfig } from "../types.ts";
 import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph, WatchLabel } from "./CardStatusGlyph.tsx";
@@ -71,7 +71,7 @@ function DependencyRail({ rail }: { rail: NonNullable<NavNode["rail"]> }) {
 }
 
 export const MateTree = memo(function MateTree({ cards, repos, hosts, view, onSelect, prefs, save, showClosed }: {
-  cards: Card[];
+  cards: CardSnapshot[];
   repos: RepoConfig[]; hosts: HostConfig[]; prefs: Record<string, boolean>; save: (k: string, v: boolean) => void;
   showClosed: boolean; view: NavView; onSelect: (v: NavView) => void;
 }) {

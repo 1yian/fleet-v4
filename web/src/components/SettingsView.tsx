@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { BookOpenText, Brain, Cpu, FolderGit2, KeyRound, Loader2, Mic, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
-import type { BootstrapPayload, DiscoveredRepo, DreamerCheckpoint, MemoryScope, RepoConfig, SecretMeta } from "../types.ts";
+import type { AccountStatus, BootstrapPayload, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, MemoryScope, RepoConfig, SecretMeta } from "../types.ts";
 import { AccountsView } from "./AccountsView.tsx";
 import { SourcesView } from "./SourcesView.tsx";
 import { VoiceSettings } from "./VoiceSettings.tsx";
@@ -11,6 +11,7 @@ import { Badge, Button, errorMessage, Input, PageFrame, SegmentedControl, Select
 
 export type SettingsTab = "general" | "projects" | "machines" | "memory" | "models" | "accounts" | "sources" | "voice";
 interface Props {
+  diagnostics?: DiagnosticsReport | null; onCheck: (probe?: boolean) => Promise<void>;
   data: BootstrapPayload; initialTab?: SettingsTab; projectId?: string; theme: "dark" | "light";
   onToggleTheme: (next: "dark" | "light") => void;
   charterRevision: number; onRefresh: () => Promise<void>; onAskFirstMate: (prompt: string) => void;
@@ -25,6 +26,8 @@ export function SettingsView(props: Props) {
   const { initialTab = "general", data, projectId } = props;
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
+  const { onCheck } = props;
+  useEffect(() => { if (tab === "general" || tab === "machines" || tab === "projects") void onCheck(); }, [tab, onCheck]);
   return <PageFrame title="Settings">
     <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-4 sm:px-7 py-5 sm:py-7 flex flex-col md:flex-row gap-5 md:gap-10">
       <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 grid grid-cols-2 min-[370px]:grid-cols-3 sm:grid-cols-4 md:flex md:flex-col gap-1.5 md:gap-1">
@@ -44,14 +47,16 @@ export function SettingsView(props: Props) {
   </PageFrame>;
 }
 
-function GeneralSection({ data, theme, onToggleTheme, charterRevision, onRefresh, onAskFirstMate }: Props) {
-  const [checking, setChecking] = useState(false), diag = data.diagnostics, tone = diag.overallStatus === "healthy" ? "ok" : diag.overallStatus === "degraded" ? "danger" : "warn";
+function GeneralSection({ diagnostics: diag, theme, onToggleTheme, charterRevision, onCheck, onAskFirstMate }: Props) {
+  const [checking, setChecking] = useState(false), tone = diag?.overallStatus === "healthy" ? "ok" : diag?.overallStatus === "degraded" ? "danger" : "warn";
   return <div className="space-y-6">
     <SettingSection title="Appearance"><SettingRow label="Theme"><SegmentedControl ariaLabel="Theme" value={theme} onChange={onToggleTheme} options={[{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} /></SettingRow></SettingSection>
-    <SettingSection title="Health & Readiness" description="Live checks across models, machines, and managed project clones." action={<Button size="xs" disabled={checking} onClick={async () => { setChecking(true); try { await api.diagnostics(true); await onRefresh(); } finally { setChecking(false); } }}><RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} /> {checking ? "Checking..." : "Re-check"}</Button>}>
+    <SettingSection title="Health & Readiness" description="Live checks across models, machines, and managed project clones." action={<Button size="xs" disabled={checking} onClick={async () => { setChecking(true); try { await onCheck(true); } finally { setChecking(false); } }}><RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} /> {checking ? "Checking..." : "Re-check"}</Button>}>
+      {!diag ? <SettingRow label={diag === null ? "Health check unavailable" : "Checking Fleet health..."}><span /></SettingRow> : <>
       <SettingRow label="Status" description={`Local: ${diag.server.url}${diag.server.tailscaleUrl ? ` · Tailscale: ${diag.server.tailscaleUrl}` : ""}`}><Badge tone={tone}><StatusDot tone={tone} /> {diag.overallStatus === "healthy" ? "Healthy" : diag.overallStatus === "degraded" ? "Action needed" : "Setup incomplete"}</Badge></SettingRow>
       {diag.issues.length === 0 ? <SettingRow label="All checks passing" description="No configuration issues detected."><Badge tone="ok">Ready</Badge></SettingRow>
         : diag.issues.map((issue) => <SettingRow key={issue.id} label={issue.title} description={issue.detail}><Badge tone={issue.severity === "error" ? "danger" : issue.severity === "warn" ? "warn" : "neutral"}>{issue.severity}</Badge><Button size="xs" onClick={() => onAskFirstMate(`Fix this Fleet setup issue: ${issue.title} - ${issue.fixHint}`)}>Fix with First Mate</Button></SettingRow>)}
+      </>}
     </SettingSection>
     <InstructionsSection charterPath="/api/charters/firstmate" name="First Mate" charterRevision={charterRevision} />
   </div>;
@@ -64,13 +69,13 @@ const repoToForm = (r: RepoConfig | null | undefined): RepoForm => ({
   cowText: (r?.cowPaths ?? ["node_modules", ".venv", "target"]).join(", "), startupScript: r?.startupScript ?? "",
 });
 
-function ProjectsSection({ data, projectId, onRefresh, charterRevision }: Props) {
-  const { repos, hosts } = data.config, localHostId = data.diagnostics.server.localHostId, initialRepo = repos.find((r) => r.id === projectId) ?? repos[0];
+function ProjectsSection({ data, diagnostics, projectId, onRefresh, charterRevision }: Props) {
+  const { repos, hosts } = data.config, localHostId = diagnostics?.server.localHostId ?? hosts.find((host) => !host.sshTarget)?.id ?? "", initialRepo = repos.find((r) => r.id === projectId) ?? repos[0];
   const [form, setForm] = useState<RepoForm>(() => repoToForm(initialRepo)), [busy, setBusy] = useState<"" | "save" | "clone" | "scan" | "test">("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null), [discovered, setDiscovered] = useState<DiscoveredRepo[] | null>(null), [testOutput, setTestOutput] = useState<{ ok: boolean; durationMs: number; scrubbedOutput: string } | null>(null);
   const [secret, setSecret] = useState({ name: "", value: "", scope: initialRepo?.id ?? "global" });
   const patch = (p: Partial<RepoForm>) => setForm((f) => ({ ...f, ...p })), selectRepo = (repo: RepoConfig | null) => { setTestOutput(null); setStatusMsg(null); setForm(repoToForm(repo)); setSecret((s) => ({ ...s, scope: repo?.id ?? "global" })); };
-  const selectedRepo = repos.find((r) => r.id === form.selectedId) ?? null, selectedHealth = data.diagnostics.repos.find((r) => r.id === form.selectedId);
+  const selectedRepo = repos.find((r) => r.id === form.selectedId) ?? null, selectedHealth = diagnostics?.repos.find((r) => r.id === form.selectedId);
   const runSave = async (payload: Parameters<typeof api.saveRepo>[0] | string) => {
     const migrate = typeof payload === "string";
     setBusy(migrate ? "clone" : "save"); setStatusMsg(null);
@@ -140,9 +145,9 @@ function ProjectSecretsList({ secrets, projectId, onRefresh }: { secrets: Secret
   return <>{ungrouped.map(renderRow)}{[...groups].map(([key, { prefix, scope, names }]) => <details key={key}><summary className="cursor-pointer px-5 py-4 font-medium text-[var(--text-primary)]">{prefix} · {names.length} {names.length === 1 ? "secret" : "secrets"}{scope === "global" ? " · Global" : ""}</summary><div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] pl-3">{names.map(renderRow)}</div></details>)}</>;
 }
 
-function MachinesSection({ data, onRefresh }: Props) {
+function MachinesSection({ data, diagnostics, onRefresh }: Props) {
   const [sshTarget, setSshTarget] = useState(""), [label, setLabel] = useState(""), [busyId, setBusyId] = useState<string | null>(null), [message, setMessage] = useState<string | null>(null);
-  const probesById = new Map(data.diagnostics.hosts.map((p) => [p.hostId, p])), unconfigured = data.diagnostics.discoveredPeers.filter((p) => !p.alreadyConfigured);
+  const probesById = new Map(diagnostics?.hosts.map((p) => [p.hostId, p])), unconfigured = diagnostics?.discoveredPeers.filter((p) => !p.alreadyConfigured) ?? [];
   const runBusy = async (id: string, fn: () => Promise<void>) => { setBusyId(id); try { await fn(); await onRefresh(); } finally { setBusyId(null); } };
   const addHost = (target: string, customLabel?: string) => {
     if (!target.trim()) return;
@@ -192,13 +197,19 @@ function MemorySection({ charterRevision }: Props) {
 }
 
 function ModelsSafetySection({ data }: { data: BootstrapPayload }) {
+  const [accounts, setAccounts] = useState<AccountStatus[] | null>();
+  useEffect(() => {
+    let active = true;
+    void api.accounts().then((res) => { if (active) setAccounts(res.accounts); }, () => { if (active) setAccounts(null); });
+    return () => { active = false; };
+  }, [data.config]);
   return <div className="space-y-6">
     <RoutingView />
     <SettingSection title="Safety">
       <SettingRow label="Secret scrubber" description={`${data.scrubber.registeredSecrets} secret(s) tracked · ${data.scrubber.totalRedactions} redaction(s)`}><Badge tone="ok">Active</Badge></SettingRow>
     </SettingSection>
     <SettingSection title="Connected model accounts" description="Automatic failover pool shared across Mates and Workers.">
-      {data.accounts.map((acc) => <SettingRow key={acc.id} truncateLabel label={acc.name !== acc.id ? `${acc.name} (${acc.id})` : acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}><Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge></SettingRow>)}
+      {!accounts ? <SettingRow label={accounts === null ? "Cannot load accounts" : "Loading accounts..."}><span /></SettingRow> : accounts.map((acc) => <SettingRow key={acc.id} truncateLabel label={acc.name !== acc.id ? `${acc.name} (${acc.id})` : acc.id} description={`${acc.family} · ${acc.authType} · ${acc.requests} req · ${(acc.inputTokens + acc.outputTokens).toLocaleString()} tokens`}><Badge tone={acc.healthy ? "ok" : "warn"}>{acc.status}</Badge></SettingRow>)}
     </SettingSection>
   </div>;
 }
