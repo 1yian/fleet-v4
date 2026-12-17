@@ -379,7 +379,7 @@ try {
   assert.equal(fromBare.exitCode, 0, "A readable program file is validated by content, not by its suffix");
   const zone = runtime.cards.create({ mate: "firstmate", state: "held", holder: "firstmate", title: "Deployment zone", body: "Select a zone." });
   runtime.cards.hold(zone.id, "captain", { by: "firstmate", cardUi: {
-    uiState: {}, openui: '$zone = ""\n$left = 30\nroot = Col([Title("Choose a zone"), RadioGroup($zone, ["East", "West"], "Zone", "pills"), Timer($left, "Review timer"), Button("Confirm zone"), Button("Zone details", @OpenUrl("https://example.invalid/notes"))])',
+    uiState: {}, openui: '$zone = ""\n$left = 30\nroot = Col([Title("Choose a zone"), RadioGroup($zone, ["East", "West"], "Zone", "pills"), Timer($left, "Review timer"), Button("Confirm zone"), Pressable([Text("Zone shortcut"), Button("Zone details", @OpenUrl("https://example.invalid/notes"))], @Set($zone, "East"))])',
   } });
   const checkpoints = Array.from({ length: 36 }, (_, i) => [`Check ${i}`, "Ready"]);
   runtime.getChatHistory("firstmate").push({ id: "zone-review", mateId: "firstmate", role: "assistant", ts: Date.now(), text: `root = Col([CardEmbed("${zone.id}"), Table(["Check", "Status"], ${JSON.stringify(checkpoints)})])` });
@@ -415,6 +415,10 @@ try {
   await openZone.click();
   await modal.getByText("Already answered").waitFor();
   const assertWestReview = async (surface: typeof modal) => {
+    await surface.getByText("Zone shortcut", { exact: true }).click();
+    const [details] = await Promise.all([context.waitForEvent("page"), surface.getByText("Zone details", { exact: true }).click()]);
+    await details.waitForURL("https://example.invalid/notes");
+    await details.close();
     assert(await surface.getByRole("radio", { name: "West", checked: true }).isDisabled());
     assert(await surface.getByRole("radio", { name: "East", checked: false }).isDisabled());
     const timer = surface.getByRole("timer", { name: "Review timer" });
@@ -423,8 +427,6 @@ try {
     assert(await surface.getByRole("button", { name: "Confirm zone" }).isDisabled());
   };
   await assertWestReview(modal);
-  const [details] = await Promise.all([context.waitForEvent("page"), modal.getByText("Zone details").click()]);
-  await details.close();
   await modal.getByRole("button", { name: "Inspect" }).click();
   const inlineZone = page.getByRole("article", { name: zone.title });
   await inlineZone.getByText("Already answered").waitFor();
@@ -445,6 +447,14 @@ try {
     const response = await context.request.get(`${cardUrl}${path}`);
     assert.equal(response.status(), 200);
     assert.equal((await response.json()).submittedState, undefined);
+  }
+
+  for (const query of ["review", "review=", "review=0", "review=other"]) {
+    const response = await context.request.get(`${cardUrl}/summary?${query}`);
+    assert.equal(response.status(), 200);
+    const summary = await response.json();
+    assert.equal(summary.card.title, "Deployment zone");
+    assert.equal(summary.submittedState, undefined);
   }
 
   runtime.cards.addEntry(zone.id, { by: "firstmate", kind: "reply", text: "Zone review transcript retained." });

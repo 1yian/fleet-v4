@@ -414,7 +414,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
       }
       const accountRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
-      const cardReview = url.searchParams.has("review") && cardDetailPath.exec(url.pathname)?.[2] === "summary";
+      const cardReview = url.searchParams.get("review") === "1" && cardDetailPath.exec(url.pathname)?.[2] === "summary";
       const privateRoute = accountRoute || cardReview;
       const routeMethod = req.method === "HEAD" && url.pathname.startsWith("/api/attachments/") ? "GET" : req.method;
       if (privateRoute || attachments) {

@@ -19,8 +19,9 @@ const reviewLibrary = fleetOpenUiLibrary.extend({ components: { override: [
   return { ...binding, component: (args: Parameters<typeof Control>[0]) => {
     const action = args.props.action as ActionPlan | undefined;
     if (action?.steps?.length && action.steps.every((step) => step.type === ACTION_STEPS.OpenUrl || (step.type === "custom_action" && step.name === "CopyToClipboard"))) return <Control {...args} />;
-    return <fieldset disabled aria-disabled={name === "Pressable" || undefined} className={`contents [&_button]:opacity-50${name === "DatePicker" || name === "Select" ? " pointer-events-none" : ""}`}>
-      <Control {...args} props={name === "Pressable" ? { ...args.props, action: undefined } : args.props} />
+    if (name === "Pressable") return <Control {...args} props={{ ...args.props, action: undefined }} />;
+    return <fieldset disabled className={`contents [&_button]:opacity-50${name === "DatePicker" || name === "Select" ? " pointer-events-none" : ""}`}>
+      <Control {...args} />
     </fieldset>;
   } };
 }) } });
