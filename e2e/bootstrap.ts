@@ -41,13 +41,37 @@ try {
     },
   }));
   runtime.getChatHistory(mate).push({ id: "release", mateId: mate, role: "assistant", ts: Date.now(), text: `root = Col([CardEmbed("${archived.id}"), CardEmbed("${heavy[2]!.id}")])` });
-  const raw = await (await fetch(`${url}/api/bootstrap`)).text(), payload = JSON.parse(raw) as BootstrapPayload;
-  assert(Buffer.byteLength(raw) < 64 * 1024, "The 2+ MB card fixture must fit in a 64 KiB bootstrap response");
-  assert.deepEqual(payload.cards.map((card) => card.id).sort(), [archived, ...heavy, decision, snoozed].map((card) => card.id).sort());
-  for (const card of [decision, snoozed]) {
-    assert.equal(raw.split(`"body":${JSON.stringify(card.body)}`).length - 1, 1);
-    assert.deepEqual(payload.cards.find((row) => row.id === card.id), runtime.cards.get(card.id));
+  const oldResult = `Previous rollout result ${"r".repeat(96_000)}`;
+  const oldPlan = { uiState: { notes: `Previous rollout plan ${"p".repeat(96_000)}` }, openui: 'root = Markdown("Previous approved rollout")', approvedAt: Date.now() };
+  const reopened = Array.from({ length: 12 }, (_, i) => {
+    const card = runtime.cards.create({ mate, title: `Reopened release ${i}`, body: `Choose a follow-up for release ${i}` });
+    runtime.cards.closeCard(card.id, oldResult);
+    runtime.cards.updateCard(card.id, { plan: oldPlan });
+    return card;
+  });
+  const doneRaw = await (await fetch(`${url}/api/bootstrap`)).text();
+  for (const card of reopened) {
+    runtime.cards.hold(card.id, mate);
+    assert.equal(runtime.cards.hold(card.id, "captain", { by: mate })?.holder, "captain");
   }
+  const raw = await (await fetch(`${url}/api/bootstrap`)).text(), payload = JSON.parse(raw) as BootstrapPayload;
+  const expectedIds = [archived, ...heavy, ...reopened, decision, snoozed].map((card) => card.id).sort();
+  assert.deepEqual((JSON.parse(doneRaw) as BootstrapPayload).cards.map((card) => card.id).sort(), expectedIds);
+  assert.deepEqual(payload.cards.map((card) => card.id).sort(), expectedIds);
+  assert(Buffer.byteLength(raw) < 64 * 1024, `Reopening 12 cards grew bootstrap from ${Buffer.byteLength(doneRaw)} to ${Buffer.byteLength(raw)} bytes (64 KiB budget)`);
+  for (const card of [decision, snoozed, ...reopened]) {
+    const row = payload.cards.find((item) => item.id === card.id);
+    assert(row && "body" in row);
+    assert.equal(row.body, card.body);
+    assert.equal(row.holder, "captain");
+  }
+  const detailResponse = await fetch(`${url}/api/cards/${reopened[0]!.id}/summary`);
+  assert(detailResponse.ok);
+  const detail = await detailResponse.json() as { card: { result: string; plan: typeof oldPlan }; entries: { text: string }[] };
+  assert.equal(detail.card.result, oldResult);
+  assert.deepEqual(detail.card.plan, oldPlan);
+  assert(detail.entries.some((entry) => entry.text === oldResult));
+  console.log(`PASS: Bootstrap stays within budget after reopening 12 cards (${Buffer.byteLength(doneRaw)} to ${Buffer.byteLength(raw)} bytes); summary retains history.`);
   assert((payload.cards.find((card) => card.id === snoozed.id)?.snoozeUntil ?? 0) > payload.inboxNow);
   for (const [id, expected] of [[archived.id, "Rollout complete"], [heavy[0]!.id, "Release summary"], [heavy[2]!.id, "Release 2 verified"]] as const) {
     const card = payload.cards.find((row) => row.id === id);
@@ -115,7 +139,12 @@ try {
         const timeout = setTimeout(() => reject(new Error(`No request for ${pattern}`)), 15_000);
         capture = (request) => { clearTimeout(timeout); resolve(request); };
       });
-      await page.route(pattern, capture, { times: 1 });
+      let captured = false;
+      await page.route(pattern, (request) => {
+        if (captured) return request.fallback();
+        captured = true;
+        capture(request);
+      });
       return { route };
     };
     const diagnostics = await pause("**/api/diagnostics");
@@ -124,13 +153,14 @@ try {
     await stub.getByText("Rollout complete", { exact: true }).waitFor();
     await page.getByRole("article", { name: heavy[2]!.title }).getByText("Release 2 verified", { exact: true }).waitFor();
     const sidebar = page.locator("aside");
-    const instantSummaries = `**/api/cards/{${decision.id},${snoozed.id}}/summary`;
+    const instantSummaries = `**/api/cards/{${reopened[0]!.id},${snoozed.id}}/summary`;
     await page.route(instantSummaries, (route) => route.fulfill({ status: 503 }));
     await sidebar.getByRole("button", { name: /^Inbox/u }).click();
-    for (const [card, control] of [[decision, "Not now"], [snoozed, "Bring back now"]] as const) {
+    for (const [card, control] of [[reopened[0]!, "Not now"], [snoozed, "Bring back now"]] as const) {
       if (card === snoozed) await page.getByRole("tab", { name: "Snoozed (1)" }).click();
       await page.getByRole("article", { name: card.title }).getByRole("heading", { name: card.title }).click();
       const dialog = page.getByRole("dialog", { name: card.title });
+      await dialog.getByText(card.body, { exact: true }).waitFor();
       await dialog.getByRole("textbox", { name: "Decision reply" }).waitFor();
       await dialog.getByRole("button", { name: control }).waitFor();
       await dialog.getByRole("button", { name: "Close" }).click();

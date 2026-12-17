@@ -7,14 +7,14 @@ import { submissionKey, submitOnce } from "../promptSubmissions.ts";
 import { DeferringCards } from "../deferralLock.ts";
 import { formEditValues, nextFormEditId, retireSupersededDrafts, unsubmittedPinsAndEdits, useComposerDraft } from "../composerDrafts.ts";
 import { ReplyField, attachmentEvents } from "./Attachments.tsx";
-import type { Card, CardSnapshot } from "../types.ts";
+import type { Card, CardSnapshot, DecisionCard } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { CardDialog, cardAction, type CardNavigation } from "./CardDialog.tsx";
 
 interface Props {
-  card: Card; onDismiss?: () => void; onRefresh: () => Promise<void>;
+  card: DecisionCard; onDismiss?: () => void; onRefresh: () => Promise<void>;
   onSnooze: (cardId: string, durationMs: number | null, reason: string) => Promise<void>;
   onUnsnooze?: (cardId: string) => Promise<void>; onUiStateChange: (cardId: string, patch: Record<string, unknown>, promptId?: string) => Promise<Card | void>;
   navigation?: CardNavigation;
@@ -32,8 +32,8 @@ export const SNOOZE_PRESETS: Array<{ label: string; durationMs: () => number | n
 ];
 
 type CardDraft = Pick<ReturnType<typeof useComposerDraft>["draft"], "saved" | "edits">;
-export const cardUiState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(draft.saved && draft.saved.at > card.updatedAt ? draft.saved.state : card.cardUi?.uiState), ...formEditValues(draft.edits) });
-export const submittedCardState = (card: Card, draft: CardDraft): Record<string, unknown> => ({ ...(card.cardUi?.openui ? openUiDeclaredState(card.cardUi.openui) : {}), ...cardUiState(card, draft) });
+export const cardUiState = (card: DecisionCard, draft: CardDraft): Record<string, unknown> => ({ ...(draft.saved && draft.saved.at > card.updatedAt ? draft.saved.state : card.cardUi?.uiState), ...formEditValues(draft.edits) });
+export const submittedCardState = (card: DecisionCard, draft: CardDraft): Record<string, unknown> => ({ ...(card.cardUi?.openui ? openUiDeclaredState(card.cardUi.openui) : {}), ...cardUiState(card, draft) });
 
 export const decisionDraftKey = (cardId: string, promptId?: string): `card:${string}` => `card:${cardId}:${promptId ?? ""}:decision`;
 
@@ -46,7 +46,7 @@ export function CardRefreshNotice({ retry }: { retry?: () => void }) {
     : <p role="status">Refreshing card...</p>;
 }
 
-const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
+const isCaptainHeld = (card: DecisionCard) => card.state === "held" && card.holder === "captain";
 
 function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStateChange, navigation, onOpenCard, readOnly, notice }: Props) {
   const promptId = card.cardUi?.promptId, draftKey = decisionDraftKey(card.id, promptId), headingId = useId(), snoozeId = useId();

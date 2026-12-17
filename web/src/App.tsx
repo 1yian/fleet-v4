@@ -4,7 +4,7 @@ import { Menu, Search } from "lucide-react";
 import { api } from "./api.ts";
 import { useMobileDrawer } from "./useMobileDrawer.ts";
 import { DeferringCards } from "./deferralLock.ts";
-import type { BootstrapPayload, Card, ChatMessage, DiagnosticsCheck, DiagnosticsReport, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
+import type { BootstrapPayload, Card, ChatMessage, DecisionCard, DiagnosticsCheck, DiagnosticsReport, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { ProjectView } from "./components/WorkspaceViews.tsx";
 import { useNavigationPrefs } from "./components/MateTree.tsx";
@@ -244,7 +244,7 @@ export function App() {
     else void document.startViewTransition(() => flushSync(() => setTheme(next))).ready.catch(() => {});
   };
   const toggleTheme = () => changeTheme(theme === "dark" ? "light" : "dark");
-  const held = data.cards.filter((c): c is Card => "body" in c && c.state === "held" && c.holder === "captain");
+  const held = data.cards.filter((c): c is DecisionCard => c.body !== undefined && c.state === "held" && c.holder === "captain");
   const inbox = held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= data.inboxNow), snoozed = held.filter((c) => c.snoozeUntil && c.snoozeUntil > data.inboxNow);
   const sharedSidebarProps = {
     view, onSelect: selectView, pulse: data.pulse, cards: data.cards,

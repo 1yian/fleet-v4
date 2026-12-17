@@ -9,7 +9,7 @@ function firstPreviewLine(title: string, source?: string) {
   }
 }
 
-export function cardPreview({ title, body, cardUi }: Card) {
+export function cardPreview({ title, body, cardUi }: Pick<Card, "title" | "body" | "cardUi">) {
   const line = firstPreviewLine(title, cardUi?.summary)
     ?? (cardUi?.openui ? firstPreviewLine(title, openUiText(cardUi.openui, cardUi.uiState)) : undefined)
     ?? firstPreviewLine(title, body);
@@ -18,12 +18,13 @@ export function cardPreview({ title, body, cardUi }: Card) {
 
 export function snapshotCard(card: Card) {
   const { id, title, state, project, host, holder, needs, workerStatus, createdAt, updatedAt, snoozeUntil, prUrl, watch, cardUi } = card;
-  if (state === "held" && holder === "captain") return card;
-  return {
+  const row = {
     id, title, state, project, host, holder, needs, workerStatus, createdAt, updatedAt, snoozeUntil, prUrl,
     watch: watch && { endsAt: watch.endsAt, timeoutAt: watch.timeoutAt, live: watch.live },
-    browserHandoff: cardUi?.browserHandoff, preview: cardPreview(card),
   };
+  if (state === "held" && holder === "captain") return { ...row, body: card.body, cardUi, attachments: card.attachments };
+  return { ...row, browserHandoff: cardUi?.browserHandoff, preview: cardPreview(card) };
 }
 
+export type DecisionCard = Extract<ReturnType<typeof snapshotCard>, { body: string }>;
 export type CardSnapshot = ReturnType<typeof snapshotCard>;

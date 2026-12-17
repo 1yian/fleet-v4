@@ -169,7 +169,7 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
 
 export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSnooze, onUnsnooze, onUiStateChange, onOpenCard, onRefresh }: Props) {
   const streamKey = `card:${cardId}`;
-  const { card, entries, setCard, failed, readOnly, retry } = useCardDetail(cardId, initialCard, refreshTick);
+  const { card, entries, setCard, failed, readOnly, retry } = useCardDetail(cardId, initialCard?.updatedAt ?? 0, initialCard && "result" in initialCard ? initialCard : undefined, refreshTick);
   const [rows, setRows] = useState<ChatMessage[]>([]), [rawStream, setRawStream] = useState<LiveStreamState>(), [streamStatus, setStreamStatus] = useState<"loading" | "connected" | "reconnecting" | "unavailable">("loading");
   const [earlier, setEarlier] = useState<number | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const revision = useRef(0), conversationId = card?.conversationId ?? null;

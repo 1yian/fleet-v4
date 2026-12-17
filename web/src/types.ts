@@ -12,9 +12,10 @@ export type { SecretMeta } from "../../src/security/secretStore.ts";
 export type DiagnosticsCheck = "checking" | "failed" | "current";
 export type { DiagnosticsReport } from "../../src/system/diagnostics.ts";
 
-import type { VisualAnnotation, FleetPulse, Initiative } from "../../src/board/types.ts";
-import type { CardSnapshot } from "../../src/board/snapshot.ts";
-export type { CardSnapshot };
+import type { Card, VisualAnnotation, FleetPulse, Initiative } from "../../src/board/types.ts";
+import type { CardSnapshot as BoardSnapshot } from "../../src/board/snapshot.ts";
+export type { DecisionCard } from "../../src/board/snapshot.ts";
+export type CardSnapshot = BoardSnapshot | Card;
 import type { FleetConfig } from "../../src/config/schema.ts";
 import type { DecisionStats } from "../../src/decisions/decide.ts";
 import type { SecretMeta } from "../../src/security/secretStore.ts";
