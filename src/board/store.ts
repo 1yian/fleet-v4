@@ -98,6 +98,7 @@ export class CardStore {
     };
     addCol("cards", "initiative_id", "TEXT");
     addCol("cards", "initiative_source", "TEXT NOT NULL DEFAULT 'auto'", "UPDATE cards SET initiative_source = 'manual' WHERE initiative_id IS NOT NULL");
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_initiative_peers ON cards(mate, created_at DESC, updated_at DESC, id DESC) WHERE initiative_id IS NULL AND initiative_source != 'manual'");
     addCol("cards", "running_since", "INTEGER");
     addCol("cards", "kind_source", "TEXT");
     addCol("cards", "worker_status", "TEXT");
@@ -388,6 +389,11 @@ export class CardStore {
     if (filter?.project) { conds.push("c.project = ?"); params.push(filter.project); }
     if (filter?.initiativeId !== undefined) { if (filter.initiativeId === null) conds.push("c.initiative_id IS NULL"); else { conds.push("c.initiative_id = ?"); params.push(filter.initiativeId); } }
     return (this.db.query(`${CARD_SELECT}${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""} ORDER BY c.updated_at DESC, c.id DESC`).all(...params) as Row[]).map((r) => this.mapCard(r));
+  }
+  count() { return (this.db.query("SELECT count(*) AS total FROM cards").get() as { total: number }).total; }
+  initiativePeers(mate: string, excludeId: string): Card[] {
+    const rows = this.db.query(`${CARD_SELECT} WHERE c.mate = ? AND c.initiative_id IS NULL AND c.initiative_source != 'manual' AND c.id != ? ORDER BY c.created_at DESC, c.updated_at DESC, c.id DESC LIMIT 12`).all(mate, excludeId);
+    return (rows as Row[]).map((row) => this.mapCard(row));
   }
   listInbox(mode: "active" | "snoozed", now = Date.now()): Card[] {
     const cmp = mode === "active" ? "(c.snooze_until IS NULL OR c.snooze_until <= ?)" : "(c.snooze_until IS NOT NULL AND c.snooze_until > ?)";

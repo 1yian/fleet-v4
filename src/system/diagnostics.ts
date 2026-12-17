@@ -130,7 +130,7 @@ export class DiagnosticsEngine {
       if (!cloneExists && !host.sshTarget) add(`repo-missing-${repo.id}`, "error", "repo", `Project "${repo.name}" clone is missing`, `Expected git repository at ${repo.path}.`, "Re-clone the project into Fleet's managed workspace.");
       else if (!isManaged) add(`repo-unmanaged-${repo.id}`, "warn", "repo", `Project "${repo.name}" points to a personal checkout`, "Fleet should work from its own clean clone so Workers never conflict with your uncommitted edits.", "Migrate this project to a Fleet-managed clone.");
     }
-    const { host: bindHost, port: bindPort } = this.addr(), ts = getLocalTailscaleInfo(), cardCount = this.deps.cards.list().length;
+    const { host: bindHost, port: bindPort } = this.addr(), ts = getLocalTailscaleInfo(), cardCount = this.deps.cards.count();
     const steps: SetupStep[] = [
       { id: "auth", label: "Model accounts connected", done: healthyAccounts.length > 0, detail: `${healthyAccounts.length} healthy account(s)` },
       { id: "repo", label: "First project cloned into Fleet", done: repoHealths.some((r) => r.cloneExists), detail: repoHealths.length ? `${repoHealths.length} project(s) configured` : "No projects yet" },
