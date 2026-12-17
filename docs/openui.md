@@ -26,7 +26,9 @@ Run `FLEET_OPENUI_SHOTS=artifacts/openui bun e2e/open-intelligent-ui.ts` after b
 
 Completing a decision closes the overlay. When you submit from a card opened in chat, Fleet refreshes the card and chat and returns you to the bottom so you can see the latest messages. Sending annotated feedback from that overlay also returns you to the bottom.
 
-In card detail, click the preview or **Open** to see the full card without leaving the conversation. Sending from the chat composer on a decision with OpenUI selections opens the decision for review instead of sending immediately. Your draft, attachments, and pins stay with the decision. Check the current selections and submit from the dialog. The preview shows a pending pin count you can click to inspect or remove pins in the dialog.
+In a card's own chat, the current OpenUI card or plain-text decision waiting on you appears as a compact preview. Click the preview or **Open** to see the full card without leaving the conversation. If you have pending annotation pins, click their count on the preview to inspect or remove them in the dialog.
+
+If the app shows a pending OpenUI decision with form values (including defaults), sending text, attachments, or dictation from the chat composer opens the dialog for review instead of sending immediately. Dictated text is added to your draft, and your draft, attachments, and pins are available in the dialog. Check the form values and submit from there.
 
 You can reopen a running or finished card from chat without submitting again. If the current question has a saved answer, the overlay shows **Already answered** and displays the submitted values. Form controls and timers are locked, and submit buttons are disabled. Media playback and standalone link and copy actions still work. The **Approved Plan** has its own preview in the transcript. Open it to review the original selections, even if the current question uses the same form.
 

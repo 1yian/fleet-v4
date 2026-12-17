@@ -30,7 +30,7 @@ A separate CUDA phase measurement identified the RTX 3090, took 3.48 s to load a
 
 On a phone, hold the microphone until **Release to send** appears, then speak and let go to send. If you reach the two-minute limit, Fleet stops listening and waits for you to release before sending. Cancel to discard the recording, even after the limit.
 
-On desktop, click the microphone to start. **Stop recording** or reaching the two-minute limit adds the transcript to your editable draft. **Send dictated message** stops recording and sends just the new transcript, leaving your existing draft and attachments in place. Both Local and Groq transcribe the finished clip; Fleet sends only the final text to chat.
+On desktop, click the microphone to start. **Stop recording** or reaching the two-minute limit adds the transcript to your editable draft. **Send dictated message** stops recording and normally sends just the new transcript, leaving your existing draft and attachments in place. Both Local and Groq transcribe the finished clip; Fleet sends only the final text to chat. For the exception to immediate sending in a card's own chat, see [Submitting and reviewing decisions](openui.md#submitting-and-reviewing-decisions).
 
 Run `bun run build:web && bun e2e/voice-gestures.ts` to check desktop and phone gestures in Chrome with a simulated microphone and a local Groq stand-in. No SSH, model download, or production API key is needed.
 

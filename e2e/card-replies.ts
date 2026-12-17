@@ -94,6 +94,9 @@ const start = async (firstMateAvailable = true) => {
           else yield text;
         },
         scenario: (text, round, { messages, systemText }) => {
+          if (systemText.startsWith("Summarize the supplied conversation prefix for continuation.") || systemText.startsWith("You are a context summarization assistant.")) {
+            return fauxAssistantMessage("The captain reviewed release decisions and sent feedback. Earlier replies were handled; continue with the latest card reply.");
+          }
           modelRequests.push({ text, firstMate: systemText.includes(firstMateCharter) });
           if (systemText.includes("Memory Extraction (Phase 1)")) {
             extractionPrompts.push(text);

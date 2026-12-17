@@ -49,5 +49,5 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 
 ### 6. Web UI
 - In chat activity and worker traces, Fleet CLI commands run directly in Bash appear as ordinary tool steps, not action badges. Expand a step to see the command and captured output. Worker traces show the `codemode` script step without listing its nested calls separately.
-- First Mate's [chat activity](README.md#first-mate-chat-activity) is streamed separately from reply content: active wakes publish activity but no draft reply, while captain turns also stream reply content. Standalone activity and worker traces remain inspectable. **Annotate** and **Expand** belong to cards, not inline chat replies.
-- Real-time SSE updates, paginated chat with inline and timestamp-ordered captain decisions, live worker traces, multi-machine SSH management, write-only secrets, memory/dreaming controls, and model routing/account management.
+- First Mate's [chat activity](README.md#first-mate-chat-activity) is streamed separately from reply content: active wakes publish activity but no draft reply, while captain turns also stream reply content. Standalone activity and worker traces remain inspectable. **Annotate** belongs to cards, not inline chat replies.
+- Real-time SSE updates, paginated chat with timestamp-ordered [captain decision previews](docs/openui.md#submitting-and-reviewing-decisions), live worker traces, multi-machine SSH management, write-only secrets, memory/dreaming controls, and model routing/account management.
