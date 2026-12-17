@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import type { HostConfig } from "../config/schema.ts";
 
+export const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+export const resolveRemotePathExpr = (raw: string) => (raw === "~" ? '"$HOME"' : raw.startsWith("~/") ? `"$HOME"/${shellQuote(raw.slice(2))}` : shellQuote(raw));
+
 const options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
 let directory: string | undefined;
 

@@ -9,7 +9,8 @@ import type { Skill } from "../axi/skills.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import { attachmentRoot, lookupAttachment } from "../server/attachments.ts";
-import { sshCommand, sshScope } from "./ssh.ts";
+import { shellQuote, resolveRemotePathExpr, sshCommand, sshScope } from "./ssh.ts";
+import { probeScript, readRemote, type RemoteOp } from "./remoteReader.ts";
 
 export interface HostCommandResult { readonly signalCode?: NodeJS.Signals | number | null; readonly ok: boolean; readonly exitCode: number; readonly stdout: string; readonly stderr: string; readonly durationMs: number; }
 export interface HostToolPresence { readonly git: string | null; readonly bun: string | null; readonly node: string | null; readonly gh: string | null; }
@@ -25,8 +26,7 @@ export interface RepoInspectionResult { readonly exists: boolean; readonly isGit
 export interface DiscoveredRepo { readonly id: string; readonly name: string; readonly path: string; readonly hostId: string; readonly baseBranch: string; readonly suggestedCowPaths: readonly string[]; readonly remoteUrl: string | null; readonly dirty: boolean; }
 export type PeerDiscovery = () => readonly Omit<DiscoveredPeer, "alreadyConfigured">[];
 
-export const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
-export const resolveRemotePathExpr = (raw: string) => (raw === "~" ? '"$HOME"' : raw.startsWith("~/") ? `"$HOME"/${shellQuote(raw.slice(2))}` : shellQuote(raw));
+export { shellQuote, resolveRemotePathExpr } from "./ssh.ts";
 const tailscaleBins = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
 
 function parseKeyValues(text: string): Record<string, string> {
@@ -71,7 +71,7 @@ export async function runHostCheck(host: HostConfig, command: string, timeout: n
   } finally {clearTimeout(timer);}
 }
 
-export function buildHostShellInvocation(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string> }): { readonly argv: string[]; readonly cwd?: string; readonly env: NodeJS.ProcessEnv; readonly stdin?: string } {
+export function buildHostShellInvocation(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly plain?: boolean }): { readonly argv: string[]; readonly cwd?: string; readonly env: NodeJS.ProcessEnv; readonly stdin?: string } {
   if (host.sshTarget) {
     const envEntries = opts?.env ? Object.entries(opts.env).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(k)) : [];
     const stdin = envEntries.length ? `${Buffer.from(envEntries.map(([k, v]) => `export ${k}=${shellQuote(v)}`).join("\n"), "utf8").toString("base64")}\n` : undefined;
@@ -80,25 +80,41 @@ export function buildHostShellInvocation(host: HostConfig, command: string, opts
     const envLoad = stdin ? `IFS= read -r ${scratch} && ${scratch}=$(printf %s "$${scratch}" | base64 -d) && eval "$${scratch}" && unset ${scratch} || exit 125; ` : "";
     const cd = opts?.cwd ? `cd ${resolveRemotePathExpr(opts.cwd)} && ` : "";
     const fullCmd = cd ? `${cd}{ ${envLoad}${command}\n}` : `${envLoad}${command}`;
-    return { argv: sshCommand(host, `/bin/sh -lc ${shellQuote(fullCmd)}`), cwd: undefined, env: process.env, stdin };
+    return { argv: sshCommand(host, `/bin/sh -lc ${shellQuote(fullCmd)}`, opts?.plain), cwd: undefined, env: process.env, stdin };
   }
   return { argv: ["/bin/sh", "-lc", command], cwd: opts?.cwd ? expandHome(opts.cwd) : undefined, env: { ...process.env, ...opts?.env } };
 }
 
-export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob }): Promise<HostCommandResult> {
+export async function runOnHost(host: HostConfig, command: string, opts?: { readonly cwd?: string; readonly env?: Record<string, string>; readonly timeoutMs?: number; readonly stdin?: Blob; readonly plain?: boolean; readonly signal?: AbortSignal }): Promise<HostCommandResult> {
   const startedAt = Date.now(), timeoutMs = opts?.timeoutMs ?? 60_000;
   const inv = buildHostShellInvocation(host, command, opts);
   try {
+    opts?.signal?.throwIfAborted();
     const proc = Bun.spawn(inv.argv, { cwd: inv.cwd, env: inv.env, stdin: inv.stdin ? new Blob([inv.stdin, opts?.stdin ?? ""]) : opts?.stdin ?? "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
     const controller = new AbortController();
+    const abort = () => { controller.abort(); proc.kill("SIGKILL"); };
+    opts?.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const [stdout, stderr, exitCode] = await Promise.all([collect(proc.stdout, controller.signal), collect(proc.stderr, controller.signal), proc.exited]);
       return { ok: exitCode === 0 && !controller.signal.aborted, exitCode, signalCode: proc.signalCode, stdout, stderr, durationMs: Date.now() - startedAt };
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); opts?.signal?.removeEventListener("abort", abort); }
   } catch (error) {
     return { ok: false, exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error), durationMs: Date.now() - startedAt };
   }
+}
+
+async function query(host: HostConfig, op: RemoteOp, path: string, fallback: string, timeout: number, signal?: AbortSignal) {
+  const deadline = Date.now() + timeout;
+  if (!signal?.aborted && host.sshTarget) {
+    try {
+      const reply = await readRemote(host, op, path, timeout, signal);
+      if (reply) return reply;
+    } catch {}
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0 || signal?.aborted) return { ok: false, stdout: "", stderr: signal?.aborted ? "aborted" : "SSH timed out" };
+  return runOnHost(host, fallback, { timeoutMs: remaining, plain: true, signal });
 }
 
 const probes = new Map<string, Promise<HostProbeResult>>();
@@ -126,16 +142,7 @@ async function inspectHost(host: HostConfig): Promise<HostProbeResult> {
       tools: { git: bin("git"), bun: bin("bun"), node: bin("node"), gh: bin("gh") }, checkedAt: Date.now(),
     };
   }
-  const probeScript = [
-    'echo "OS=$(uname -s)"; echo "ARCH=$(uname -m)"; echo "HOST=$(hostname)"',
-    'echo "CPUS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)"',
-    'echo "MEM=$(awk \'/MemTotal/{printf "%.1f", $2/1048576}\' /proc/meminfo 2>/dev/null || sysctl -n hw.memsize 2>/dev/null | awk \'{printf "%.1f", $1/1073741824}\' || echo 0)"',
-    'echo "FREE=$(awk \'/MemAvailable/{printf "%.1f", $2/1048576}\' /proc/meminfo 2>/dev/null || echo 0)"',
-    'echo "LOAD=$(uptime | awk -F\'load averages?: \' \'{print $2}\' | awk -F\',| \' \'{print $1}\' || echo 0)"',
-    `FH=${resolveRemotePathExpr(host.fleetHome)}; echo "FH=$FH"; [ -x "$FH/shims/worker/fleet-worker" ] && echo "SHIMS=1" || echo "SHIMS=0"`,
-    'for b in git bun node gh; do p=$(command -v "$b" 2>/dev/null || true); echo "BIN_$b=$p"; done',
-  ].join("; ");
-  const res = await runOnHost(host, probeScript, { timeoutMs: 15_000 });
+  const res = await query(host, "probe", "", probeScript(host), 15_000);
   if (!res.ok) return { hostId: host.id, label: host.label, sshTarget: host.sshTarget, reachable: false, latencyMs: Date.now() - startedAt, platform: "unknown", arch: "unknown", hostname: host.sshTarget, cpus: 0, memoryGb: 0, freeMemoryGb: 0, loadAvg1m: 0, fleetHome: host.fleetHome, shimsInstalled: false, tools: { git: null, bun: null, node: null, gh: null }, checkedAt: Date.now(), error: (res.stderr || res.stdout || "SSH unreachable").trim().slice(0, 300) };
   const kv = parseKeyValues(res.stdout);
   return {
@@ -313,20 +320,32 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
   const shimsDirExpr = `${resolveRemotePathExpr(opts.host.fleetHome)}/shims/worker`;
   const resolveRemote = (p: string) => (posix.isAbsolute(p) ? posix.normalize(p) : posix.resolve(opts.worktreePath, p));
   const run = (cmd: string, options?: Parameters<typeof runOnHost>[2]) => runOnHost(opts.host, cmd, options);
-  const remoteFileInfo = async (p: string): Promise<Result<FileInfo, FileError>> => {
-    const abs = resolveRemote(p), q = shellQuote(abs);
-    const res = await run(`if [ ! -e ${q} ] && [ ! -L ${q} ]; then echo "NF"; exit 0; fi; K=other; [ -L ${q} ] && K=symlink || { [ -d ${q} ] && K=directory || { [ -f ${q} ] && K=file; }; }; S=$(wc -c < ${q} 2>/dev/null || echo 0); M=$(stat -c %Y ${q} 2>/dev/null || stat -f %m ${q} 2>/dev/null || echo 0); echo "$K|$S|$M"`, { timeoutMs: 15_000 });
-    if (!res.ok) return err(new FileError("unknown", res.stderr || "Remote stat failed", abs));
-    if (res.stdout.trim() === "NF") return err(new FileError("not_found", `ENOENT: ${abs}`, abs));
-    const [kindRaw, sizeRaw, mtimeRaw] = res.stdout.trim().split("|");
-    return ok({ path: abs, name: posix.basename(abs), kind: (kindRaw === "file" || kindRaw === "directory" || kindRaw === "symlink" ? kindRaw : "other") as FileInfo["kind"], size: Number(sizeRaw) || 0, mtimeMs: (Number(mtimeRaw) || 0) * 1000 });
+  const remoteFile = async (p: string, op: "stat" | "read" | "nofollow", context: Context): Promise<Result<{ info: FileInfo; bytes: Uint8Array }, FileError>> => {
+    const abs = resolveRemote(p);
+    const fallback = `p=${shellQuote(abs)}
+if [ ! -e "$p" ] && [ ! -L "$p" ]; then echo NF; exit 0; fi
+if [ -L "$p" ]; then kind=symlink; elif [ -d "$p" ]; then kind=directory; elif [ -f "$p" ]; then kind=file; else kind=other; fi
+meta=$(stat -c '%s|%Y' "$p" 2>/dev/null || stat -f '%z|%m' "$p") || exit 1
+echo "$kind|$meta"
+${op === "stat" ? "" : `if [ -d "$p" ]; then exit 0; fi
+${op === "nofollow" ? '[ ! -L "$p" ] || exit 0' : ""}
+[ -f "$p" ] && base64 < "$p"`}`;
+    const res = await query(opts.host, op, abs, fallback, op === "stat" ? 15_000 : 30_000, context?.abortSignal);
+    if (context?.abortSignal?.aborted) return err(new FileError("aborted", "aborted", abs));
+    if (!res.ok) return err(new FileError("unknown", res.stderr || "Remote read failed", abs));
+    const [header, ...data] = res.stdout.split("\n");
+    if (header === "NF") return err(new FileError("not_found", `ENOENT: ${abs}`, abs));
+    const [kind, size, mtime] = (header ?? "").split("|");
+    if (op !== "stat" && kind === "directory") return err(new FileError("is_directory", `EISDIR: ${abs}`, abs));
+    if (header === "INVALID" || (op === "nofollow" && kind === "symlink")) return err(new FileError("invalid", `Not a regular file: ${abs}`, abs));
+    if (!kind || !size || !mtime) return err(new FileError("unknown", "Remote stat failed", abs));
+    const bytes = Buffer.from(data.join(""), "base64");
+    const info = { path: abs, name: posix.basename(abs), kind: kind as FileInfo["kind"], size: op === "stat" ? Number(size) : bytes.byteLength, mtimeMs: Number(mtime) * 1000 };
+    return ok({ info, bytes });
   };
-  const readBinaryFile = async (p: string): Promise<Result<Uint8Array, FileError>> => {
-    const abs = resolveRemote(p), info = await remoteFileInfo(abs);
-    if (!info.ok) return info;
-    if (info.value.kind === "directory") return err(new FileError("is_directory", `EISDIR: ${abs}`, abs));
-    const res = await run(`base64 < ${shellQuote(abs)}`, { timeoutMs: 30_000 });
-    return res.ok ? ok(new Uint8Array(Buffer.from(res.stdout.trim(), "base64"))) : err(new FileError("unknown", res.stderr || "Remote read failed", abs));
+  const readBinaryFile: ExecutionEnv["readBinaryFile"] = async (p, context) => {
+    const file = await remoteFile(p, "read", context);
+    return file.ok ? ok(file.value.bytes) : file;
   };
   const overrides: Partial<ExecutionEnv> = {
     id: `ssh:${opts.host.id}`, cwd: opts.worktreePath,
@@ -369,15 +388,28 @@ export function createRemoteWorkerExecutionEnv(opts: { readonly host: HostConfig
       }
     },
     absolutePath: async (p) => ok(resolveRemote(p)), joinPath: async (parts) => ok(posix.join(...parts)),
-    canonicalPath: async (p) => { const abs = resolveRemote(p), res = await run(`realpath ${shellQuote(abs)} 2>/dev/null || echo "__NF__"`, { timeoutMs: 10_000 }), out = res.stdout.trim(); return !res.ok || out === "__NF__" || !out ? err(new FileError("not_found", `ENOENT: ${abs}`, abs)) : ok(out); },
-    exists: async (p) => ok((await run(`[ -e ${shellQuote(resolveRemote(p))} ] && echo 1 || echo 0`, { timeoutMs: 10_000 })).stdout.trim() === "1"),
-    fileInfo: remoteFileInfo, readBinaryFile,
-    readTextFile: async (p) => { const bin = await readBinaryFile(p); return bin.ok ? ok(new TextDecoder().decode(bin.value)) : bin; },
-    openBinaryReader: async (p) => {
-      const abs = resolveRemote(p), info = await remoteFileInfo(abs); if (!info.ok) return info;
-      if (info.value.kind === "directory") return err(new FileError("is_directory", `EISDIR: ${abs}`, abs));
-      const bin = await readBinaryFile(abs); if (!bin.ok) return bin;
-      const bytes = bin.value, meta: FileInfo = { ...info.value, size: bytes.byteLength };
+    canonicalPath: async (p, context) => {
+      const abs = resolveRemote(p);
+      const res = await query(opts.host, "realpath", abs, `realpath ${shellQuote(abs)} 2>/dev/null || echo "__NF__"`, 10_000, context?.abortSignal);
+      if (context?.abortSignal?.aborted) return err(new FileError("aborted", "aborted", abs));
+      const out = res.stdout.trim();
+      return !res.ok || out === "__NF__" || !out ? err(new FileError("not_found", `ENOENT: ${abs}`, abs)) : ok(out);
+    },
+    exists: async (p, context) => {
+      const abs = resolveRemote(p);
+      const res = await query(opts.host, "exists", abs, `[ -e ${shellQuote(abs)} ] && echo 1 || echo 0`, 10_000, context?.abortSignal);
+      return context?.abortSignal?.aborted ? err(new FileError("aborted", "aborted", abs)) : ok(res.stdout.trim() === "1");
+    },
+    fileInfo: async (p, context) => {
+      const file = await remoteFile(p, "stat", context);
+      return file.ok ? ok(file.value.info) : file;
+    },
+    readBinaryFile,
+    readTextFile: async (p, context) => { const bin = await readBinaryFile(p, context); return bin.ok ? ok(new TextDecoder().decode(bin.value)) : bin; },
+    openBinaryReader: async (p, options, context) => {
+      const file = await remoteFile(p, options?.noFollow ? "nofollow" : "read", context);
+      if (!file.ok) return file;
+      const { bytes, info: meta } = file.value;
       const reader: BinaryReader = { info: async () => ok(meta), read: async (pos, len) => ok(bytes.subarray(pos, Math.min(bytes.byteLength, pos + len))), scanLines: async (o) => { const s = new LineScanner(o.startLine, o.endLine); s.push(bytes); return ok(s.finish()); }, close: async () => {} };
       return ok(reader);
     },
