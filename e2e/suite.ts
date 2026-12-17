@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webkit } from "playwright";
+import { aggregateCommand, aggregatePath } from "./aggregate-command.ts";
 import { findChromeBinary } from "./cdp.ts";
 import { installReviewFixture } from "../test-support/reviewFixture.ts";
 
@@ -46,20 +47,24 @@ try { browserEnv["CHROME_PATH"] = findChromeBinary(); } catch {}
 try { const executable = webkit.executablePath(); if (existsSync(executable)) browserEnv["FLEET_E2E_WEBKIT"] = executable; } catch {}
 
 async function runScript(script: string) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-suite-"))), home = join(root, "home"), bin = join(root, "bin");
+  const aggregate = script === aggregatePath;
+  const root = aggregate && live ? undefined : realpathSync(mkdtempSync(join(tmpdir(), "fleet-suite-")));
   const start = performance.now();
   try {
-    mkdirSync(home); installReviewFixture(bin);
-    writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e2e@example.invalid\n");
-    const isolated = { ...process.env, ...browserEnv, HOME: home, PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" } as Record<string, string>;
-    delete isolated["REVIEW_HOME"];
-    delete isolated["FLEET_HOME"];
-    const aggregate = script === "e2e/run-e2e.ts";
-    const proc = Bun.spawn([process.execPath, script, ...(aggregate ? ["--web-built", ...args] : [])], { stdout: "inherit", stderr: "inherit", env: aggregate && live ? process.env : isolated });
+    let env = process.env;
+    if (root) {
+      const home = join(root, "home"), bin = join(root, "bin");
+      mkdirSync(home); installReviewFixture(bin);
+      writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e2e@example.invalid\n");
+      env = { ...process.env, ...browserEnv, HOME: home, PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
+      delete env["REVIEW_HOME"];
+      delete env["FLEET_HOME"];
+    }
+    const proc = Bun.spawn(aggregate ? aggregateCommand(args, true) : [process.execPath, script], { stdout: "inherit", stderr: "inherit", env });
     const code = await proc.exited;
     console.log(`${script}: exit ${code} in ${((performance.now() - start) / 1000).toFixed(2)}s`);
     if (code !== 0) process.exitCode = code;
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { if (root) rmSync(root, { recursive: true, force: true }); }
 }
 
 async function lane() {
@@ -70,6 +75,6 @@ async function lane() {
   }
 }
 
-if (!live) scripts.unshift("e2e/run-e2e.ts");
+if (!live) scripts.unshift(aggregatePath);
 await Promise.all([lane(), lane(), lane()]);
-if (live && !process.exitCode) await runScript("e2e/run-e2e.ts");
+if (live && !process.exitCode) await runScript(aggregatePath);

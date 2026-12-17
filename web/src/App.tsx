@@ -191,10 +191,6 @@ export function App() {
         schedule();
       } catch {}
     };
-    es.onerror = () => {
-      const current = activeView.current;
-      if (!opened && current.kind === "chat" && !chatRequests.current[current.mateId] && snapshotGen.current[current.mateId] === undefined) void loadMateChat(current.mateId);
-    };
     es.onopen = () => {
       generation.current++; appliedSeq.current = {}; streamBaseline.current = {}; fallbackOrder.current = {};
       if (opened) schedule();

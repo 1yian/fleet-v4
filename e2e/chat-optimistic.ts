@@ -45,6 +45,18 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
 const card = runtime.cards.create({ mate: "firstmate", title: "Track the release", body: "Audit the rollout", state: "held", holder: "firstmate" });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: resolve("web/dist") });
 const url = `http://127.0.0.1:${server.port}`;
+const dropEvents = Promise.withResolvers<void>();
+const firstEvents = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
+  const response = await fetch(`${url}/api/events`);
+  assert(response.ok && response.body, "the real SSE endpoint returns a stream");
+  const stream = response.body.pipeThrough(new TransformStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("retry: 1\n\n"));
+      void dropEvents.promise.then(() => controller.terminate());
+    },
+  }));
+  return new Response(stream, { headers: response.headers });
+} });
 const matePath = "/api/chats/firstmate/messages", cardPath = `/api/cards/${card.id}/messages`;
 const browser = await chromium.launch({ executablePath: findChromeBinary(), chromiumSandbox: process.env.FLEET_WORKER_SANDBOX !== "1" });
 const reached = <T>(gate: Promise<T>, label: string) => Promise.race([gate, new Promise<never>((_, reject) => AbortSignal.timeout(5000).addEventListener("abort", () => reject(new Error(`Timed out waiting for ${label}`))))]);
@@ -84,17 +96,19 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   const composer = page.getByRole("textbox", { name: "Message First Mate" }), thinking = page.locator(`[data-activity-drawer="live"] > button`).filter({ hasText: /^Thinking(?: ·|$)/u });
   const bubble = (text: string) => page.locator(".fleet-user-message").filter({ hasText: text });
-  const eventsRequested = Promise.withResolvers<void>(), releaseEvents = Promise.withResolvers<void>(), initialOpen = Promise.withResolvers<void>();
-  let historyReads = 0;
+  const connections = [firstEvents.url.href, undefined].map((url) => ({ url, requested: Promise.withResolvers<void>(), release: Promise.withResolvers<void>(), opened: Promise.withResolvers<void>() }));
+  const [boot, reconnect] = [connections[0]!, connections[1]!];
+  let historyReads = 0, eventRequests = 0, nativeOpens = 0;
   page.on("request", (request) => {
     if (request.method() === "GET" && new URL(request.url()).pathname === "/api/chats/firstmate") historyReads++;
   });
   await page.route((u) => u.pathname === "/api/events", async (route) => {
-    eventsRequested.resolve();
-    await releaseEvents.promise;
-    await route.continue();
-  }, { times: 1 });
-  await page.exposeFunction("observeChatOpen", () => initialOpen.resolve());
+    const connection = connections[eventRequests++]!;
+    connection.requested.resolve();
+    await connection.release.promise;
+    await route.continue(connection.url ? { url: connection.url } : {});
+  }, { times: connections.length });
+  await page.exposeFunction("observeChatOpen", () => connections[nativeOpens++]?.opened.resolve());
   await page.exposeFunction("holdChatSnapshot", async (index: number) => { if (index === 1) { initialSnapshot.resolve(); await releaseSnapshot.promise; } else { resyncSnapshot.resolve(); await releaseResync.promise; } });
   await page.addInitScript(() => {
     const tracked = window as typeof window & { observeChatOpen: () => void; holdStamped?: boolean; holdRows?: boolean; heldFrames: (() => void)[]; heldRows: (() => void)[]; releaseStamped: () => void; releaseRows: () => void };
@@ -107,8 +121,7 @@ try {
       if (type !== "fleet" || typeof listener !== "function") return addListener.call(this, type, listener, options);
       addListener.call(this, "open", (event) => {
         if (event.isTrusted && this.readyState === EventSource.OPEN) tracked.observeChatOpen();
-      }, { once: true });
-      Object.assign(window, { reopenChat: () => this.dispatchEvent(new Event("open")) });
+      });
       return addListener.call(this, type, (event: Event) => {
         const parsed = JSON.parse((event as MessageEvent<string>).data) as { type: string; data: { stream?: { startedAt?: number }; message?: { role?: string } } };
         if (parsed.type === "chat.message" && tracked.holdRows && parsed.data.message?.role === "user") tracked.heldRows.push(() => listener.call(this, event));
@@ -137,10 +150,10 @@ try {
   await page.clock.install({ time: now - 60_000 });
   await page.clock.pauseAt(now);
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await reached(eventsRequested.promise, "the initial SSE request");
+  await reached(boot.requested.promise, "the initial SSE request");
   assert.equal(historyReads, 0, "history waits for a healthy initial connection");
-  releaseEvents.resolve();
-  await reached(initialOpen.promise, "the native SSE open");
+  boot.release.resolve();
+  await reached(boot.opened.promise, "the native initial SSE open");
   await reached(initialSnapshot.promise, "the initial history request");
   await page.clock.runFor(1000);
   await page.clock.setSystemTime(Date.now());
@@ -148,7 +161,12 @@ try {
   await composer.waitFor();
   await frames(page);
   assert.equal(historyReads, 1, "boot reads history once");
-  await page.evaluate(() => (window as typeof window & { reopenChat(): void }).reopenChat());
+  dropEvents.resolve();
+  await reached(reconnect.requested.promise, "the SSE retry after the stream closes");
+  await frames(page);
+  assert.equal(historyReads, 1, "disconnect does not read history before reconnecting");
+  reconnect.release.resolve();
+  await reached(reconnect.opened.promise, "the native SSE reopen");
   await reached(resyncSnapshot.promise, "the connection history resync");
   assert.equal(historyReads, 2, "reconnect reads fresh history once");
   await attach(page, "release.txt");
@@ -518,6 +536,7 @@ try {
   rapidGate.stop(true);
   seg1Gate.stop(true);
   seg2Gate.stop(true);
+  firstEvents.stop(true);
   server.stop(true);
   await runtime.stop();
   runtime.cards.close();
