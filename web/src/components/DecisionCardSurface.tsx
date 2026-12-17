@@ -64,8 +64,7 @@ function CardPrompt({ card, submittedState, onDismiss, onRefresh, onSnooze, onUn
     void api.getCardDetail(card.id).then((detail) => { if (active) setSnapshot(detail); }, () => {});
     return () => { active = false; };
   }, [modalReview, card.id, program]);
-  const answer = submittedState ?? (snapshot?.card.cardUi?.promptId === promptId && snapshot?.card.cardUi?.openui === program ? snapshot?.submittedState : undefined)
-    ?? (program && program === card.plan?.openui ? card.plan.uiState : undefined);
+  const answer = submittedState ?? (snapshot && snapshot.card.cardUi?.promptId === promptId && snapshot.card.cardUi?.openui === program ? snapshot.submittedState : undefined);
   const uiState = held ? cardUiState(card, draft) : answer ?? card.cardUi?.uiState;
   const edit = (patch: Record<string, unknown>) => {
     if (!held) return;

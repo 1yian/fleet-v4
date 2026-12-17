@@ -414,8 +414,63 @@ try {
   const [details] = await Promise.all([context.waitForEvent("page"), modal.getByText("Zone details").click()]);
   await details.close();
   await modal.getByRole("button", { name: "Inspect" }).click();
-  await page.getByText("Already answered").waitFor();
-  assert(await page.getByRole("article", { name: zone.title }).getByText("Confirm zone", { exact: true }).isDisabled());
+  const inlineZone = page.getByRole("article", { name: zone.title });
+  await inlineZone.getByText("Already answered").waitFor();
+  assert(await inlineZone.getByText("Confirm zone", { exact: true }).isDisabled());
+
+  const cardUrl = `${url}/api/cards/${zone.id}`;
+  const reviewUrl = `${cardUrl}/summary?review=1`, fleetPage = { Referer: `${url}/` };
+  const reviewResponse = await context.request.get(reviewUrl, { headers: fleetPage });
+  assert.equal(reviewResponse.status(), 200);
+  assert.equal(reviewResponse.headers()["access-control-allow-origin"], undefined);
+  assert.deepEqual((await reviewResponse.json()).submittedState, { $zone: "West" });
+  for (const headers of [undefined, { Origin: "http://elsewhere.invalid", ...fleetPage }]) {
+    const denied = await context.request.get(reviewUrl, { headers });
+    assert.equal(denied.status(), 403);
+    assert.equal(denied.headers()["access-control-allow-origin"], undefined);
+  }
+  for (const path of ["", "?review=1", "/summary", "/diff", "/worker-logs"]) {
+    const response = await context.request.get(`${cardUrl}${path}`);
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).submittedState, undefined);
+  }
+
+  const planned = await runtime.executeAxi(token, ["card", "dispatch", zone.id]);
+  assert.equal(planned.exitCode, 0, planned.stdout);
+  const reaskZone = async () => {
+    const result = await runtime.executeAxi(token, ["card", "ask", zone.id, "--force-ask"]);
+    assert.equal(result.exitCode, 0, result.stdout);
+  };
+  await reaskZone();
+  await page.goto(url);
+  await openZone.click();
+  await modal.getByText("East", { exact: true }).click();
+  await modal.getByText("Confirm zone", { exact: true }).click();
+  await modal.waitFor({ state: "hidden" });
+  await openZone.click();
+  await modal.getByText("Already answered").waitFor();
+  assert(await modal.locator('input[type="radio"]').first().isChecked());
+  await modal.getByRole("button", { name: "Inspect" }).click();
+  await inlineZone.getByText("Already answered").waitFor();
+  assert(await inlineZone.locator('input[type="radio"]').first().isChecked());
+  const zonePlan = page.locator("details").filter({ hasText: "Approved Plan" });
+  await zonePlan.locator("summary").click();
+  await zonePlan.getByText("Already answered").waitFor();
+  assert(await zonePlan.locator('input[type="radio"]').nth(1).isChecked());
+
+  await reaskZone();
+  const canceled = await context.request.post(`${cardUrl}/cancel`, { data: { reason: "No new zone needed" } });
+  assert.equal(canceled.status(), 200);
+  const canceledReview = await context.request.get(reviewUrl, { headers: fleetPage });
+  assert.equal(canceledReview.status(), 200);
+  assert.equal((await canceledReview.json()).submittedState, undefined);
+  await page.goto(url);
+  await openZone.click();
+  await modal.getByText("Read only", { exact: true }).waitFor();
+  assert.equal(await modal.locator('input[type="radio"]:checked').count(), 0);
+  await modal.getByRole("button", { name: "Inspect" }).click();
+  await inlineZone.getByText("Read only", { exact: true }).waitFor();
+  assert.equal(await inlineZone.locator('input[type="radio"]:checked').count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, attachment images, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {

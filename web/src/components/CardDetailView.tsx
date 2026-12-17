@@ -256,12 +256,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
     const notice = streamStatus === "unavailable" ? "Worker transcript unavailable." : streamStatus === "reconnecting" ? "Reconnecting to worker transcript..." : "Loading worker transcript...";
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <p key="transcript-status" role="status" className="text-center text-[13px] text-[var(--text-muted)]">{notice}</p> });
   }
-  const planMatchesCurrentUi = Boolean(
-    card.plan && card.cardUi
-    && card.cardUi.openui === card.plan.openui
-  );
-  const showApprovedPlan = Boolean(card.plan && card.plan.openui && (!isCaptainHeld || !planMatchesCurrentUi));
-  if (showApprovedPlan && card.plan) {
+  if (card.plan?.openui) {
     const planSelections = Object.keys(card.plan.uiState);
     inlineItems.push({
       ts: card.plan.approvedAt,
@@ -272,7 +267,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
             {planSelections.length > 0 && <span className="ml-2 text-[12px] font-normal text-[var(--text-muted)]">· {planSelections.length} selection{planSelections.length === 1 ? "" : "s"}</span>}
           </summary>
           <div className="p-4 space-y-3 border-t border-[var(--border-hairline)]">
-            {card.plan.openui && <OpenUiSurface reviewStatus="Already answered" response={card.plan.openui} uiState={card.plan.uiState} />}
+            <OpenUiSurface reviewStatus="Already answered" response={card.plan.openui} uiState={card.plan.uiState} />
             {planSelections.length > 0 && (
               <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-[12px] text-[var(--text-secondary)]">
                 <div className="font-medium text-[var(--text-muted)] mb-1">Approved selections</div>
@@ -284,7 +279,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       ),
     });
   }
-  if (isCaptainHeld || (card.cardUi?.openui && (!showApprovedPlan || !planMatchesCurrentUi))) {
+  if (isCaptainHeld || card.cardUi?.openui) {
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <DecisionCardSurface key={card.id} card={card} submittedState={card.submittedState} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} /> });
   }
 
