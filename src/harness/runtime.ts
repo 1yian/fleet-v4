@@ -47,6 +47,7 @@ import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type B
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
 import { chatCopyText } from "./chatTranscript.ts";
+import { connectReasonNetwork } from "./reasonNetwork.ts";
 import { turnTranscript, ChatTurnActivity, ChatTurnStream, checkpointWorktree, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
 
 const PROMPT = (f: string) => readFileSync(resolve(import.meta.dirname, "../../prompts", f), "utf8");
@@ -120,6 +121,7 @@ export class FleetRuntime {
   readonly diagnostics: DiagnosticsEngine; readonly optchat: OptChatManager;
   private readonly captainInboxes = new Map<string, CaptainInbox>();
   private readonly mateTurns: MateTurns;
+  private reason?: Awaited<ReturnType<typeof connectReasonNetwork>>;
   private readonly pollIntervalMs: number; private readonly compactTokenThreshold: number; private readonly cacheColdMs: number;
   private readonly coldCompactMinTokens: number; private readonly dreamEveryNTurns: number; private readonly dreamEveryNCards: number;
   private readonly staleCardThresholdMs: number;
@@ -400,8 +402,14 @@ export class FleetRuntime {
     this.codemodeSandbox = new CodemodeSandbox();
     const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
     const yieldExt = createMateYieldExtension((id) => this.terminateConvs.add(id));
-    for (const ext of [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt, yieldExt]) registry.install(ext);
-    this.firstMateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, yieldExt];
+    this.reason = await connectReasonNetwork(this.configStore.fleetHome, async (text) => {
+      const content = this.scrub(text), inbox = this.captainInboxes.get("firstmate");
+      const wake = () => this.cards.enqueueSystemWake("firstmate", "reason.message", content, {}, { terminal: true, coalesce: false });
+      if (!inbox || this.draining || this.stopped) return wake();
+      await inbox.steerReason(content, wake).catch(wake);
+    }, (error) => this.bus.publish("reason.error", { reason: this.scrub(String(error)) }));
+    this.firstMateExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, yieldExt, ...(this.reason?.extensions ?? [])];
+    for (const ext of [...this.firstMateExtensions, captainZoomExt]) registry.install(ext);
     this.workerExtensions = [baseExt, codingExt, codemodeExt, webExt, captainZoomExt];
     this.dreamerExtensions = [baseExt, codingExt, codemodeExt, webExt, historyExt, captainZoomExt];
     this.dreamerRemovedTools = (codingExt.tools ?? []).filter((t) => t.name === "write" || t.name === "edit");
@@ -425,6 +433,7 @@ export class FleetRuntime {
 
     const firstMate = this.mateConversations.get("firstmate");
     if (firstMate !== undefined) this.bindMate(String(firstMate));
+    await this.reason?.start();
     beforeResume?.();
     if (this.cards.browserLease()) void this.browser;
     await this.resumeWorkers();
@@ -641,6 +650,7 @@ export class FleetRuntime {
 
   async stopAtQuietPoint(timeoutMs = 600_000): Promise<void> {
     this.draining = true;
+    this.reason?.pause();
     const waitWorkers = async () => {
       const seen = new Set<string>();
       for (;;) {
@@ -658,6 +668,7 @@ export class FleetRuntime {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.reason?.pause();
     this.shutdown.abort();
     await this.browserService?.stop();
     for (const [mateId, history] of this.chatMessages) {
@@ -676,6 +687,7 @@ export class FleetRuntime {
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.shellJobs.killAll().catch(() => {});
     await this.harness?.close(BACKGROUND_CONTEXT); await Promise.allSettled(this.activeWorkers.values());
+    await this.reason?.close();
     await this.slots.drain();
     await this.optchat.close().catch(() => {});
     await this.codemodeSandbox?.close().catch(() => {}); this.codemodeSandbox = null;
@@ -885,7 +897,10 @@ export class FleetRuntime {
 
   private async runMateTurn(mateId: string, msg: ChatMessage, resumeNote?: string): Promise<ChatMessage> {
     const inbox = new CaptainInbox(msg.role === "system" ? msg.id : undefined); this.captainInboxes.set(mateId, inbox); if (msg.clientId) this.liveInputs.set(mateId, msg.clientId);
-    try { return await this.driveMateTurn(mateId, msg, inbox, resumeNote); }
+    try {
+      await this.reason?.setBusy(true);
+      return await this.driveMateTurn(mateId, msg, inbox, resumeNote);
+    }
     catch (error) {
       inbox.fail(error);
       if (this.stopped && msg.role === "user") return this.getChatHistory(mateId).find((m) => m.id === `${msg.id}-resume`) ?? msg;
@@ -896,7 +911,10 @@ export class FleetRuntime {
       }
       throw error;
     }
-    finally { this.captainInboxes.delete(mateId); this.liveInputs.delete(mateId); }
+    finally {
+      this.captainInboxes.delete(mateId); this.liveInputs.delete(mateId);
+      await this.reason?.setBusy(false);
+    }
   }
 
   private async driveMateTurn(mateId: string, input: ChatMessage, inbox: CaptainInbox, resumeNote?: string): Promise<ChatMessage> {
@@ -1174,7 +1192,10 @@ export class FleetRuntime {
         const sub = await next.handle.catch(() => undefined); if (!sub) continue;
         const settled = await waitForMateInput(sub);
         if (this.stopped) throw new Error("Mate turn checkpointed for restart");
-        if (settled.status === "unanswered" && settled.reason === "aborted") { this.updateDelivery(mateId, next.id, "withdrawn"); ack(next.id); continue; }
+        if (settled.status === "unanswered" && settled.reason === "aborted") {
+          if (settled.entry === undefined) next.onWithdraw?.();
+          this.updateDelivery(mateId, next.id, "withdrawn"); ack(next.id); continue;
+        }
         this.updateDelivery(mateId, next.id);
         if (!seen.has(completionKey(settled))) await finish(settled);
         ack(next.id);

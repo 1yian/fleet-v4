@@ -27,7 +27,7 @@ export class CaptainInbox {
   reported = false;
   private readonly ready = Promise.withResolvers<Conversation>();
   private readonly pending = new Map<string, Promise<Submission>>();
-  private readonly arrivals: Array<{ id: string; handle: Promise<Submission> }> = [];
+  private readonly arrivals: Array<{ id: string; handle: Promise<Submission>; onWithdraw?: () => void }> = [];
   constructor(public wakeId: string | undefined) { void this.ready.promise.catch(() => {}); }
   open(conv: Conversation) { this.ready.resolve(conv); }
   fail(error: unknown) { this.ready.reject(error); }
@@ -35,6 +35,12 @@ export class CaptainInbox {
   submit(id: string, text: string, whenBusy: BusyMode) {
     const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy: this.wakeId ? "followUp" : whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
     this.pending.set(id, handle); this.arrivals.push({ id, handle }); return handle;
+  }
+  steerReason(content: string, onWithdraw: () => void) {
+    const id = `reason-${crypto.randomUUID()}`;
+    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content, requestId: id, whenBusy: "steer", whenIdle: "reject", entry: { kind: "fleet.reason" } }, BACKGROUND_CONTEXT));
+    this.arrivals.push({ id, handle, onWithdraw });
+    return handle;
   }
   placed = (id: string) => this.pending.delete(id);
   next = () => this.arrivals.shift();
