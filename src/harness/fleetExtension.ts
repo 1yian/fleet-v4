@@ -51,11 +51,11 @@ export const routedCompaction = (router: () => ModelRouter | undefined) => hook(
 });
 
 const PI_PREAMBLE = "You are an autonomous agent inside Fleet. Be direct, accurate, and concise.";
-const FULL_RULES = "Use bash for git, tests, and Fleet CLI commands. Use read/edit/write for files. Prefer focused, verified changes.";
+const FULL_RULES = "Use read/edit/write for files. Prefer focused, verified changes.";
 const READONLY_RULES = "This session is read-only. Never modify files or state directly.";
 const ROLE_TOOLS: Record<"mate" | "worker" | "dreamer", string> = {
-  mate: "bash, read, write, edit, codemode, web_fetch, zoom, date, yield. Use `fleet` CLI via bash for cards, dispatches and setup.",
-  worker: "bash, read, write, edit, codemode, web_fetch, captain_zoom, captain_date. Use `fleet-worker` CLI via bash for status reports and handoffs.",
+  mate: "bash, read, write, edit, codemode, web_fetch, zoom, date, yield. Prefer codemode with Promise.all for 2 or more independent tool or CLI calls, including `fleet` calls. Use bash for single quick commands or shell pipelines.",
+  worker: "bash, read, write, edit, codemode, web_fetch, captain_zoom, captain_date. Use bash for git, tests, and Fleet CLI commands. Use `fleet-worker` CLI via bash for status reports and handoffs.",
   dreamer: "bash (read-only), read, codemode, web_fetch, zoom, date, captain_zoom, captain_date. Use `fleet-dreamer` CLI via bash to inspect state and emit alerts.",
 };
 
