@@ -790,15 +790,16 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 async function launchFastFixture(webBuilt: boolean) {
-  const home = join(E2E_ROOT, "fixture-home"), bin = join(E2E_ROOT, "bin");
-  mkdirSync(join(home, ".ssh"), { recursive: true }); mkdirSync(bin);
+  const home = join(E2E_ROOT, "fixture-home"), bin = join(home, "bin");
+  mkdirSync(join(home, ".ssh"), { recursive: true });
   installReviewFixture(bin);
+  writeFileSync(join(home, ".profile"), 'export PATH="$HOME/bin:$PATH"\n');
   writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Fleet E2E\n\temail = e2e@example.invalid\n");
   writeFileSync(join(home, ".ssh", "config"), "Host test-vm\n  HostName test-vm.example.invalid\n");
   writeFileSync(join(bin, "tailscale"), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ Peer: { demo: { HostName: "build-box", OS: "linux", Online: true, TailscaleIPs: ["192.0.2.10"] } } })}'\n`, { mode: 0o755 });
   const proc = Bun.spawn(aggregateCommand(process.argv.slice(2), webBuilt), {
     cwd: REPO_ROOT, stdout: "inherit", stderr: "inherit",
-    env: { HOME: home, ...(process.env["__NIX_DARWIN_SET_ENVIRONMENT_DONE"] ? { __NIX_DARWIN_SET_ENVIRONMENT_DONE: process.env["__NIX_DARWIN_SET_ENVIRONMENT_DONE"] } : {}), ...(process.argv.some((a) => a.endsWith("-only")) ? {} : { CHROME_PATH: findChromeBinary() }), PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, TMPDIR: E2E_ROOT, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1", FLEET_E2E_FIXTURE_CHILD: "1", FLEET_E2E_SHOTS: SHOTS ? "1" : "0" },
+    env: { HOME: home, ...(process.argv.some((a) => a.endsWith("-only")) ? {} : { CHROME_PATH: findChromeBinary() }), PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, TMPDIR: E2E_ROOT, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1", FLEET_E2E_FIXTURE_CHILD: "1", FLEET_E2E_SHOTS: SHOTS ? "1" : "0" },
   });
   const code = await proc.exited;
   if (code !== 0) process.exitCode = code;

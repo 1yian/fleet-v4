@@ -421,7 +421,7 @@ exec /bin/sh -c "$2"
       const replicaId = maverick.id === "p620" ? "p620-replica" : "p620";
       app.runtime.configStore.upsertHost({ ...maverick, id: replicaId, label: "P620", sshTarget: "p620.test", fleetHome: join(fixture.root, "p620") });
       const boot = await app.runtime.bootstrapHostById(replicaId);
-      assert(boot.reachable && boot.shimsInstalled);
+      assert(boot.reachable && boot.shimsInstalled && !boot.error, boot.error ?? "Replica bootstrap failed");
       app.runtime.cards.create({ title: "Maverick already busy", body: "Reserve local worker slot", project: fleet.id, host: maverick.id, mate: "firstmate", state: "running" });
       const hosts = app.runtime.configStore.get().hosts;
 
