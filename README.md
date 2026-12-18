@@ -45,6 +45,27 @@ Fleet displays numeric card IDs as `#42`. Card CLI arguments and command palette
 
 Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md` with a matching `name` and a one-line `description`. Optional `roles` restrict visibility to a subset of `firstmate`, `worker`, and `reviewer`. The bundled `principles` skill is available to First Mate and workers, who can read it via `fleet skill principles [file]`. Fleet copies bundled skills to remote workers with `tar` over SSH.
 
+## First Mate MCP servers and local extensions
+
+Fleet loads these optional files at startup from `$FLEET_HOME` (default `~/.fleet-v4`). Only First Mate receives the tools, server instructions and lifecycle hooks. Workers and Dreamer do not. Restart Fleet to apply changes.
+
+`mcp.json` uses the `mcpServers` format. Use a stdio `command` with optional `args`, `env` and `cwd`, or a Streamable HTTP `url` with optional `headers`:
+
+```json
+{
+  "mcpServers": {
+    "catalog": { "command": "catalog-server", "args": ["mcp"], "exposure": "deferred" },
+    "docs": { "url": "http://127.0.0.1:8080/mcp", "exposure": "immediate" }
+  }
+}
+```
+
+`codemode` (default) makes tools callable only from codemode. `deferred` exposes tools through `tool_search`. `immediate` (Pi: `direct`) exposes them from the first request. `hidden` removes them. `toolExposure` overrides per tool by exact name or `*` wildcard pattern, for example `{ "admin_*": "hidden" }`; exact names win, then the first matching pattern in declaration order. Set `enabled: false` to skip a server. Entries in `mcp.json` take precedence over extension registrations of the same name.
+
+Place or symlink trusted `.ts`, `.js` or `.mjs` files directly in `extensions/`. Each default export receives a subset of Pi's `ExtensionAPI`, not the full interactive Pi runtime. A file runs in its own thread with local process permissions. Use `pi.registerMcpServer(name, config)` during initialization or `session_start`. `pi.on(event, handler)` supports `session_start`, `session_info_changed` (initial name), `agent_start`, `turn_end`, `agent_settled` and `session_shutdown`. Handlers receive `(event, ctx)` with `ctx.cwd` and `ctx.sessionManager.getSessionId()` / `getSessionName()` (both `firstmate` across restarts).
+
+`pi.sendUserMessage(text)` and `{ deliverAs: "followUp" }` queue an extension-labeled Fleet wake, not a captain message. `{ deliverAs: "steer" }` steers the active run or wakes First Mate when idle. See the [Pi-typed example](e2e/fixtures/echo-extension.ts) and run `bun e2e/mate-extensions.ts` to verify the flow in a temporary install.
+
 ## Personal sources
 
 In **Settings > Sources**, give a source a name and describe the account, CLI command, browser site, or any limits in your own words. Use **Add secret** for write-only values, not the notes field. Fleet shares the notes and linked secret names with all agents. Values are available as `$ENV_VAR` in bash. For Workers, project secrets override source secrets, which override global secrets.
