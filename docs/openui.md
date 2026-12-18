@@ -12,7 +12,7 @@ form = Form([RadioGroup($region, ["staging", "production"], "Region", "pills"), 
 
 Run `fleet card create --title "Review release" --file release.oui --ask`. Use `CardEmbed("#123")` in a mate reply to show the card's title, status and short description in chat. `CardEmbed` accepts the same [card ID forms](../README.md#card-ids), including an integer literal such as `CardEmbed(123)`. Existing embeds still work. Revise the same card with `fleet card update 123 --file release.oui`. For a plain card, `--body` or `--summary` is enough.
 
-The preview takes one short line from the summary, rendered OpenUI text, or card body, in that order. Click the preview or **Open** to view the card in the same overlay used in Inbox. Captain-held cards open without a separate detail load; other chat embeds fetch the card when opened. Choose **Inspect** for card detail and history, including earlier plans and results even if the card has been reopened. If a refresh fails after the card has loaded, the last loaded version stays visible for inspection, with editing disabled until a refresh succeeds. Use **Try again** to retry the load or refresh. Browser requests are an exception: pass the `cardId` returned by `POST /api/browser/handoff` to `CardEmbed` to render the native [Browser takeover card](../README.md#browser-delegation) instead of the standard preview.
+The preview takes one short line from the summary, rendered OpenUI text, or card body, in that order. Click the preview or **Open** to view the card in the same overlay used in Inbox. Captain-held cards open without a separate detail load; other chat embeds fetch the card when opened. Choose **Inspect** for card detail and history, including earlier plans and results even if the card has been reopened. If a refresh fails after the card has loaded, the last loaded version stays visible for inspection, with editing disabled until a refresh succeeds. Use **Try again** to retry the load or refresh.
 
 `@Set` and `@Reset` change local variables. `@ToAssistant` passes the explicit message, context and form values to the active mate in chat or to First Mate as a card decision. In the card header, turn on **Annotate** to attach numbered DOM pins. In Inbox, use the arrows or the left and right arrow keys to move between cards in the current tab. Plain chat replies have no annotation toggle. Fleet does not infer an action from a button's label.
 
@@ -24,7 +24,7 @@ Run `FLEET_OPENUI_SHOTS=artifacts/openui bun e2e/open-intelligent-ui.ts` after b
 
 ## Submitting and reviewing decisions
 
-Completing a decision closes the overlay. When you submit from a card opened in chat, Fleet refreshes the card and chat and returns you to the bottom so you can see the latest messages. Sending annotated feedback from that overlay also returns you to the bottom.
+Completing a decision closes the overlay. When you submit from a card opened in chat, Fleet refreshes the card and chat and returns you to the bottom so you can see the latest messages. Sending annotated feedback from that overlay also returns you to the bottom. Browser handoff tasks use the [Browser handback flow](../README.md#browser-delegation) instead of the decision composer.
 
 In a card's own chat, the current OpenUI card or plain-text decision waiting on you appears as a compact preview. Click the preview or **Open** to see the full card without leaving the conversation. If you have pending annotation pins, click their count on the preview to inspect or remove them in the dialog.
 

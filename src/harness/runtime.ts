@@ -310,6 +310,8 @@ export class FleetRuntime {
     if (meta?.role === "worker" && meta.cardId === card.id) return { ...principal, card, host: this.workerHost(meta), browserError: meta.browserError };
   }
 
+  pauseBrowserWorker(convId: string) { this.terminateConvs.add(convId); }
+
   private sourceEnv = () => this.secretStore.getSourceEnv(this.configStore.get().sources.flatMap((s) => s.secrets));
 
   private workerSecrets(m: ConversationMeta) {
@@ -558,7 +560,6 @@ export class FleetRuntime {
       closeCard: (p, cardId, result) => {
         const ex = this.cards.get(cardId); if (!ex) return { status: "not_found", message: `Card ${cardLabel(cardId)} not found.` };
         if (ex.state === "done") return { status: "already_done", message: `Card ${cardLabel(cardId)} already done (no-op).` };
-        if (ex.cardUi?.browserHandoff && !this.browser.canDismiss(cardId)) throw Error(browserDoneRequired);
         const clean = this.scrub(result), closed = this.closeAndCleanup(cardId, clean, p.mateId);
         return closed ? { status: "done", result: clean, message: `Card ${cardLabel(cardId)} marked done.${closed.unlocked.length ? ` Unblocked: ${closed.unlocked.map((c) => cardLabel(c.id)).join(", ")}.` : ""}` } : { status: "not_found", message: `Card ${cardLabel(cardId)} not found.` };
       },
@@ -2488,8 +2489,8 @@ export class FleetRuntime {
         const handoff = this.workerHandoff(card.id);
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
-        const browserNotes = !step && card.sharedBrowser ? handoff.filter(e => e.by === "system:browser" && typeof e.meta?.epoch === "number" && !this.cards.hasSubmittedWorkerPrompt(card, e.meta.epoch)) : [];
-        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : browserNotes.length ? [...browserNotes, ...chat].map(entry => entry.text).join("\n\n") : buildPrompt(handoff, chat);
+        const handback = !step && card.sharedBrowser && handoff.findLast(e => e.by === "system:browser" && typeof e.meta?.epoch === "number" && !this.cards.hasSubmittedWorkerPrompt(card, e.meta.epoch));
+        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : handback ? [handback.text, ...chat.map(entry => entry.text)].join("\n\n") : buildPrompt(handoff, chat);
         const plan = step ? "" : planText;
         if (prompt === null) {
           return { text: [`Card ${cardLabel(card.id)}: ${title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${brief}`].join("\n\n"), plan, source };
@@ -2558,16 +2559,8 @@ export class FleetRuntime {
           return;
         }
         if (!stillRunning()) return;
-        const decision = workerSettlement(settled, nudges, transientRetries);
-        if (card.sharedBrowser && decision.action !== "fail" && (
-          (settled.status === "done" && this.cards.pendingBrowserHandoff(this.cards.get(card.id)!)) ||
-          this.cards.listEntries(card.id).some(e => e.by === "system:browser" && e.meta?.epoch === card.epoch + 1)
-        )) {
-          this.cards.queue(card.id, { resetAttempts: true });
-          return;
-        }
         if (cleanReply) this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
-        const message = this.scrub(decision.message);
+        const decision = workerSettlement(settled, nudges, transientRetries), message = this.scrub(decision.message);
         if (decision.action === "fail") throw new Error(message);
         if (decision.action === "stop") {
           const lastText = cleanReply.trim() || [...watch.value.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractBlocks(e.model?.[0]?.content, "text").trim() : "")).find(Boolean);

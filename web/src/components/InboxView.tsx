@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { DeferringCards } from "../deferralLock.ts";
 import type { DecisionCard, InboxRowIcon } from "../types.ts";
-import { BrowserCard } from "./BrowserCard.tsx";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
 import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
 
@@ -161,55 +160,12 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
     );
   };
 
-  const controls = <div ref={actionsRef} className="relative flex items-center justify-between sm:justify-end gap-2 shrink-0">
-    {card.cardUi?.browserHandoff ?
-      <button type="button" onClick={openRow} aria-haspopup="dialog" className="cursor-pointer font-mono text-xs text-[var(--text-muted)] hover:underline">{cardLabel(card.id)}</button> :
-      <button
-        type="button"
-        disabled={busy}
-        aria-haspopup="dialog"
-        onClick={openRow}
-        className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
-      >
-        {Glyph && <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />}
-        <span className="truncate">Open</span>
-      </button>}
-    <div className="inline-flex items-center gap-0.5">
-      {trigger("snooze", snoozedTab ? "Bring back now" : "Not now", snoozedTab ? RotateCcw : Moon)}
-      {trigger("menu", "More actions", MoreVertical)}
-    </div>
-
-    {popover("snooze", () => <>
-      <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
-      {SNOOZE_PRESETS.map((p) => (
-        <button key={p.label} type="button" disabled={deferring} className={itemClass} onClick={() => void runSnooze(p.durationMs(), p.reason)}>
-          {p.label}
-        </button>
-      ))}
-    </>)}
-
-    {popover("menu", () => <>
-      <button type="button" className={itemClass} onClick={() => { onTogglePopover(null); onOpenCard(card.id); }}>
-        Details
-      </button>
-      <button type="button" className={itemClass} disabled={busy || deferring} onClick={() => {
-        if (snoozedTab) return void runUnsnooze();
-        snoozeTriggerRef.current?.focus();
-        onTogglePopover("snooze");
-      }}>
-        {snoozedTab ? "Bring back now" : "Snooze"}
-      </button>
-    </>)}
-  </div>;
-
   return (
     <article
-      aria-label={card.cardUi?.browserHandoff ? "Browser" : undefined}
-      aria-labelledby={card.cardUi?.browserHandoff ? undefined : headingId}
+      aria-labelledby={headingId}
       data-inbox-row={card.id}
       className={`relative px-4 py-4 sm:px-5 sm:py-[18px] transition-colors ${first ? "rounded-t-[15px]" : "border-t border-[var(--inbox-divider)]"} ${last ? "rounded-b-[15px]" : ""} hover:bg-[var(--inbox-row-hover)]`}
     >
-      {card.cardUi?.browserHandoff ? <BrowserCard card={card} actions={controls} /> :
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-5">
         <div
           role="button"
@@ -242,8 +198,46 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
           )}
         </div>
 
-        {controls}
-      </div>}
+        <div ref={actionsRef} className="relative flex items-center justify-between sm:justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={busy}
+            aria-haspopup="dialog"
+            onClick={openRow}
+            className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
+          >
+            {Glyph && <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />}
+            <span className="truncate">Open</span>
+          </button>
+
+          <div className="inline-flex items-center gap-0.5">
+            {trigger("snooze", snoozedTab ? "Bring back now" : "Not now", snoozedTab ? RotateCcw : Moon)}
+            {trigger("menu", "More actions", MoreVertical)}
+          </div>
+
+          {popover("snooze", () => <>
+            <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
+            {SNOOZE_PRESETS.map((p) => (
+              <button key={p.label} type="button" disabled={deferring} className={itemClass} onClick={() => void runSnooze(p.durationMs(), p.reason)}>
+                {p.label}
+              </button>
+            ))}
+          </>)}
+
+          {popover("menu", () => <>
+            <button type="button" className={itemClass} onClick={() => { onTogglePopover(null); onOpenCard(card.id); }}>
+              Details
+            </button>
+            <button type="button" className={itemClass} disabled={busy || deferring} onClick={() => {
+              if (snoozedTab) return void runUnsnooze();
+              snoozeTriggerRef.current?.focus();
+              onTogglePopover("snooze");
+            }}>
+              {snoozedTab ? "Bring back now" : "Snooze"}
+            </button>
+          </>)}
+        </div>
+      </div>
 
       {actionError && <p role="alert" className="mt-2 mb-0 text-[12.5px] text-[var(--danger)]">{actionError}</p>}
     </article>

@@ -53,8 +53,7 @@ export type CardPlanSnapshot = z.infer<typeof CardPlanSnapshotSchema>;
 export const CardUiPayloadSchema = z.object({
   promptId: z.string().optional(), summary: z.string().optional(),
   openui: z.string().optional(), secretSaved: z.boolean().optional(),
-  rowIcon: z.enum(INBOX_ROW_ICONS).optional(),
-  browserHandoff: z.enum(["requested", "returned"]).or(z.boolean().transform(active => active ? "requested" as const : undefined)).optional(),
+  rowIcon: z.enum(INBOX_ROW_ICONS).optional(), browserHandoff: z.boolean().optional(),
   uiState: z.record(z.string(), z.unknown()).default({}),
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;

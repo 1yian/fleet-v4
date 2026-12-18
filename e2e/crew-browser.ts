@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { chromium } from "playwright";
@@ -15,18 +15,15 @@ import type { BrowserState } from "../src/browser/session.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const home = mkdtempSync(join(tmpdir(), "crew-browser-"));
-const override = process.env.FLEET_E2E_SSH_TARGET;
-const splitHosts = !override && hostname().split(".")[0] === "p620";
-const chromeHost = override || "p620";
-const sshTarget = splitHosts ? "maverick" : chromeHost;
-const remote = (command: string, host = sshTarget) => execFileSync("ssh", ["-T", "-o", "BatchMode=yes", host, command], { encoding: "utf8" }).trim();
+const sshTarget = process.env.FLEET_E2E_SSH_TARGET || "p620";
+const remote = (command: string) => execFileSync("ssh", ["-T", "-o", "BatchMode=yes", sshTarget, command], { encoding: "utf8" }).trim();
 const dir = remote("mktemp -d /tmp/crew-browser-XXXXXXXX");
 assert.match(dir, /^\/tmp\/crew-browser-\w+$/);
-const port = remote(`python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'`, chromeHost);
+const port = remote(`python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'`);
 assert.match(port, /^\d+$/);
 assert.notEqual(port, "19223");
-process.env.FLEET_BROWSER_HOST = chromeHost;
-process.env.FLEET_BROWSER_PROFILE = `${splitHosts ? home : dir}/profile`;
+process.env.FLEET_BROWSER_HOST = sshTarget;
+process.env.FLEET_BROWSER_PROFILE = `${dir}/profile`;
 process.env.FLEET_BROWSER_PORT = port;
 installReviewFixture(join(home, "bin"));
 process.env.REVIEW_HOME = home;
@@ -242,52 +239,6 @@ try {
   await tab("Popup").waitFor();
   await tab("Original").waitFor();
   console.log("PASS: captain dismissed an in-flight worker dialog after revocation; cleanup closed worker lineage and preserved the ambiguous popup and original tab");
-  const waitForHelp = async (title: string) => {
-    if (card(title).state === "waiting") return;
-    const waiting = Promise.withResolvers<void>();
-    const unwatch = runtime.bus.subscribe(() => { if (card(title).state === "waiting") waiting.resolve(); });
-    try { await deadline(waiting.promise, "Worker did not wait for help at the end of its turn"); }
-    finally { unwatch(); }
-  };
-  for (const timing of ["running", "waiting"] as const) {
-    const title = `Chat login ${timing}`, journal = `Journal-${timing}`;
-    const pauseClose = gate(`before-chat-close-${timing}`);
-    if (timing === "waiting") pauseClose.open();
-    await worker(title, cli(`new_tab("${target}/${journal}")\nactivate_tab(current_tab())`), true, `${handoff}; ${pauseClose.command}`);
-    await deadline(pauseClose.entered, "Worker did not request browser help");
-    if (timing === "waiting") await waitForHelp(title);
-    const login = card(title), request = runtime.cards.listInbox("active").find(c => c.cardUi?.browserHandoff)!;
-    assert.equal(login.state, timing);
-    const result = `Resolved in chat while ${timing}`;
-    const continued = schedule(result, cli("print(list_tabs())"), report);
-    const close = await runtime.executeAxi(operator, ["card", "close", request.id, "--result", result]);
-    assert.equal(close.exitCode, 0, close.stdout);
-    pauseClose.open();
-    assert.match(await continued, new RegExp(journal));
-    assert.equal(card(title).conversationId, login.conversationId);
-    assert(!runtime.cards.listEntries(login.id).some(e => e.text.includes("Worker replied without a handoff report")));
-    await page.getByText("First Mate driving").waitFor();
-  }
-  console.log("PASS: chat close resumed running and waiting workers in the same conversation with their tabs");
-  const pauseCancel = gate("before-worker-settlement");
-  const canceledTitle = "Canceled login";
-  await worker(canceledTitle, cli(`new_tab("${target}/CanceledLogin")`), true, `${handoff}; ${pauseCancel.command}`);
-  await deadline(pauseCancel.entered, "Worker did not request browser help");
-  const requester = card(canceledTitle);
-  assert.equal(requester.state, "running");
-  const pending = runtime.cards.listInbox("active").find(c => c.cardUi?.browserHandoff)!;
-  const reason = "Sign-in no longer needed";
-  const canceled = await fetch(`${base}/api/cards/${pending.id}/cancel`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason }),
-  });
-  assert.equal(canceled.status, 200);
-  assert.equal((await canceled.json()).card.state, "canceled");
-  assert.equal(card(canceledTitle).state, "held");
-  assert.deepEqual(card(canceledTitle).needs, []);
-  assert(runtime.cards.listEntries(requester.id, false).some(e => e.kind === "escalation" && e.text.includes(reason)));
-  pauseCancel.open();
-  await page.getByText("First Mate driving").waitFor();
-  console.log("PASS: canceling a Browser request held its running worker for review and released the browser");
   const pauseStop = gate("pause-stop");
   const stopped = await worker("Interrupted login", cli(`new_tab("${target}/Interrupted")\nprint(page_info())`), true, `${pauseStop.command}; ${handoff}`);
   assert.match(stopped, /Interrupted/);
@@ -296,7 +247,6 @@ try {
   runtime.cards.closeCard(previous.id, "done", "firstmate");
   runtime.cards.addNeeds(interrupted.id, [previous.id]);
   pauseStop.open();
-  await waitForHelp(interrupted.title);
   await page.getByText("Confirm journal access.", { exact: true }).first().waitFor();
   const redispatch = await runtime.executeAxi(operator, ["card", "dispatch", interrupted.id]);
   assert.notEqual(redispatch.exitCode, 0);
@@ -322,9 +272,8 @@ try {
   console.log("SSH isolated browser-use:", birch.trim());
   assert.match(birch, /owner=Birch/);
   assert.match(birch, /http=403/);
-  const pause = gate("pause"), beforeTake = gate("before-take");
-  const pendingDrive = cli('js(\'document.title="Worker still driving"\')');
-  const remoteOut = await worker("Remote", cli(`new_tab("${target}/Remote")\nactivate_tab(current_tab())\nprint(js("document.cookie"))`), true, `${pause.command}; ${handoff}\n${pendingDrive}\n${beforeTake.command}`);
+  const pause = gate("pause");
+  const remoteOut = await worker("Remote", cli(`new_tab("${target}/Remote")\nactivate_tab(current_tab())\nprint(js("document.cookie"))`), true, `${pause.command}; ${handoff}`);
   console.log("SSH shared lease owner output:", remoteOut.trim().slice(0, 1400));
   assert.match(remoteOut, /journal=signed-in/);
   const owner = card("Remote");
@@ -337,9 +286,7 @@ try {
   await page.screenshot({ path: join(shots, "lease-owner.png"), timeout: 5000 });
   pause.open();
   await page.getByText("Confirm journal access.", { exact: true }).first().waitFor();
-  await deadline(beforeTake.entered, "Worker did not continue after requesting help");
-  await tab("Worker still driving").waitFor();
-  assert.equal(card("Remote").state, "running");
+  assert.equal(card("Remote").state, "waiting");
   await page.screenshot({ path: join(shots, "handoff-pending.png"), timeout: 5000 });
   const [handoffTask] = runtime.cards.list({ holder: "captain", state: "held" }).filter(c => c.cardUi?.browserHandoff);
   assert(handoffTask);
@@ -351,20 +298,13 @@ try {
   console.log("Generic handoff reply refused:", wrongAction.status, replyText);
   assert.equal(wrongAction.status, 400);
   assert.match(replyText, /Done \(hand back\)/);
-  assert.equal(await button("Take over browser").count(), 0);
-  assert.equal(await button("Take control").count(), 0);
-  await page.getByRole("button", { name: /Inbox 1/ }).click();
-  const row = page.locator(`[data-inbox-row="${handoffTask.id}"]`);
-  await row.getByLabel("Live browser preview").waitFor();
-  await row.getByRole("button", { name: "Take over browser" }).click();
-  await page.getByText("You have control").waitFor();
-  beforeTake.open();
   const wrongClose = await runtime.executeAxi(operator, ["card", "close", handoffTask.id, "--result", "Signed in"]);
   assert.notEqual(wrongClose.exitCode, 0);
   assert.match(wrongClose.stdout, /Done \(hand back\)/);
   console.log("Generic handoff close refused:", wrongClose.stdout.trim());
   assert.equal(runtime.cards.get(handoffTask.id)?.state, "held");
   assert.equal(card("Remote").state, "waiting");
+  await button("Take control").click();
   await page.waitForFunction(() => document.querySelector("canvas:not(.hidden)") instanceof HTMLCanvasElement && document.querySelector<HTMLCanvasElement>("canvas:not(.hidden)")?.width === 1440);
   await page.getByLabel("Live browser").focus();
   await page.keyboard.press("Control+t");
@@ -388,7 +328,7 @@ try {
   afterPopup.open();
   await page.getByText("First Mate driving").waitFor();
   await tab("AfterHandback").waitFor({ state: "detached" });
-  await tab("Worker still driving").waitFor({ state: "detached" });
+  await tab("Remote").waitFor({ state: "detached" });
   await tab("Shared").waitFor({ state: "detached" });
   await tab("Original").waitFor();
   await tab("Captain signed in").waitFor();
@@ -396,7 +336,7 @@ try {
   assert.equal(runtime.cards.listInbox("active").filter(c => c.cardUi?.browserHandoff).length, 0);
   assert.match(await mate("Use after release", cli("print(list_tabs())")), /Original/);
   console.log("PASS: SSH shared browser-use, worker paused, handback woke same conversation on captain-created tab, only worker tabs including post-handback popup closed");
-  const instance = () => JSON.parse(remote(`curl -fsS http://127.0.0.1:${port}/json/version`, chromeHost)).webSocketDebuggerUrl;
+  const instance = () => JSON.parse(remote(`curl -fsS http://127.0.0.1:${port}/json/version`)).webSocketDebuggerUrl;
   const originalInstance = instance();
   const lost = gate("lost");
   const tunnel = worker("Transport loss", cli(`switch_tab("${original}", activate=True)\ncdp("Runtime.evaluate", expression='fetch("/lost").then(() => true)', awaitPromise=True)`), true);
@@ -441,7 +381,6 @@ try {
   await site.stop(true);
   await server.stop(true);
   await runtime.stop(); runtime.cards.close();
-  remote(`systemctl --user stop fleet-chrome-${port} 2>/dev/null || :`, chromeHost);
-  remote(`rm -rf ${dir}`);
+  remote(`systemctl --user stop fleet-chrome-${port} 2>/dev/null || :; rm -rf ${dir}`);
   rmSync(home, { recursive: true, force: true });
 }

@@ -132,7 +132,6 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     const content = readOnly && isCaptainHeld(card) ? <fieldset disabled className="contents">{body}</fieldset> : body;
     return <CardDialog title={displayCardRefs(card.title)} header={header} navigation={navigation} onClose={onDismiss}>{notice}{content}</CardDialog>;
   };
-  if (card.cardUi?.browserHandoff) return frame(<p className="whitespace-pre-wrap text-sm text-[var(--text-primary)]">{card.body}</p>, null);
   return <FleetOpenUiHost.Provider value={held && promptId ? {
     saveSecret: card.cardUi?.secretSaved ? undefined : async (scope, name, value) => {
       await api.saveCardSecret(card.id, promptId, scope, name, value);
@@ -142,7 +141,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     secretLink: (scope, name) => api.cardSecretLink(card.id, promptId, scope, name),
   } : {}}>
     <OpenUiSurface reviewStatus={reviewStatus} response={response} uiState={uiState} onStateChange={edit} managedState
-      pins={readOnly ? undefined : composer.annotations}
+      pins={readOnly || card.cardUi?.browserHandoff ? undefined : composer.annotations}
       frame={frame} onReply={canReply ? send : undefined} footer={(pins, snapshot) => <>
         {canReply && <>
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}

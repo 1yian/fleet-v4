@@ -47,8 +47,7 @@ const resolveCard = (cardId: string, payload: CaptainAnswer) => sendChatMessage<
 
 export type RoutingStatus = Awaited<ReturnType<import("../../src/harness/runtime.ts").FleetRuntime["routingStatus"]>>;
 export const api = {
-  takeBrowser: (cardId?: string) => send("POST", "/api/browser/control", { action: "take", mobile: window.matchMedia("(max-width: 767px)").matches, cardId }),
-  handBackBrowser: () => send("POST", "/api/browser/control", { action: "done" }),
+  browserControl: (action: "take" | "release" | "done", mobile = false) => send<import("../../src/browser/session.ts").BrowserState>("POST", "/api/browser/control", { action, mobile }),
   browserCommand: (body: import("../../src/browser/session.ts").BrowserCommand) => send("POST", "/api/browser/command", body),
   browserInput: (body: import("../../src/browser/session.ts").BrowserInput) => send("POST", "/api/browser/input", body),
   voice: () => req<import("../../src/server/voice.ts").VoiceStatus>("/api/voice"),

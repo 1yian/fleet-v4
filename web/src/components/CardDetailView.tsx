@@ -281,7 +281,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
       )}
     </CardDialog>;
   }
-  if (isCaptainHeld || card.cardUi?.openui || card.cardUi?.browserHandoff) {
+  if (isCaptainHeld || card.cardUi?.openui) {
     inlineItems.push({ ts: Number.MAX_SAFE_INTEGER, element: <ChatCard key={card.id} card={card} onOpen={openDecision} pendingPins={canReply ? decisionDraft.annotations.pins.length : 0} /> });
     if (open === "decision") dialog = <DecisionCardSurface card={card} onDismiss={dismiss} readOnly={readOnly} notice={notice} onRefresh={onRefresh} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onUiStateChange={onUiStateChange} />;
   }

@@ -28,7 +28,7 @@ PY
 ```
 
 - Isolated: your own temporary Chrome for this run. If a task needs the captain's existing login, ask First Mate to return the card with `--shared-browser`. Never copy cookies.
-- Shared: exclusive lease of Fleet's signed-in Chrome until you hand back the card. Open your own tabs; leave existing tabs intact. Fleet closes your tabs on release. If busy or the captain takes control, do not bypass the lock. For login, 2FA or CAPTCHA, make the tab visible with `activate_tab(current_tab())` and run the following with a short note (no secrets). This offers a live preview without giving up control. You can keep driving until the captain chooses **Take over browser**. If you need to wait, end the turn without a report while the request is open. Fleet keeps your lease. On handback follow the visible-tab instruction and check the page before continuing.
+- Shared: exclusive lease of Fleet's signed-in Chrome until you hand back the card. Open your own tabs; leave existing tabs intact. Fleet closes your tabs on release. If busy or the captain takes control, do not bypass the lock. For login, 2FA or CAPTCHA, leave the tab open and run the following with a short note (no secrets). This pauses the card instead of a report. On handback follow the visible-tab instruction and check the page before continuing.
 
 ```bash
 curl -fsS "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Sign in to the site to continue."}'
@@ -53,7 +53,7 @@ curl -fsS "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_
 6. **You own technical design.** Read the captain's intent via `captain_zoom`, check the approved selections and inspect the repo. If a decision remains, report `needs-decision` with the question, recommendation and evidence paths. Use plain text or Markdown only. First Mate handles OpenUI, captain decisions and annotations.
    - **If dispatched to plan/investigate:** Inspect, benchmark or prototype as needed. Before editing production code, pause with `fleet-worker report --status needs-decision --summary "..." --needs "..."`. In the Markdown summary use four short sections: **Findings** (current flow and evidence), **Options** (trade-offs for each), **Recommendation** (why), **Files** (affected vs already changed). Put the decision needed in `--needs`. Wait for First Mate to return the approved plan before building.
 7. **Secrets.** Never print or commit secrets, `.env` contents, or tokens.
-8. **End of turn.** Except when waiting on an open Browser request, always end with a handoff report (`ready-to-merge`, `merged`, `watching`, `regressed`, `done`, `blocked`, `needs-decision`, `failed`, or `stopped`). Only an open Browser request lets you wait without a report. `working`, `note`, and `in-review` are progress reports; keep working after sending them.
+8. **End of turn.** Always end with a handoff report (`ready-to-merge`, `merged`, `watching`, `regressed`, `done`, `blocked`, `needs-decision`, `failed`, or `stopped`). Plain text without a report does not settle your turn. `working`, `note`, and `in-review` are progress reports; keep working after sending them.
 
 ## Report examples
 
