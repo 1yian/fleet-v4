@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Route } from "playwright";
@@ -14,11 +14,25 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { findChromeBinary } from "./cdp.ts";
 
 const home = mkdtempSync(join(tmpdir(), "fleet-bootstrap-"));
+mkdirSync(join(home, "secrets"));
+writeFileSync(join(home, "secrets", "vault.json"), JSON.stringify({
+  global: {
+    BROKEN: {}, MISSING_DATE: { value: "missing-date" }, BAD_VALUE: { value: 42, updatedAt: 1 },
+    BAD_UNICODE: { value: "invalid-\ud800", updatedAt: 1 }, GOOD: { value: "synthetic-vault-key", updatedAt: 123 },
+  },
+  brokenScope: null, arrayScope: [],
+}));
 const runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 const url = `http://127.0.0.1:${server.port}`;
 try {
   assert.ok(server.port);
+  const startup = await fetch(`${url}/api/bootstrap`);
+  assert.equal(startup.status, 200);
+  const initial = await startup.json() as BootstrapPayload;
+  assert.deepEqual(initial.secrets, [{ scope: "global", name: "GOOD", masked: "••••-key", updatedAt: 123 }]);
+  assert.equal(runtime.scrubber.scrubText("input synthetic-vault-key"), "input [REDACTED:GOOD]");
+  console.log("PASS: Fleet boots with malformed vault entries and still masks and redacts valid secrets.");
   const watch = maverickWatchFixture(runtime.configStore.getLocalHost(), server.port, home);
   const mate = "firstmate";
   const archived = runtime.cards.create({ mate, title: "Checkout launch", body: "Launch notes\nOriginal release brief", state: "done", cardUi: { uiState: {}, openui: 'root = Col([Markdown("Rollout complete"), Markdown("Original details")])' } });

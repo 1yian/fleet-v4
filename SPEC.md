@@ -20,7 +20,7 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
 - Dreamer has its own custom instructions charter (`charters/dreamer.md`, editable in Settings -> Memory) applied to both proactive runs and memory synthesis, plus its own `"dreamer"` OptChat scope recording checkpoints and alerts across runs.
 
 ### 2. Workers & Mate-Authorized Delivery
-- Workers run in isolated Git worktrees (local or over SSH) with [dependency reuse](#worktree-provisioning), project startup scripts, and write-only project/global secrets scrubbed from all outputs.
+- Workers run in isolated Git worktrees (local or over SSH) with [dependency reuse](#worktree-provisioning), project startup scripts, and write-only secret injection. See [Vault recovery](#vault-recovery) for how startup handles malformed project and global secrets.
 - The scheduler tries to start queued work when work arrives or capacity changes, with a periodic pass for retries. Fleet commits the claim and its `card.claimed` event together before publishing the event. A worker that is still shutting down counts toward its host's worker limit. New work can use another ready host if the preferred host fills during placement; work with a bound worktree stays pinned.
 - **SSH transport and placement (`src/runner/`)**: Fleet reuses OpenSSH connections through process-private control sockets with 60-second idle expiry. At first use it clears orphaned Fleet sockets owned by the same user in private directories for dead processes. Remote probes and file queries reuse an on-demand reader session that closes after 30 seconds idle. File reads return metadata and bytes in one request. If the reader is busy or unavailable, a separate SSH command handles the query. Concurrent probes for the same host configuration share an in-flight result. New placements probe prepared hosts outside the placement lock, refresh expired samples once, and pass only samples no more than five seconds old to the placement selector, which excludes unreachable hosts. Worktree resumes probe their bound host without going through placement selection.
 - **Replica and checkpoint sync (`src/runner/worktree.ts`)**: Fleet syncs the base, parent snapshots, and managed checkpoints by commit ID. Cross-host sync skips unchanged refs and can reuse tips advertised by the destination. Otherwise it streams a Git pack into the destination repository without staging a copy on the coordinator, omitting objects reachable from a shared base when one is found. If indexing fails or the incremental history is missing objects, Fleet retries with a full pack. It verifies the staged tip before publishing and refuses to overwrite a ref changed since the destination snapshot, unless it already points to the requested tip. Publishing a branch ref retains Git's checked-out-branch protection.
@@ -32,6 +32,12 @@ Fleet is a Jarvis-like autonomous multi-agent partner: a persistent **First Mate
   - `merged` unblocks dependents. Without a project `deploy` setting it follows the [normal close and cleanup flow](README.md#worker-delivery-and-mate-authorized-merging); with one it parks the worker in **Watching** (see [`docs/deploy-watch.md`](docs/deploy-watch.md)).
   - `watching` re-parks a watched worker after confirmed landing or verified recovery; `regressed` holds the card with a revert PR for mate review.
   - `done` closes a watched card with evidence at window end, or holds a non-watched card for First Mate alongside `blocked`, `needs-decision`, `failed`, and `stopped`.
+
+#### Vault recovery
+
+At startup, Fleet loads project and global secrets from `secrets/vault.json` under Fleet home. If an existing file cannot be read or parsed as a JSON object, Fleet warns and starts with an empty project/global vault. For a valid top-level object, Fleet retains valid entries and logs a count of any malformed scopes or entries it skips. Each scope must be a JSON object; each entry must have a valid secret name, a string value with no unpaired surrogates, and a finite numeric `updatedAt` timestamp.
+
+Skipped entries are unavailable for lookup, injection, or redaction. Re-enter any missing secrets before using them. Startup leaves the file untouched, but the next project/global secret write rewrites it without the skipped data.
 
 #### Worktree provisioning
 

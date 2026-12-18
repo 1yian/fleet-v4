@@ -76,7 +76,7 @@ Answers to ordinary decisions are saved on the card and sent to First Mate. See 
 
 ## Worker delivery and mate-authorized merging
 
-Workers run in isolated Git worktrees (local or over SSH on remote machines) with [dependency reuse](SPEC.md#worktree-provisioning), project startup scripts, and write-only secrets scrubbed from all outputs. Workers run builds, tests, browsers, `git`, `gh`, and review pipelines (such as `no-mistakes`) directly rather than through an OS sandbox or built-in merge/PR engine.
+Workers run in isolated Git worktrees (local or over SSH on remote machines) with [dependency reuse](SPEC.md#worktree-provisioning), project startup scripts, and write-only secret injection with output redaction. See [Vault recovery](SPEC.md#vault-recovery) if project or global secrets are missing after a restart. Workers run builds, tests, browsers, `git`, `gh`, and review pipelines (such as `no-mistakes`) directly rather than through an OS sandbox or built-in merge/PR engine.
 
 First Mate dispatches directly with `fleet card create --project <id> --title "..." --body "..." --dispatch` or `fleet card dispatch <id> --project <id>`. Edit project policies in Settings > Projects. Each charter lives at `charters/projects/<id>.md` under Fleet home. On startup Fleet copies previous project-bound charters without overwriting edits, routes active cards and pending wakes to First Mate, and leaves historical logs intact.
 
