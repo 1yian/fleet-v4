@@ -269,6 +269,25 @@ try {
     await page.getByText("First Mate driving").waitFor();
   }
   console.log("PASS: chat close resumed running and waiting workers in the same conversation with their tabs");
+  const pauseCancel = gate("before-worker-settlement");
+  const canceledTitle = "Canceled login";
+  await worker(canceledTitle, cli(`new_tab("${target}/CanceledLogin")`), true, `${handoff}; ${pauseCancel.command}`);
+  await deadline(pauseCancel.entered, "Worker did not request browser help");
+  const requester = card(canceledTitle);
+  assert.equal(requester.state, "running");
+  const pending = runtime.cards.listInbox("active").find(c => c.cardUi?.browserHandoff)!;
+  const reason = "Sign-in no longer needed";
+  const canceled = await fetch(`${base}/api/cards/${pending.id}/cancel`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason }),
+  });
+  assert.equal(canceled.status, 200);
+  assert.equal((await canceled.json()).card.state, "canceled");
+  assert.equal(card(canceledTitle).state, "held");
+  assert.deepEqual(card(canceledTitle).needs, []);
+  assert(runtime.cards.listEntries(requester.id, false).some(e => e.kind === "escalation" && e.text.includes(reason)));
+  pauseCancel.open();
+  await page.getByText("First Mate driving").waitFor();
+  console.log("PASS: canceling a Browser request held its running worker for review and released the browser");
   const pauseStop = gate("pause-stop");
   const stopped = await worker("Interrupted login", cli(`new_tab("${target}/Interrupted")\nprint(page_info())`), true, `${pauseStop.command}; ${handoff}`);
   assert.match(stopped, /Interrupted/);

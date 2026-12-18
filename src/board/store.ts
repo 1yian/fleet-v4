@@ -937,7 +937,7 @@ export class CardStore {
       for (const dep of this.listDependents(id)) {
         if (owner === dep.id) {
           this.patchCard(dep.id, { needs_json: JSON.stringify(dep.needs.filter(need => need !== id)) });
-          if (dep.state !== "waiting") continue;
+          if (dep.state !== "waiting" && dep.state !== "running") continue;
         }
         if (dep.state === "done" || dep.state === "canceled") continue;
         const held = this.patchCard(dep.id, { state: "held", holder: dep.mate, worker_status: null, claim_by: null, lease_until: null })!;
