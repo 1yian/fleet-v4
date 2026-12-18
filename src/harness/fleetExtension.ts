@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type Submission, type UserInput } from "@earendil-works/pi-durable";
+import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type Submission } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { skillPrompt, type Skill } from "../axi/skills.ts";
 import type { SourceConfig } from "../config/schema.ts";
@@ -39,8 +39,8 @@ export class CaptainInbox {
     this.arrivals.push({ id, handle });
     return handle;
   }
-  submit(id: string, content: UserInput, whenBusy: BusyMode) {
-    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content, requestId: id, whenBusy: this.wakeId ? "followUp" : whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
+  submit(id: string, text: string, whenBusy: BusyMode) {
+    const handle = this.ready.promise.then((conv) => conv.submit({ type: "input", content: text, requestId: id, whenBusy: this.wakeId ? "followUp" : whenBusy, entry: { kind: "fleet.captain", data: id } }, BACKGROUND_CONTEXT));
     this.pending.set(id, handle); this.arrivals.push({ id, handle }); return handle;
   }
   placed = (id: string) => this.pending.delete(id);
@@ -85,6 +85,7 @@ export interface ConversationMeta {
 export interface FleetHarnessCallbacks {
   readonly getMeta: (id: string) => ConversationMeta | undefined;
   readonly getEcosystemSnapshot: () => string;
+  readonly getMateSnapshot?: (mateId: string) => string;
   readonly getSources: () => readonly SourceConfig[];
   readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly parentCallId?: string }) => void;
   readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => void;
@@ -116,6 +117,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
   const { fleetHome, scrubber, callbacks } = opts;
   const secretDirs = [resolve(fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
   const metaOf = (i: { conversationId: unknown }) => callbacks.getMeta(String(i.conversationId));
+  const snapshots = new Map<string, { stamp: number; text: string }>();
 
   return defineExtension({
     name: "fleet-base",
@@ -176,7 +178,19 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         },
       }),
       hook(GenerationTask, {
-        beforeRequest: (req) => ({ messages: req.messages.map((m) => ({ ...m, content: scrubContent(scrubber, m.content) })) as unknown as typeof req.messages }),
+        beforeRequest: (req, api) => {
+          const meta = metaOf(api), last = meta?.role === "mate" && callbacks.getMateSnapshot ? req.messages.findLastIndex((m) => m.role === "user") : -1;
+          let snapshot: string | undefined;
+          if (last >= 0) {
+            const id = String(api.conversationId), stamp = req.messages[last]!.timestamp, cached = snapshots.get(id);
+            snapshot = cached?.stamp === stamp ? cached.text : callbacks.getMateSnapshot!(meta!.mateId);
+            snapshots.set(id, { stamp, text: snapshot });
+          }
+          return { messages: req.messages.map((m, i) => {
+            const content = i === last && snapshot !== undefined ? [{ type: "text", text: snapshot }, ...(typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content)] : m.content;
+            return { ...m, content: scrubContent(scrubber, content) };
+          }) as unknown as typeof req.messages };
+        },
         afterTools: (_assistant, _results, api) => (metaOf(api)?.role === "worker" && callbacks.isDraining?.() ? { tasks: [hookTask(DrainStopTask, {})] } : undefined),
       }),
     ],

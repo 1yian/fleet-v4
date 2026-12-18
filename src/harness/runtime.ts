@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { AssistantEntry, createRegistry, defineExtension, Harness, LiveDoc, type Conversation, type ConversationId, type EntryId, type Extension, type LiveState, type Submission, type SubmissionId, type ToolRegistration, type UserInput } from "@earendil-works/pi-durable";
+import { AssistantEntry, createRegistry, defineExtension, Harness, LiveDoc, type Conversation, type ConversationId, type EntryId, type Extension, type LiveState, type Submission, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
@@ -105,6 +105,8 @@ async function generateCardTitle(router: ModelRouter, rawPrompt: string): Promis
 const MATE_COMPACT_TOKENS = 240_000, MATE_CACHE_COLD_MS = 5 * 60_000, MATE_COLD_MIN_TOKENS = 24_000, STALE_CARD_SWEEP_MS = 45 * 60_000;
 type DeploySignal = "all" | "pending" | "log" | `watch:${string}`;
 type CardAnswerInput = { readonly promptId?: string; readonly clientId?: string; readonly context?: unknown; readonly reply?: string; readonly attachments?: string[]; readonly uiState?: Record<string, unknown>; readonly annotations?: readonly VisualAnnotation[]; readonly mode?: "iterate" | "resolve" };
+const OPEN_CARD_SNAPSHOT_LIMIT = 100;
+const wakeThinkingLevel = <T extends string | undefined>(level: T) => (level === "off" || level === "minimal" || level === "low" ? level : "low");
 const isCaptainHeld = (card: Card) => card.state === "held" && card.holder === "captain";
 const handoffAuthor = (by: string) => by !== "captain" && !by.startsWith("worker:") && !by.startsWith("system:");
 const routedLegacyDecision = (entry: Entry) => entry.kind === "decision" && (typeof entry.meta?.answerSourceEntryId === "string" || entry.meta?.resumeDecision === "answered" || entry.meta?.resumeDecision === "declined");
@@ -130,6 +132,7 @@ export class FleetRuntime {
   private readonly shellJobs = new ShellJobManager();
   private mateTokens = 0;
   private idleCompaction?: AbortController;
+  private pendingCompaction?: "tokens" | "cache_cold";
   private readonly mateDreamInFlight = new Set<string>();
   private stopBoardWatch?: () => void; private harness!: Harness; private codemodeSandbox: CodemodeSandbox | null = null;
   private firstMateExtensions: Extension[] = []; private workerExtensions: Extension[] = []; private dreamerExtensions: Extension[] = [];
@@ -375,7 +378,7 @@ export class FleetRuntime {
       router: this.router, fleetHome: this.configStore.fleetHome, scrubber: this.scrubber,
       matePrompt: PROMPT("mate.md"), browserPrompt: PROMPT("browser.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
-        getMeta: (id) => this.conversationMeta.get(id), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
+        getMeta: (id) => this.conversationMeta.get(id), getMateSnapshot: (mateId) => this.mateSnapshot(mateId), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
         getSources: () => this.configStore.get().sources,
         onToolStart: (convId, info) => {
           const m = this.conversationMeta.get(convId);
@@ -842,13 +845,13 @@ export class FleetRuntime {
     this.archiveChat(mateId, "user", updated.text);
   }
 
-  private mateInput(mateId: string, text: string): UserInput {
-    const cards = this.cards.openCardSummaries(mateId).map((card) => {
+  private mateSnapshot(mateId: string): string {
+    const open = this.cards.openCardSummaries(mateId), shown = open.slice(0, OPEN_CARD_SNAPSHOT_LIMIT).map((card) => {
       const title = this.scrub(displayCardRefs(card.title)).replace(/\s+/gu, " ").slice(0, 80);
       return `${cardLabel(card.id)} ${card.state} ${card.holder} ${JSON.stringify(title)}`;
     });
-    const snapshot = `Fleet snapshot UTC ${new Date().toISOString()} | open cards (id state holder title):\n${cards.join("\n") || "(none)"}\n\n`;
-    return [{ type: "text", text: snapshot }, { type: "text", text }];
+    if (open.length > shown.length) shown.push(`(${open.length - shown.length} older open cards omitted; use fleet card list)`);
+    return `Fleet snapshot UTC ${new Date().toISOString()} | open cards (id state holder title):\n${shown.join("\n") || "(none)"}\n\n`;
   }
 
   async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[], clientId?: string): Promise<ChatMessage> {
@@ -859,7 +862,7 @@ export class FleetRuntime {
     if (inbox?.wakeId) whenBusy = "followUp";
     const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, clientId, ts: this.nextChatTs(mateId), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
     if (!inbox) { this.archiveChat(mateId, "user", text); return this.mateTurns.run(() => this.runMateTurn(mateId, msg)); }
-    try { await inbox.submit(id, this.mateInput(mateId, text), whenBusy); } catch (e) { if (this.stopped) return msg; this.updateDelivery(mateId, id, "failed"); throw e; }
+    try { await inbox.submit(id, text, whenBusy); } catch (e) { if (this.stopped) return msg; this.updateDelivery(mateId, id, "failed"); throw e; }
     return msg;
   }
 
@@ -1057,7 +1060,7 @@ export class FleetRuntime {
       detachActivity = obs.detach;
       activeRunFirst = (obs.value.docs["pi.live"] as LiveState | undefined)?.run?.first;
       const ackPrompt = () => `The captain's card reply needs a visible acknowledgement. It concerns card ${cardLabel(cardReply!.id)} (${cardReply!.title}), reference ${requestId}: ${JSON.stringify(text.slice(0, 1000))}. Without repeating the work, tell the captain briefly what you did about that reply and what happens next. If you took no action, say so.`;
-      const submitAck = (id: string) => conv.submit({ type: "input", content: this.mateInput(mateId, ackPrompt()), requestId: id }, BACKGROUND_CONTEXT);
+      const submitAck = (id: string) => conv.submit({ type: "input", content: ackPrompt(), requestId: id }, BACKGROUND_CONTEXT);
       const retryPrefix = `${requestId}-ack-retry`;
       const savedAck = isDecision && resumeNote && input.awaitingReply?.startsWith(`${retryPrefix}-`) ? input.awaitingReply : undefined;
       const terminalBefore = async (id: string) => {
@@ -1081,11 +1084,11 @@ export class FleetRuntime {
         if (retried.status === "unanswered" && !this.stopped) throw new Error(`Card acknowledgement ${retried.reason === "aborted" ? "stopped" : `not delivered (${retried.reason})`}`);
         return retried;
       };
-      const submitInput = (id: string) => conv.submit({ type: "input", content: this.mateInput(mateId, prompt), requestId: id, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake", data: requestId } } as const) : {}) }, BACKGROUND_CONTEXT);
+      const submitInput = (id: string) => conv.submit({ type: "input", content: prompt, requestId: id, whenBusy: input.delivery === "steer" ? "steer" : "followUp", ...(wake ? ({ onAbort: "keep", entry: { kind: "fleet.wake", data: requestId } } as const) : {}) }, BACKGROUND_CONTEXT);
       const attemptAck = async (id: string) => retryAck(await settle(id, () => submitAck(id)));
       const initialId = savedAck ?? input.awaitingReply ?? requestId, initialPersisted = await terminalBefore(initialId);
       wakeThinking = (wake && !initialPersisted) || (resumedWake && (watch.value.docs["pi.live"] as LiveState | undefined)?.run?.first === resumedRunFirst);
-      await conv.configure({ maxTurns: null, ...agent, thinkingLevel: wakeThinking ? "low" : agent.thinkingLevel }, BACKGROUND_CONTEXT);
+      await conv.configure({ maxTurns: null, ...agent, thinkingLevel: wakeThinking ? wakeThinkingLevel(agent.thinkingLevel) : agent.thinkingLevel }, BACKGROUND_CONTEXT);
       const initial = await (savedAck ? submitAck(savedAck) : submitInput(initialId));
       inbox.open(conv);
       let first = await waitForMateInput(initial);
@@ -1136,7 +1139,6 @@ export class FleetRuntime {
         const modelMessage = answer?.model?.findLast((m) => m.role === "assistant");
         return { answerId, answer, modelMessage, text: this.scrub(extractBlocks(modelMessage?.content, "text")) };
       };
-      let pendingCompactReason: "tokens" | "cache_cold" | undefined;
       const deliverDeferred = () => {
         const queued = deferredDeliveries.splice(0);
         for (const id of queued) this.deliverChatMessage(mateId, id);
@@ -1196,8 +1198,8 @@ export class FleetRuntime {
         if (answerId !== undefined) {
           const u = modelMessage?.usage, prevTokens = this.mateTokens;
           if (u) this.mateTokens = u.input + u.cacheRead + u.cacheWrite;
-          if (u && this.mateTokens >= this.compactTokenThreshold) pendingCompactReason = "tokens";
-          else if (u && u.cacheRead === 0 && u.input >= this.coldCompactMinTokens && prevTokens > 0) pendingCompactReason = "cache_cold";
+          if (u && this.mateTokens >= this.compactTokenThreshold) this.pendingCompaction = "tokens";
+          else if (u && u.cacheRead === 0 && u.input >= this.coldCompactMinTokens && prevTokens > 0) this.pendingCompaction ??= "cache_cold";
         }
         try { this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, modelMessage); } catch (e) { this.bus.publish("chat.accounting_error", { mateId, reason: this.scrub(String(e)) }); }
         try { if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId); } catch (e) { this.reportDreamError(e); }
@@ -1220,7 +1222,7 @@ export class FleetRuntime {
         if (!seen.has(completionKey(settled))) await finish(settled);
         ack(next.id);
       }
-      if (pendingCompactReason || this.mateTokens >= this.coldCompactMinTokens) this.scheduleMateCompaction(mateId, pendingCompactReason);
+      if (this.pendingCompaction || this.mateTokens >= this.coldCompactMinTokens) this.scheduleMateCompaction(mateId);
       return result;
     } catch (error) {
       if (this.stopped) throw error;
@@ -1246,9 +1248,9 @@ export class FleetRuntime {
       .catch((e) => this.reportDreamError(e)).finally(() => this.mateDreamInFlight.delete(mateId));
   }
 
-  private scheduleMateCompaction(mateId: string, reason?: "tokens" | "cache_cold") {
+  private scheduleMateCompaction(mateId: string) {
     if (this.stopped || this.draining) return;
-    const idle = this.idleCompaction = new AbortController();
+    const idle = this.idleCompaction = new AbortController(), reason = this.pendingCompaction;
     const timer = setTimeout(() => {
       void this.performMateCompaction(mateId, reason ?? "cache_cold", idle.signal).catch((error) => {
         if (!idle.signal.aborted) this.bus.publish("mate.compaction_error", { mateId, reason: this.scrub(String(error)) });
@@ -1278,7 +1280,7 @@ export class FleetRuntime {
       this.dreaming.refreshFrozenSummary(String(conv.id), "global");
       this.bindMate(String(conv.id));
     }
-    this.mateTokens = 0;
+    this.mateTokens = 0; this.pendingCompaction = undefined;
     this.bus.publish("mate.compacted", { mateId, reason, foldedCount: folded.foldedCount, totalRecords: folded.totalRecords });
     return folded;
   }
@@ -1851,6 +1853,7 @@ export class FleetRuntime {
           }
           this.appendChatMessage(mate, { ...row, fleetWake: { status: "pending" } });
         }
+        await this.mateTurns.flushCaptains();
         const prompt = `Fleet inbox for ${mate}:\n${notes}\n\nAct on what needs attention. Settle ready-to-merge and needs-decision cards under charter or prior captain decisions, or use fleet card ask to put the decision in the captain's Inbox. Chat is not a substitute. Call yield() only after handling those cards and if no message to the captain is needed.`;
         await this.runMateTurn(mate, { ...row, text: prompt });
         return true;

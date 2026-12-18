@@ -412,6 +412,7 @@ export class OptChatManager {
             const out = await this.router.completeText("background", {
               systemPrompt: COMPACT_SYSTEM_PROMPT,
               prompt: `${context}\n\n${step}\n<input>\n${source}\n</input>`,
+              thinkingLevel: "low",
               timeoutMs: 25_000,
             });
             return out?.text || null;

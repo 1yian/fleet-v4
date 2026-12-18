@@ -183,6 +183,7 @@ export class MateTurns {
   private lastWakeAt = 0;
   constructor(private readonly minWakeGapMs = DEFAULT_WAKE_GAP_MS, private readonly coalesceMs = WAKE_COALESCE_MS, private readonly shutdown?: AbortSignal) {}
   async drain() { while (this.active) await this.active; }
+  async flushCaptains() { for (let next; (next = this.captains.shift());) await next(); }
   private start() {
     if (this.active) return;
     this.active = Promise.resolve().then(async () => {

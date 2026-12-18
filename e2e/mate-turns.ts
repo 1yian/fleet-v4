@@ -15,6 +15,7 @@ const waking = Promise.withResolvers<void>(), finishWake = Promise.withResolvers
 const pendingMemory = Promise.withResolvers<void>();
 const compacting = Promise.withResolvers<void>(), canceled = Promise.withResolvers<void>(), finishSummary = Promise.withResolvers<void>();
 const turns: { text: string; effort?: string; snapshot: string; system: string; patches: string[] }[] = [];
+const memoryEfforts = new Set<string>();
 const summaries: { provider: string; effort?: string }[] = [];
 const next = async <T>(promise: Promise<T>, label: string) => {
   const deadline = Promise.withResolvers<never>();
@@ -41,6 +42,7 @@ const runtime = await createFleetInstance({
           return fauxAssistantMessage("Idle summary");
         }
         if (systemText.startsWith("You write OptChat's memory")) {
+          memoryEfforts.add(reasoning ?? "off");
           if (text.includes("Late memory")) return fauxAssistantMessage("Memory still pending");
           return fauxAssistantMessage(text.includes("Hold this fold") ? "Fold ready" : "Saved context");
         }
@@ -101,6 +103,8 @@ try {
   await next(waking.promise, "wake after captain queue");
   const queued = await send("During wake");
   assert.equal(queued.delivery, "followUp");
+  cards.updateCard(decision.id, { title: "Pick region later" });
+  const changedAt = Date.now();
   finishWake.resolve();
   await next(Promise.all([manual, captain, followed.promise]), "captain reply after live wake");
   assert.deepEqual(turns.slice(2).map(({ text, effort }) => [text.split("\n")[0]?.split(" (")[0], effort]), [
@@ -112,6 +116,9 @@ try {
     assert(stamp >= start && stamp <= Date.now(), "Every user and wake input starts with current UTC");
   }
   assert.match(turns[4]!.snapshot, /#2 held firstmate "Pick region"/u);
+  const dispatched = turns.at(-1)!.snapshot;
+  assert.match(dispatched, /#2 held \w+ "Pick region later"/u);
+  assert(Date.parse(/^Fleet snapshot UTC (\S+Z) /u.exec(dispatched)?.[1] ?? "") >= changedAt, "A queued follow-up is stamped at dispatch, not submission");
   console.log("PASS: Captain and card reply beat a queued wake; both wake steps used low, follow-up restored medium.");
 
   await send(`Idle after this ${"context ".repeat(12_000)}`);
@@ -122,6 +129,7 @@ try {
   const answer = await next(send("Back from idle"), "captain answer with both summaries still held");
   assert.match(answer.text, /Handled: Back from idle/u);
   await next(canceled.promise, "idle compaction canceled at the provider");
+  assert.deepEqual([...memoryEfforts], ["low"]);
   assert.equal((await runtime.router.resolve("background"))?.thinkingLevel, "high");
   assert.equal(turns.at(-1)?.effort, "medium");
   console.log("PASS: Captain answered without releasing idle compaction, canceled at provider; summary low, background tier high.");
