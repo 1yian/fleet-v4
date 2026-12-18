@@ -2558,15 +2558,16 @@ export class FleetRuntime {
           return;
         }
         if (!stillRunning()) return;
-        if (card.sharedBrowser && settled.status === "done" && (
-          this.cards.pendingBrowserHandoff(this.cards.get(card.id)!) ||
+        const decision = workerSettlement(settled, nudges, transientRetries);
+        if (card.sharedBrowser && decision.action !== "fail" && (
+          (settled.status === "done" && this.cards.pendingBrowserHandoff(this.cards.get(card.id)!)) ||
           this.cards.listEntries(card.id).some(e => e.by === "system:browser" && e.meta?.epoch === card.epoch + 1)
         )) {
           this.cards.queue(card.id, { resetAttempts: true });
           return;
         }
         if (cleanReply) this.cards.addEntry(card.id, { by: `worker:${card.id}`, kind: "reply", text: cleanReply });
-        const decision = workerSettlement(settled, nudges, transientRetries), message = this.scrub(decision.message);
+        const message = this.scrub(decision.message);
         if (decision.action === "fail") throw new Error(message);
         if (decision.action === "stop") {
           const lastText = cleanReply.trim() || [...watch.value.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractBlocks(e.model?.[0]?.content, "text").trim() : "")).find(Boolean);
