@@ -847,10 +847,10 @@ export class FleetRuntime {
 
   private mateSnapshot(mateId: string): string {
     const total = this.cards.openCardCount(mateId), shown = this.cards.openCardSummaries(mateId, OPEN_CARD_SNAPSHOT_LIMIT).map((card) => {
-      const title = this.scrub(displayCardRefs(card.title)).replace(/\s+/gu, " ").slice(0, 80);
+      const flat = this.scrub(displayCardRefs(card.title)).replace(/\s+/gu, " "), title = flat.length > 80 ? `${flat.slice(0, 80)}...` : flat;
       return `${cardLabel(card.id)} ${card.state} ${card.holder} ${JSON.stringify(title)}`;
     });
-    if (total > shown.length) shown.push(`(${total - shown.length} older open cards omitted; use fleet card list)`);
+    if (total > shown.length) shown.push(`(${total - shown.length} older open cards omitted)`);
     return `Fleet snapshot UTC ${new Date().toISOString()} | open cards (id state holder title):\n${shown.join("\n") || "(none)"}\n\n`;
   }
 
@@ -932,7 +932,10 @@ export class FleetRuntime {
       }
       throw error;
     }
-    finally { this.captainInboxes.delete(mateId); this.liveInputs.delete(mateId); this.mateInstall?.settled(inbox.aborted); }
+    finally {
+      this.captainInboxes.delete(mateId); this.liveInputs.delete(mateId); this.mateInstall?.settled(inbox.aborted);
+      if (this.pendingCompaction || this.mateTokens >= this.coldCompactMinTokens) this.scheduleMateCompaction(mateId);
+    }
   }
 
   private async driveMateTurn(mateId: string, input: ChatMessage, inbox: CaptainInbox, resumeNote?: string): Promise<ChatMessage> {
@@ -1222,7 +1225,6 @@ export class FleetRuntime {
         if (!seen.has(completionKey(settled))) await finish(settled);
         ack(next.id);
       }
-      if (this.pendingCompaction || this.mateTokens >= this.coldCompactMinTokens) this.scheduleMateCompaction(mateId);
       return result;
     } catch (error) {
       if (this.stopped) throw error;
@@ -1252,7 +1254,8 @@ export class FleetRuntime {
     if (this.stopped || this.draining) return;
     const idle = this.idleCompaction = new AbortController(), reason = this.pendingCompaction;
     const timer = setTimeout(() => {
-      void this.performMateCompaction(mateId, reason ?? "cache_cold", idle.signal).catch((error) => {
+      this.pendingCompaction ??= "cache_cold";
+      void this.performMateCompaction(mateId, this.pendingCompaction, idle.signal).catch((error) => {
         if (!idle.signal.aborted) this.bus.publish("mate.compaction_error", { mateId, reason: this.scrub(String(error)) });
       }).finally(() => { if (this.idleCompaction === idle) this.idleCompaction = undefined; });
     }, reason ? 0 : this.cacheColdMs);
@@ -1730,7 +1733,7 @@ export class FleetRuntime {
   private buildFullMateContext(mateId: string) {
     const optchatView = this.optchat.renderView(mateId);
     const recentMessages = this.conversationHistory(mateId).slice(-24).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
-    const openCards = this.cards.openCardSummaries(mateId);
+    const openCards = this.cards.list({ mate: mateId }).filter((c) => c.state !== "done" && c.state !== "canceled");
     const openCardsSummary = openCards.map((c) => `${cardLabel(c.id)} (${c.state}${c.workerStatus ? `/${c.workerStatus}` : ""}, holder=${c.holder}): ${displayCardRefs(c.title)}`).join("\n") || "(no open cards)";
     return { optchatView, recentMessages, openCardsSummary };
   }
@@ -1842,21 +1845,19 @@ export class FleetRuntime {
           id: wakeId, mateId: mate, role: "system", text: this.scrub(notes), ts: Date.now(), fleetWake: { status: batch.terminal ? "pending" : "screening" },
         });
         const status = row.fleetWake?.status;
-        if (status === "skipped") return false;
-        if (status !== "screening" && status !== "pending") return true;
+        if (status === "skipped") return { delivered: false };
+        if (status !== "screening" && status !== "pending") return { delivered: true };
         if (status === "screening") {
           const decision = await this.decisions.screenWake({ mateId: mate, ...this.buildFullMateContext(mate), wakeNotes: batch.notes });
           if (decision.value === "ignore") {
             this.appendChatMessage(mate, { ...row, fleetWake: { status: "skipped", source: decision.source, reason: this.scrub(decision.reason) } });
             this.bus.publish("wake.screened_ignored", { mateId: mate, batchId: batch.batchId, notes: batch.notes, source: decision.source });
-            return false;
+            return { delivered: false };
           }
           this.appendChatMessage(mate, { ...row, fleetWake: { status: "pending" } });
         }
-        await this.mateTurns.flushCaptains();
         const prompt = `Fleet inbox for ${mate}:\n${notes}\n\nAct on what needs attention. Settle ready-to-merge and needs-decision cards under charter or prior captain decisions, or use fleet card ask to put the decision in the captain's Inbox. Chat is not a substitute. Call yield() only after handling those cards and if no message to the captain is needed.`;
-        await this.runMateTurn(mate, { ...row, text: prompt });
-        return true;
+        return { delivered: true, run: async () => { await this.runMateTurn(mate, { ...row, text: prompt }); } };
       }, (err) => this.bus.publish("wake.error", { mateId: mate, reason: this.scrub(String(err)) }));
     }
     if (Date.now() - this.lastStaleSweepAt >= this.staleCardThresholdMs) {
