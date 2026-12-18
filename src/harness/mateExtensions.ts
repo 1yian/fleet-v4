@@ -49,18 +49,20 @@ async function startExtension(path: string, deliver: Deliver) {
   const started = await ready.promise;
   clearTimeout(timer);
   if (!started) { await worker.terminate(); return; }
-  const dispatch = async (event: Lifecycle, timeout?: number) => {
+  let queue: Promise<void> = Promise.resolve();
+  const run = async (event: Lifecycle, timeout: number) => {
     if (exited) return;
     const id = ++sequence;
     try {
-      worker.postMessage({ event, id: timeout ? id : undefined } satisfies Dispatch);
-      if (timeout) await new Promise<void>((resolve) => {
+      worker.postMessage({ event, id } satisfies Dispatch);
+      await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, timeout);
         waiting.set(id, () => { clearTimeout(timer); resolve(); });
       });
     } catch { warn(event.type); }
     finally { waiting.delete(id); }
   };
+  const dispatch = (event: Lifecycle, timeout = 2_000) => (queue = queue.then(() => run(event, timeout)));
   return {
     servers: started.servers, dispatch,
     async close() { await dispatch({ type: "session_shutdown", reason: "quit" }, 2_000); await worker.terminate(); },
