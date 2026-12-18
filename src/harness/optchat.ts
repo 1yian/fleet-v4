@@ -327,11 +327,11 @@ export class OptChatMemory {
     return count;
   }
 
-  async settle(until: "turn" | "tree" = "turn", timeoutMs = 15_000): Promise<void> {
+  async settle(until: "turn" | "tree" = "turn", timeoutMs = 15_000, signal?: AbortSignal): Promise<void> {
     this.failed.clear();
     this.schedule();
     const isDone = () => {
-      if (this.stopped) return true;
+      if (this.stopped || signal?.aborted) return true;
       if (until === "tree") return this.busy.size === 0 && (this.tree.size === this.expectedNodes() || this.failed.size > 0);
       return this.ready || (this.busy.size === 0 && !this.scheduled);
     };
@@ -339,14 +339,16 @@ export class OptChatMemory {
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => { cleanup(); resolve(); }, timeoutMs);
       const check = () => { if (isDone()) { cleanup(); resolve(); } };
-      const cleanup = () => { clearTimeout(timer); this.events.off("change", check); };
+      const cleanup = () => { clearTimeout(timer); this.events.off("change", check); signal?.removeEventListener("abort", check); };
       this.events.on("change", check);
+      signal?.addEventListener("abort", check);
       check();
     });
   }
 
-  async forceFold(): Promise<{ readonly foldedCount: number; readonly totalRecords: number }> {
-    await this.settle("tree");
+  async forceFold(signal?: AbortSignal): Promise<{ readonly foldedCount: number; readonly totalRecords: number }> {
+    await this.settle("tree", undefined, signal);
+    signal?.throwIfAborted();
     if (this.fit(this.entries.length, true)) this.saveView();
     const foldedCount = this.chat.parts.filter((p) => p.l > 0).reduce((sum, p) => sum + 2 ** p.l, 0);
     return { foldedCount, totalRecords: this.entries.length };
@@ -410,6 +412,7 @@ export class OptChatManager {
             const out = await this.router.completeText("background", {
               systemPrompt: COMPACT_SYSTEM_PROMPT,
               prompt: `${context}\n\n${step}\n<input>\n${source}\n</input>`,
+              thinkingLevel: "low",
               timeoutMs: 25_000,
             });
             return out?.text || null;
@@ -431,6 +434,6 @@ export class OptChatManager {
   zoom(mateId: string, id?: number, n = 1, offset?: number, limit?: number): string { return this.memory(mateId).zoom(id, n, offset, limit); }
   date(mateId: string, id: number): string { return this.memory(mateId).date(id); }
   settle(mateId: string, until: "turn" | "tree" = "turn"): Promise<void> { return this.memory(mateId).settle(until); }
-  fold(mateId: string): Promise<{ readonly foldedCount: number; readonly totalRecords: number }> { return this.memory(mateId).forceFold(); }
+  fold(mateId: string, signal?: AbortSignal) { return this.memory(mateId).forceFold(signal); }
   async close(): Promise<void> { await Promise.allSettled([...this.memories.values()].map((m) => m.close())); }
 }

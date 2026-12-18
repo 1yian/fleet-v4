@@ -1,11 +1,16 @@
 import {
   createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall, getSystemMessageText,
-  type Api, type AssistantMessage, type AssistantMessageEventStream, type ClassifierModel, type Message, type Model, type MutableModels, type TranscriptContext,
+  type Api, type AssistantMessage, type AssistantMessageEventStream, type ClassifierModel, type Message, type Model, type MutableModels, type SimpleStreamOptions, type TranscriptContext,
 } from "@earendil-works/pi-ai";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-const extractUserText = (msg?: Message) => !msg || msg.role !== "user" ? "" : typeof msg.content === "string" ? msg.content : msg.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n");
-type Scenario = (userText: string, toolResults: number, context: { systemText: string; lastToolResult: string; provider: string; messages: readonly Message[] }) => AssistantMessage | undefined;
+export const extractUserText = (msg?: Message) => {
+  if (!msg || msg.role !== "user") return "";
+  if (typeof msg.content === "string") return msg.content;
+  const blocks = msg.content.flatMap((b) => b.type === "text" ? [b.text] : []);
+  return (blocks.length > 1 && blocks[0]?.startsWith("Fleet snapshot UTC ") ? blocks.slice(1) : blocks).join("\n");
+};
+type Scenario = (userText: string, toolResults: number, context: { systemText: string; lastToolResult: string; provider: string; messages: readonly Message[]; reasoning?: string; signal?: AbortSignal }) => AssistantMessage | undefined;
 export const isMultiplyTask = (userText: string) => /^Card #\d+: Add multiply helper with test\n/u.test(userText);
 
 function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, workerCommit: string, scenario?: Scenario): AssistantMessage {
@@ -108,8 +113,8 @@ function streamInstant(model: Model<Api>, context: TranscriptContext, workerComm
 const makeChatModels = (provider: string, api: Api, ids: readonly string[]): Model<Api>[] =>
   ids.map((id) => ({ id, name: id, api, provider, baseUrl: "http://127.0.0.1:0", reasoning: true, input: ["text"], cost: ZERO_COST, contextWindow: 200_000, maxTokens: 16_384 }));
 
-export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", repeatChoice, iconChoice, scenario, textChunks }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; repeatChoice?: (state: unknown) => string; iconChoice?: (state: unknown) => string; scenario?: Scenario; textChunks?: (text: string) => AsyncIterable<string> } = {}): void {
-  const stream = (model: Model<Api>, context: TranscriptContext) => streamInstant(model, context, workerCommit, scenario, textChunks);
+export function installFauxE2eProviders(models: MutableModels, { workerCommit = "false", wakeChoice = "wake", staleChoice = "dropped", repeatChoice, iconChoice, scenario, textChunks, screenGate }: { workerCommit?: string; wakeChoice?: "wake" | "ignore" | "unclear"; staleChoice?: "dropped" | "waiting" | "unclear"; repeatChoice?: (state: unknown) => string; iconChoice?: (state: unknown) => string; scenario?: Scenario; textChunks?: (text: string) => AsyncIterable<string>; screenGate?: () => Promise<void> } = {}): void {
+  const stream = (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => streamInstant(model, context, workerCommit, (text, round, ctx) => scenario?.(text, round, { ...ctx, reasoning: options?.reasoning, signal: options?.signal }), textChunks);
   models.clearProviders();
   const auth = {
     apiKey: { name: "E2E Local", check: async () => ({ source: "E2E Local", type: "api_key" as const }), resolve: async () => ({ auth: { apiKey: "e2e-local" }, source: "E2E Local" }) },
@@ -136,7 +141,7 @@ export function installFauxE2eProviders(models: MutableModels, { workerCommit = 
             else choice = "default";
           } else if (keys.includes("approve") && keys.includes("reply") && keys.includes("view") && keys.includes("task")) {
             choice = iconChoice?.(ctx.state) ?? "view";
-          } else if (keys.includes("ignore") && keys.includes("wake")) choice = stateStr.includes("Routine noise") ? "ignore" : wakeChoice;
+          } else if (keys.includes("ignore") && keys.includes("wake")) { await screenGate?.(); choice = stateStr.includes("Routine noise") ? "ignore" : wakeChoice; }
           else if (keys.includes("dropped") && keys.includes("waiting")) choice = staleChoice;
           else choice = keys.includes("new") ? (repeatChoice?.(ctx.state) ?? "new") : (keys[0] ?? "");
           return { api: model.api, provider: model.provider, model: model.id, answers: { choice: { type: "choice", choice, confidence, probabilities: { [choice]: confidence } } }, stopReason: "stop", timestamp: Date.now() };

@@ -7,7 +7,7 @@ import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage, LiveStreamState } from "../src/harness/runtime.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
-import { installFauxE2eProviders } from "./fauxModels.ts";
+import { extractUserText, installFauxE2eProviders } from "./fauxModels.ts";
 
 const question = "How is the rollout going?", correction = "Focus on iOS", progress = "Checking the rollout now.", answer = "The iOS rollout is complete.";
 const LONG_WAKE_ROUNDS = 40;
@@ -15,18 +15,20 @@ const curl = (url: string) => fauxToolCall("bash", { command: `curl -fsS ${url}`
 
 if (process.argv[2] === "--server") {
   const [home, port, wakeGate, visibleGate, tickUrl, resumed] = process.argv.slice(3) as [string, string, string, string, string, string];
-  new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers") });
+  new ConfigStore(home).update({ piAuthPath: join(home, "no-auth"), piTiersPath: join(home, "no-tiers"), tiers: { orchestrator: { chain: ["google-vertex/gemini-4-neon:medium"] } } });
   const runtime = await createFleetInstance({
     fleetHome: home, peerDiscovery: () => [], dreamEveryNTurns: 0, pollIntervalMs: 25, wakeCoalesceMs: 10, minWakeGapMs: 250,
     beforeStart: (instance) => installFauxE2eProviders(instance.router.models, {
-      scenario(text, round, { messages }) {
+      scenario(text, round, { messages, reasoning }) {
         if (text.startsWith("Fleet inbox") && text.includes("Review release checks")) {
+          assert.equal(reasoning, "low", "A resumed background wake stays at low effort");
           if (round < LONG_WAKE_ROUNDS) return fauxAssistantMessage([curl(tickUrl)], { stopReason: "toolUse" });
           return round < LONG_WAKE_ROUNDS + (resumed ? 2 : 1) ? fauxAssistantMessage([curl(wakeGate)], { stopReason: "toolUse" }) : fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" });
         }
         if (text === correction) {
+          assert.equal(reasoning, "medium", "The queued captain turn restores orchestrator effort after restart");
           if (round === 0) return fauxAssistantMessage([fauxText(progress), curl(visibleGate)], { stopReason: "toolUse" });
-          const users = messages.flatMap((m) => m.role !== "user" ? [] : [typeof m.content === "string" ? m.content : m.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("\n")]);
+          const users = messages.filter((m) => m.role === "user").map(extractUserText);
           const followUp = users.slice(users.findLastIndex((t) => t.startsWith("Fleet inbox")) + 1).join("\n");
           const asked = followUp.indexOf(question);
           return fauxAssistantMessage(asked >= 0 && followUp.indexOf(correction) > asked ? answer : "Captain inputs did not arrive in order after the wake.");

@@ -9,7 +9,7 @@ import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage } from "../src/harness/runtime.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
-import { installFauxE2eProviders } from "./fauxModels.ts";
+import { extractUserText, installFauxE2eProviders } from "./fauxModels.ts";
 
 const shots = process.argv.slice(2).find((arg) => !arg.startsWith("--"));
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-queue-"));
@@ -60,7 +60,7 @@ try {
         if (!queuedNotes.includes(text)) return;
         const lastUser = messages.findLastIndex((message) => message.role === "user");
         const boundary = messages.slice(0, lastUser).findLastIndex((message) => message.role === "assistant");
-        const received = messages.slice(boundary + 1).flatMap((message) => message.role !== "user" ? [] : typeof message.content === "string" ? [message.content] : message.content.flatMap((block) => block.type === "text" ? [block.text] : []));
+        const received = messages.slice(boundary + 1).filter((m) => m.role === "user").map(extractUserText);
         if (round === 0 && received.includes(queuedNotes[0]!)) return pause("batch");
         if (failBatch) return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Invalid model request" });
         return fauxAssistantMessage(`Status checked: ${received.map((note) => note.replace(/^Include the (.+) status$/u, "$1")).join(", ")}.`);
