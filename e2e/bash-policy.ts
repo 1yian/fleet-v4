@@ -1,7 +1,6 @@
 import { chatCopyText } from "../src/harness/chatTranscript.ts";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createFleetInstance } from "../src/cli.ts";
@@ -238,7 +237,7 @@ export async function verifyBashPolicy(root: string): Promise<void> {
     assert.equal(chatCopyText(cmReply), "CODEMODE_OK", `Codemode bash failed: ${cmReply.text}`);
     assert(observations.codemodeResult.includes("codemode-ok"), `Expected codemode bash output, got: ${observations.codemodeResult}`);
 
-    await runtime.addOrCloneRepo({ id: "bash-repo", name: "Bash Repo", source: repoDir, useDirectPath: true });
+    await runtime.addOrCloneRepo({ id: "bash-repo", name: "Bash Repo", source: repoDir });
     const leaseCard = runtime.cards.create({ title: "Worker lease clamp", body: "WORKER_LEASE_CLAMP", mate: "firstmate", project: "bash-repo", state: "queued" });
     await waitFor(() => runtime.cards.get(leaseCard.id)?.state === "held", "lease clamp worker card held");
     assert(observations.leaseYieldResult.includes("worker lease budget window"), `Expected lease-budget yield, got: ${observations.leaseYieldResult}`);
@@ -246,9 +245,12 @@ export async function verifyBashPolicy(root: string): Promise<void> {
     assert(observations.leaseFinalResult.includes("lease-done"), `Expected lease-clamped job to resume to completion, got: ${observations.leaseFinalResult}`);
 
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remoteHome, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
-    await runtime.bootstrapHostById("peer");
-    const sshCard = runtime.cards.create({ title: "Worker SSH yield", body: "WORKER_SSH_YIELD", mate: "firstmate", project: "bash-repo", host: "peer", state: "queued" });
+    const boot = await runtime.bootstrapHostById("peer");
+    assert(boot.reachable && boot.shimsInstalled && !boot.error, boot.error ?? "SSH peer bootstrap failed");
+    runtime.configStore.upsertHost({ ...runtime.configStore.getLocalHost(), enabled: false });
+    const sshCard = runtime.cards.create({ title: "Worker SSH yield", body: "WORKER_SSH_YIELD", mate: "firstmate", project: "bash-repo", state: "queued" });
     await waitFor(() => runtime.cards.get(sshCard.id)?.state === "held", "SSH worker card held");
+    assert.equal(runtime.cards.get(sshCard.id)?.host, "peer");
     assert(observations.sshYieldResult.includes("ssh-start"), `Expected live streamed output before SSH yield, got: ${observations.sshYieldResult}`);
     assert(observations.sshFinalResult.includes("ssh-finished"), `Expected SSH job to finish after resume, got: ${observations.sshFinalResult}`);
 
@@ -263,10 +265,5 @@ export async function verifyBashPolicy(root: string): Promise<void> {
 }
 
 if (import.meta.main) {
-  const root = mkdtempSync(join(tmpdir(), "fleet-bash-policy-"));
-  try {
-    await verifyBashPolicy(root);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  process.exitCode = await Bun.spawn([process.execPath, join(import.meta.dirname, "run-e2e.ts"), "--bash-policy-only"], { stdout: "inherit", stderr: "inherit" }).exited;
 }
