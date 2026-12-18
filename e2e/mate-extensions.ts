@@ -68,7 +68,7 @@ try {
   const echo = (name: string, exposure?: string, extra?: string) => ({ command: process.execPath, args: [join(git.root, "echo-mcp.ts"), name, ...(extra ? [extra] : [])], exposure });
   writeFileSync(join(home, "mcp.json"), JSON.stringify({ mcpServers: {
     later: echo("later", "deferred"), now: echo("now", "immediate"), disabled: { ...echo("disabled", "direct"), enabled: false }, invalid: { args: [] },
-    plain: echo("plain"), guarded: { ...echo("guarded", "direct", "admin_drop"), toolExposure: { "admin_*": "hidden" } },
+    plain: echo("plain"), guarded: { ...echo("guarded", "direct", "admin_drop"), toolExposure: { "admin_*": "hidden", "admin_d*": "direct", "e*": "hidden", echo: "direct" } },
   } }));
   runtime = await start();
   const reply = await runtime.sendChatMessage("firstmate", "Check config");

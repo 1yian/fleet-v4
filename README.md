@@ -60,7 +60,7 @@ Fleet loads these optional files at startup from `$FLEET_HOME` (default `~/.flee
 }
 ```
 
-`codemode` (default) makes tools callable only from codemode. `deferred` exposes tools through `tool_search`. `immediate` (Pi: `direct`) exposes them from the first request. `hidden` removes them. `toolExposure` overrides per tool by exact name or `*` wildcard pattern, for example `{ "admin_*": "hidden" }`; exact names win, then the longest matching pattern. Set `enabled: false` to skip a server. Entries in `mcp.json` take precedence over extension registrations of the same name.
+`codemode` (default) makes tools callable only from codemode. `deferred` exposes tools through `tool_search`. `immediate` (Pi: `direct`) exposes them from the first request. `hidden` removes them. `toolExposure` overrides per tool by exact name or `*` wildcard pattern, for example `{ "admin_*": "hidden" }`; exact names win, then the first matching pattern in declaration order. Set `enabled: false` to skip a server. Entries in `mcp.json` take precedence over extension registrations of the same name.
 
 Place or symlink trusted `.ts`, `.js` or `.mjs` files directly in `extensions/`. Each default export receives a subset of Pi's `ExtensionAPI`, not the full interactive Pi runtime. A file runs in its own thread with local process permissions. Use `pi.registerMcpServer(name, config)` during initialization or `session_start`. `pi.on(event, handler)` supports `session_start`, `session_info_changed` (initial name), `agent_start`, `turn_end`, `agent_settled` and `session_shutdown`. Handlers receive `(event, ctx)` with `ctx.cwd` and `ctx.sessionManager.getSessionId()` / `getSessionName()` (both `firstmate` across restarts).
 

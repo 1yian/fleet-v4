@@ -7,11 +7,11 @@ import { createMcpToolName, McpClient, mcpNamespace, mcpServerSummary, normalize
 
 const globMatch = (pattern: string, name: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join(".*")}$`, "u").test(name);
 
-function toolExposure(config: { exposure?: unknown; toolExposure?: unknown }, tool: string) {
+function toolExposure(config: Record<string, unknown>, tool: string) {
   const overrides = config.toolExposure;
   if (overrides && typeof overrides === "object") {
     if (Object.hasOwn(overrides, tool)) return Reflect.get(overrides, tool);
-    const match = Object.keys(overrides).filter((pattern) => pattern.includes("*") && globMatch(pattern, tool)).sort((a, b) => b.length - a.length)[0];
+    const match = Object.keys(overrides).find((pattern) => pattern.includes("*") && globMatch(pattern, tool));
     if (match) return Reflect.get(overrides, match);
   }
   return config.exposure ?? "codemode";
