@@ -17,7 +17,7 @@ import { CardStore } from "../src/board/store.ts";
 import { EventBus, type Card } from "../src/board/types.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
-import { installFauxE2eProviders } from "./fauxModels.ts";
+import { extractUserText, installFauxE2eProviders } from "./fauxModels.ts";
 import { screenshot } from "./screenshot.ts";
 
 const choices = (labels: string[], program?: string) => {
@@ -1357,7 +1357,7 @@ try {
       if (submission.type !== "input" || submission.entry === undefined) continue;
       const record = await storage.entry(conversationId, submission.entry, BACKGROUND_CONTEXT);
       const message = record?.entry.model?.find((m) => m.role === "user");
-      const text = typeof message?.content === "string" ? message.content : message?.content.map((block) => block.type === "text" ? block.text : "").join("");
+      const text = extractUserText(message);
       inputs.push({ requestId: submission.requestId, text, status: submission.status });
     }
     assert.deepEqual(inputs.filter(({ text }) => text?.startsWith(`Captain message from card ${expectedCardLabel(providerCard.id)} (`)).map(({ status }) => status), ["unanswered", "done"], "Only the rejected input and one successful recovery are admitted");

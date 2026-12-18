@@ -176,33 +176,46 @@ export class ChatTurnActivity {
 export const WAKE_COALESCE_MS = 3_000;
 
 export class MateTurns {
-  private tail?: Promise<void>;
-  private scheduled = false;
+  private readonly captains: Array<() => Promise<void>> = [];
+  private wake?: () => Promise<void>;
+  private active?: Promise<void>;
   private retryAfter = 0;
   private lastWakeAt = 0;
   constructor(private readonly minWakeGapMs = DEFAULT_WAKE_GAP_MS, private readonly coalesceMs = WAKE_COALESCE_MS, private readonly shutdown?: AbortSignal) {}
-  async drain() { while (this.tail) await this.tail; }
+  async drain() { while (this.active) await this.active; }
+  private start() {
+    if (this.active) return;
+    this.active = Promise.resolve().then(async () => {
+      for (let next; (next = this.captains.shift() ?? this.wake);) await next();
+      this.active = undefined;
+    });
+  }
   run<T>(turn: () => Promise<T>): Promise<T> {
-    const result = (this.tail ?? Promise.resolve()).then(turn);
-    const tail = result.then(() => {}, () => {}).finally(() => { if (this.tail === tail) this.tail = undefined; });
-    this.tail = tail;
-    return result;
+    const result = Promise.withResolvers<T>();
+    this.captains.push(async () => {
+      try { result.resolve(await turn()); } catch (error) { result.reject(error); }
+    });
+    this.start();
+    return result.promise;
   }
   poll(store: CardStore, deliver: (batch: WakeBatch) => Promise<boolean>, onError: (err: unknown) => void) {
     const now = Date.now();
-    if (this.scheduled || this.retryAfter > now || now - this.lastWakeAt < this.minWakeGapMs) return;
+    if (this.wake || this.retryAfter > now || now - this.lastWakeAt < this.minWakeGapMs) return;
     const pending = store.pendingWake();
     if (!pending || (!pending.hasBatch && now - pending.earliestAt < this.coalesceMs)) return;
-    this.scheduled = true;
-    void this.run(async () => {
-      if (this.shutdown?.aborted) return;
-      const batch = store.dequeueWakes("firstmate");
-      if (!batch) return;
-      const delivered = await deliver(batch);
-      if (this.shutdown?.aborted) return;
-      store.ackWakes("firstmate", batch.batchId, delivered ? batch.notes : [], this.minWakeGapMs);
-      if (delivered) this.lastWakeAt = Date.now();
-    }).catch((err: unknown) => { this.retryAfter = Date.now() + 60_000; onError(err); }).finally(() => { this.scheduled = false; });
+    this.wake = async () => {
+      try {
+        if (this.shutdown?.aborted) return;
+        const batch = store.dequeueWakes("firstmate");
+        if (!batch) return;
+        const delivered = await deliver(batch);
+        if (this.shutdown?.aborted) return;
+        store.ackWakes("firstmate", batch.batchId, delivered ? batch.notes : [], this.minWakeGapMs);
+        if (delivered) this.lastWakeAt = Date.now();
+      } catch (err) { this.retryAfter = Date.now() + 60_000; onError(err); }
+      finally { this.wake = undefined; }
+    };
+    this.start();
   }
 }
 

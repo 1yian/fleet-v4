@@ -267,10 +267,13 @@ export class ModelRouter {
     this.usage.set(providerId, cur);
   }
 
-  async completeText(tier: TierId, opts: { readonly systemPrompt?: string; readonly prompt: string; readonly timeoutMs?: number; readonly excludeFamily?: ModelFamily }) {
-    const selection = await this.resolve(tier, { excludeFamily: opts.excludeFamily }), model = selection && this.models.getModel(selection.provider, selection.modelId);
-    if (!selection || !model) return null;
-    const res = await this.models.completeSimple(model, { systemPrompt: opts.systemPrompt, messages: [{ role: "user", content: opts.prompt, timestamp: Date.now() }] }, { signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000), reasoning: selection.thinkingLevel === "off" ? undefined : selection.thinkingLevel });
+  async completeText(tier: TierId, opts: { readonly systemPrompt?: string; readonly prompt: string; readonly timeoutMs?: number; readonly excludeFamily?: ModelFamily; readonly thinkingLevel?: ModelThinkingLevel; readonly signal?: AbortSignal }) {
+    const resolved = await this.resolve(tier, { excludeFamily: opts.excludeFamily }), model = resolved && this.models.getModel(resolved.provider, resolved.modelId);
+    if (!resolved || !model) return null;
+    const selection = opts.thinkingLevel ? { ...resolved, thinkingLevel: opts.thinkingLevel } : resolved;
+    const timeout = AbortSignal.timeout(opts.timeoutMs ?? 30_000), signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+    signal.throwIfAborted();
+    const res = await this.models.completeSimple(model, { systemPrompt: opts.systemPrompt, messages: [{ role: "user", content: opts.prompt, timestamp: Date.now() }] }, { signal, reasoning: selection.thinkingLevel === "off" ? undefined : selection.thinkingLevel });
     if (res.usage) this.recordUsage(selection.provider, { inputTokens: res.usage.input, outputTokens: res.usage.output, cacheReadTokens: res.usage.cacheRead, costUsd: res.usage.cost?.total }, tier);
     if (res.stopReason !== "stop") throw new Error(`Model completion ended with ${res.stopReason}.`);
     return { text: res.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("").trim(), selection };

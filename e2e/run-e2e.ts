@@ -1250,10 +1250,16 @@ async function run(webBuilt: boolean) {
       });
       autoRt.router.applyTiers({ background: { chain: ["google-vertex/gemini-4-neon:low"] } });
       await autoRt.start(undefined, "manual");
-      await autoRt.sendChatMessage("firstmate", "Trigger high-context compaction");
+      const compact = async (prompt: string) => {
+        const done = Promise.withResolvers<void>();
+        const unsubscribe = autoRt.bus.subscribe((e) => { if (e.type === "mate.compacted") done.resolve(); });
+        const timeout = setTimeout(() => done.reject(new Error("Automatic compaction did not finish")), 5_000);
+        try { await Promise.all([autoRt.sendChatMessage("firstmate", prompt), done.promise]); }
+        finally { clearTimeout(timeout); unsubscribe(); }
+      };
+      await compact("Trigger high-context compaction");
       assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "tokens") && autoRt.optchat.latestId("firstmate") >= 0, "240K+ compaction failed");
-      await autoRt.sendChatMessage("firstmate", "Trigger cold-cache compaction");
-      await Bun.sleep(35);
+      await compact("Trigger cold-cache compaction");
       await autoRt.sendChatMessage("firstmate", "Follow-up after cache went cold");
       assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "cache_cold"), "Cold cache compaction failed");
       const dl = Date.now() + 3_000;

@@ -19,6 +19,7 @@ const scripts = [
   "e2e/card-header.ts",
   "e2e/chat-header.ts",
   "e2e/chat-wakes.ts",
+  "e2e/mate-turns.ts",
   "e2e/chat-scroll.ts",
   "e2e/chat-optimistic.ts",
   "e2e/card-replies.ts",

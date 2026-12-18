@@ -393,6 +393,9 @@ export class CardStore {
     if (filter?.initiativeId !== undefined) { if (filter.initiativeId === null) conds.push("c.initiative_id IS NULL"); else { conds.push("c.initiative_id = ?"); params.push(filter.initiativeId); } }
     return (this.db.query(`${CARD_SELECT}${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""} ORDER BY c.updated_at DESC, c.id DESC`).all(...params) as Row[]).map((r) => this.mapCard(r));
   }
+  openCardSummaries(mate: string) {
+    return this.db.query("SELECT id, state, holder, title, worker_status AS workerStatus FROM cards WHERE mate = ? AND state NOT IN ('done', 'canceled') ORDER BY updated_at DESC, id DESC").all(mate) as Pick<Card, "id" | "state" | "holder" | "title" | "workerStatus">[];
+  }
   count() { return (this.db.query("SELECT count(*) AS total FROM cards").get() as { total: number }).total; }
   initiativePeers(mate: string, excludeId: string): Card[] {
     const rows = this.db.query(`${CARD_SELECT} WHERE c.mate = ? AND c.initiative_id IS NULL AND c.initiative_source != 'manual' AND c.id != ? ORDER BY c.created_at DESC, c.updated_at DESC, c.id DESC LIMIT 12`).all(mate, excludeId);
