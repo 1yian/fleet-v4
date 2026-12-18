@@ -14,7 +14,7 @@ export function useScreencast(cardId?: string) {
   }, [cardId]);
   useEffect(() => {
     if (!visible) { setDisplayed(undefined); return; }
-    const stream = new EventSource("/api/browser/stream");
+    const stream = new EventSource(cardId ? `/api/browser/stream?cardId=${encodeURIComponent(cardId)}` : "/api/browser/stream");
     let closed = false, decoding = false, surface: string | undefined, latest: BrowserFrame | undefined;
     const draw = async () => {
       if (!latest || decoding || closed) return;

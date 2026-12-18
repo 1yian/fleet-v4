@@ -15,9 +15,10 @@ import type { BrowserState } from "../src/browser/session.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 const home = mkdtempSync(join(tmpdir(), "crew-browser-"));
-const localChrome = hostname().split(".")[0] === "p620";
-const sshTarget = process.env.FLEET_E2E_SSH_TARGET || (localChrome ? "maverick" : "p620");
-const chromeHost = localChrome ? "p620" : sshTarget;
+const override = process.env.FLEET_E2E_SSH_TARGET;
+const splitHosts = !override && hostname().split(".")[0] === "p620";
+const chromeHost = override || "p620";
+const sshTarget = splitHosts ? "maverick" : chromeHost;
 const remote = (command: string, host = sshTarget) => execFileSync("ssh", ["-T", "-o", "BatchMode=yes", host, command], { encoding: "utf8" }).trim();
 const dir = remote("mktemp -d /tmp/crew-browser-XXXXXXXX");
 assert.match(dir, /^\/tmp\/crew-browser-\w+$/);
@@ -25,7 +26,7 @@ const port = remote(`python3 -c 'import socket; s=socket.socket(); s.bind(("127.
 assert.match(port, /^\d+$/);
 assert.notEqual(port, "19223");
 process.env.FLEET_BROWSER_HOST = chromeHost;
-process.env.FLEET_BROWSER_PROFILE = `${localChrome ? home : dir}/profile`;
+process.env.FLEET_BROWSER_PROFILE = `${splitHosts ? home : dir}/profile`;
 process.env.FLEET_BROWSER_PORT = port;
 installReviewFixture(join(home, "bin"));
 process.env.REVIEW_HOME = home;
@@ -248,16 +249,26 @@ try {
     try { await deadline(waiting.promise, "Worker did not wait for help at the end of its turn"); }
     finally { unwatch(); }
   };
-  await worker("Chat login", cli(`new_tab("${target}/Journal")\nactivate_tab(current_tab())`), true, handoff);
-  await waitForHelp("Chat login");
-  const login = card("Chat login"), request = runtime.cards.listInbox("active").find(c => c.cardUi?.browserHandoff)!;
-  const continued = schedule("First Mate closed the browser request", cli("print(list_tabs())"), report);
-  const close = await runtime.executeAxi(operator, ["card", "close", request.id, "--result", "Resolved in chat"]);
-  assert.equal(close.exitCode, 0, close.stdout);
-  assert.match(await continued, /Journal/);
-  assert.equal(card("Chat login").conversationId, login.conversationId);
-  await page.getByText("First Mate driving").waitFor();
-  console.log("PASS: closing an unclaimed request resumed the same worker with its tabs, without a captain handback");
+  for (const timing of ["running", "waiting"] as const) {
+    const title = `Chat login ${timing}`, journal = `Journal-${timing}`;
+    const pauseClose = gate(`before-chat-close-${timing}`);
+    if (timing === "waiting") pauseClose.open();
+    await worker(title, cli(`new_tab("${target}/${journal}")\nactivate_tab(current_tab())`), true, `${handoff}; ${pauseClose.command}`);
+    await deadline(pauseClose.entered, "Worker did not request browser help");
+    if (timing === "waiting") await waitForHelp(title);
+    const login = card(title), request = runtime.cards.listInbox("active").find(c => c.cardUi?.browserHandoff)!;
+    assert.equal(login.state, timing);
+    const result = `Resolved in chat while ${timing}`;
+    const continued = schedule(result, cli("print(list_tabs())"), report);
+    const close = await runtime.executeAxi(operator, ["card", "close", request.id, "--result", result]);
+    assert.equal(close.exitCode, 0, close.stdout);
+    pauseClose.open();
+    assert.match(await continued, new RegExp(journal));
+    assert.equal(card(title).conversationId, login.conversationId);
+    assert(!runtime.cards.listEntries(login.id).some(e => e.text.includes("Worker replied without a handoff report")));
+    await page.getByText("First Mate driving").waitFor();
+  }
+  console.log("PASS: chat close resumed running and waiting workers in the same conversation with their tabs");
   const pauseStop = gate("pause-stop");
   const stopped = await worker("Interrupted login", cli(`new_tab("${target}/Interrupted")\nprint(page_info())`), true, `${pauseStop.command}; ${handoff}`);
   assert.match(stopped, /Interrupted/);
@@ -321,7 +332,12 @@ try {
   console.log("Generic handoff reply refused:", wrongAction.status, replyText);
   assert.equal(wrongAction.status, 400);
   assert.match(replyText, /Done \(hand back\)/);
-  await button("Take over browser").click();
+  assert.equal(await button("Take over browser").count(), 0);
+  assert.equal(await button("Take control").count(), 0);
+  await page.getByRole("button", { name: /Inbox 1/ }).click();
+  const row = page.locator(`[data-inbox-row="${handoffTask.id}"]`);
+  await row.getByLabel("Live browser preview").waitFor();
+  await row.getByRole("button", { name: "Take over browser" }).click();
   await page.getByText("You have control").waitFor();
   beforeTake.open();
   const wrongClose = await runtime.executeAxi(operator, ["card", "close", handoffTask.id, "--result", "Signed in"]);

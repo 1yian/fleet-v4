@@ -908,7 +908,7 @@ export class CardStore {
       if (card.cardUi?.browserHandoff) {
         const owner = this.browserLease()?.cardId;
         const worker = owner && this.get(owner);
-        if (worker && worker.state === "waiting" && worker.needs.includes(id)) {
+        if (worker && (worker.state === "running" || worker.state === "waiting") && worker.needs.includes(id)) {
           this.addEntry(worker.id, { by: "system:browser", kind: "status", text: `First Mate closed the browser request (${cardLabel(id)}): ${result}. Check the page and resume the task.`, meta: { epoch: worker.epoch + 1 } });
         }
       }

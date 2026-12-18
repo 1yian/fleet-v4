@@ -2488,8 +2488,8 @@ export class FleetRuntime {
         const handoff = this.workerHandoff(card.id);
         const chat = !step && !resumeMessage ? handoff.filter((entry) => entry.meta?.cardChat === true) : [];
         const source = chat.at(-1)?.id;
-        const handback = !step && card.sharedBrowser && handoff.findLast(e => e.by === "system:browser" && typeof e.meta?.epoch === "number" && !this.cards.hasSubmittedWorkerPrompt(card, e.meta.epoch));
-        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : handback ? [handback.text, ...chat.map(entry => entry.text)].join("\n\n") : buildPrompt(handoff, chat);
+        const browserNotes = !step && card.sharedBrowser ? handoff.filter(e => e.by === "system:browser" && typeof e.meta?.epoch === "number" && !this.cards.hasSubmittedWorkerPrompt(card, e.meta.epoch)) : [];
+        const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : browserNotes.length ? [...browserNotes, ...chat].map(entry => entry.text).join("\n\n") : buildPrompt(handoff, chat);
         const plan = step ? "" : planText;
         if (prompt === null) {
           return { text: [`Card ${cardLabel(card.id)}: ${title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${brief}`].join("\n\n"), plan, source };
@@ -2558,7 +2558,10 @@ export class FleetRuntime {
           return;
         }
         if (!stillRunning()) return;
-        if (card.sharedBrowser && settled.status === "done" && this.cards.pendingBrowserHandoff(this.cards.get(card.id)!)) {
+        if (card.sharedBrowser && settled.status === "done" && (
+          this.cards.pendingBrowserHandoff(this.cards.get(card.id)!) ||
+          this.cards.listEntries(card.id).some(e => e.by === "system:browser" && e.meta?.epoch === card.epoch + 1)
+        )) {
           this.cards.queue(card.id, { resetAttempts: true });
           return;
         }

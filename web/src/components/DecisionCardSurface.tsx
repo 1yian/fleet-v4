@@ -10,7 +10,6 @@ import { ReplyField, attachmentEvents } from "./Attachments.tsx";
 import type { Card, CardSnapshot, DecisionCard, VisualAnnotation } from "../types.ts";
 import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
-import { BrowserCard } from "./BrowserCard.tsx";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { CardDialog, cardAction, type CardNavigation } from "./CardDialog.tsx";
 
@@ -133,7 +132,7 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     const content = readOnly && isCaptainHeld(card) ? <fieldset disabled className="contents">{body}</fieldset> : body;
     return <CardDialog title={displayCardRefs(card.title)} header={header} navigation={navigation} onClose={onDismiss}>{notice}{content}</CardDialog>;
   };
-  if (card.cardUi?.browserHandoff) return frame(<div className="flex justify-center"><BrowserCard card={card} /></div>, null);
+  if (card.cardUi?.browserHandoff) return frame(<p className="whitespace-pre-wrap text-sm text-[var(--text-primary)]">{card.body}</p>, null);
   return <FleetOpenUiHost.Provider value={held && promptId ? {
     saveSecret: card.cardUi?.secretSaved ? undefined : async (scope, name, value) => {
       await api.saveCardSecret(card.id, promptId, scope, name, value);

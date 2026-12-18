@@ -12,15 +12,16 @@ const control = z.object({ action: z.enum(["take", "release", "done"]), mobile: 
 const handoff = z.object({ note: z.string().trim().min(1).max(500) });
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-function stream(session: BrowserSession) {
+function stream(session: BrowserSession, cardId: string | null) {
   const encoder = new TextEncoder();
   let cleanup: () => void;
   let state: BrowserState | undefined, frame: BrowserFrame | undefined;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       const unwatch = session.watch((next, image) => {
-        if (image) frame = image;
-        else { state = next; if (frame?.surface !== next.surface) frame = undefined; }
+        const canPreview = cardId === null || (next.controller === "agent" && next.handoff?.cardId === cardId);
+        if (image) { if (canPreview) frame = image; }
+        else { state = next; if (!canPreview || frame?.surface !== next.surface) frame = undefined; }
         this.pull?.(controller);
       });
       const timer = setInterval(() => { if (controller.desiredSize) controller.enqueue(encoder.encode(": keepalive\n\n")); }, 15_000);
@@ -234,8 +235,8 @@ export class BrowserService {
   private async changeControl({ action, mobile, cardId }: z.infer<typeof control>) {
     if (action === "take") {
       const { controller, handoff } = this.session.state;
-      if (cardId !== undefined && cardId !== handoff?.cardId) return reply({ error: "This browser request has ended." }, 409);
-      if (cardId && controller === "captain") return reply(this.session.state);
+      if (cardId !== handoff?.cardId) return reply({ error: cardId === undefined ? "Use Take over browser on the browser card." : "This browser request has ended." }, 409);
+      if (cardId !== undefined && controller === "captain") return reply(this.session.state);
       writeFileSync(this.marker, "captain");
       this.fence();
       if (handoff && this.lease) {
@@ -272,7 +273,7 @@ export class BrowserService {
 
   async handle(req: Request, path: string): Promise<Response> {
     if (req.method === "GET" && path === "state") return reply(this.session.state);
-    if (req.method === "GET" && path === "stream") return stream(this.session);
+    if (req.method === "GET" && path === "stream") return stream(this.session, new URL(req.url).searchParams.get("cardId"));
     if (req.method !== "POST") return reply({ error: "Not found" }, 404);
     const body: unknown = await req.json().catch(() => undefined);
     const run = async () => {

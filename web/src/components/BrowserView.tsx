@@ -107,13 +107,12 @@ export default function BrowserView() {
     if (!["Control", "Meta", "Alt", "Shift"].includes(e.key)) send({ type: "key", key: e.key, modifiers: flags(e) });
   };
   const failed = disconnected || state?.status === "error" || !!state?.displayError;
-  const take = () => api.takeBrowser(control ? undefined : state?.handoff?.cardId);
   return <section aria-label="Browser" className="flex h-full min-w-0 flex-col bg-[var(--bg-canvas)]">
     <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2 md:px-5">
       <SidebarOpenButton />
       <h1 className="text-[16px] font-semibold tracking-tight max-[355px]:hidden">Browser</h1>
       <span className={`ml-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1 text-[11.5px] font-medium ${control ? "bg-[var(--ok-soft)] text-[var(--ok)]" : state?.handoff ? "bg-[var(--warn-soft)] text-[var(--warn)]" : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"}`}><span className="size-1.5 rounded-full bg-current" />{status}</span>
-      <button className={primary} disabled={busy || !state} onClick={() => void run(() => control ? api.handBackBrowser() : take())}>{control ? "Done (hand back)" : state?.handoff ? "Take over browser" : "Take control"}</button>
+      {(control || !state?.handoff) && <button className={primary} disabled={busy || !state} onClick={() => void run(() => control ? api.handBackBrowser() : api.takeBrowser())}>{control ? "Done (hand back)" : "Take control"}</button>}
     </header>
     {state?.handoff && <div className="max-h-24 shrink-0 overflow-auto bg-[var(--warn-soft)] px-4 py-2 text-[13px] wrap-anywhere text-[var(--warn)]">{state.handoff.note}</div>}
     {ready && !control && <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-chrome)]">
@@ -157,7 +156,7 @@ export default function BrowserView() {
         e.currentTarget.value = " ";
       }} />
       {!live && <div role="status" className="flex max-w-sm flex-col items-center gap-3 text-center text-[13px] text-[var(--text-muted)]">
-        {failed ? <><Globe size={24} /><p>{disconnected ? "Connection lost. Reconnecting to Fleet..." : state?.displayError ?? state?.error}</p><button className={primary} onClick={() => state?.displayError ? void run(take) : retry()}>Retry</button>{control && !state?.displayError && <button className="cursor-pointer underline" onClick={() => command({ action: "restart" })}>Restart browser</button>}</> : ready && !active && !control ? <><Globe size={24} />No tabs open</> : <><LoaderCircle size={22} className="animate-spin" />{canDrive ? "Connecting to Chrome..." : ready ? "Connecting to tab..." : "Starting browser..."}</>}
+        {failed ? <><Globe size={24} /><p>{disconnected ? "Connection lost. Reconnecting to Fleet..." : state?.displayError ?? state?.error}</p><button className={primary} onClick={() => control && state.displayError ? command({ action: "viewport", surface: state.surface, mobile: state.mobile }) : retry()}>Retry</button>{control && !state?.displayError && <button className="cursor-pointer underline" onClick={() => command({ action: "restart" })}>Restart browser</button>}</> : ready && !active && !control ? <><Globe size={24} />No tabs open</> : <><LoaderCircle size={22} className="animate-spin" />{canDrive ? "Connecting to Chrome..." : ready ? "Connecting to tab..." : "Starting browser..."}</>}
       </div>}
     </div>
   </section>;
