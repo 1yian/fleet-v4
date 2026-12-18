@@ -179,7 +179,7 @@ try {
   await page.evaluate(() => navigator.clipboard.writeText(" Shore"));
   await page.keyboard.press("Control+v");
   await waitTitle("North Shore");
-  await button("Done (hand back)").click();
+  assert.equal((await post("control", { action: "release" })).status, 200);
   await page.getByText("First Mate driving").waitFor();
   assert.equal((await state()).activeTabId, tab);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -277,7 +277,6 @@ try {
   await width(500);
   await tap(-126, 427);
   await waitModal();
-  assert.equal((await post("control", { action: "release" })).status, 502);
   await button("Done (hand back)").click();
   await page.getByRole("alert").getByText("Could not verify the visible Chrome tab.", { exact: false }).waitFor();
   await page.getByText("You have control").waitFor();
@@ -287,6 +286,11 @@ try {
   await waitTitle("Prompt: null");
   await tap(0, 367);
   await waitTitle("Saved: North Shore Café漢字");
+  const release = await post("control", { action: "release" });
+  assert.equal(release.status, 409);
+  assert.match(await release.text(), /Done \(hand back\)/);
+  assert.equal((await fetch(`${BU_CDP_URL}/json/version`)).status, 409);
+  assert.equal(runtime.cards.listInbox("active").length, 1);
   await button("Done (hand back)").click();
   await page.getByText("First Mate driving").waitFor();
   await width(1439);

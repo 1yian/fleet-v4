@@ -246,6 +246,7 @@ export class BrowserService {
       return reply(this.session.state);
     }
     if (this.session.state.controller !== "captain") return reply({ error: "Take control first" }, 409);
+    if (action === "release" && this.session.state.handoff) return reply({ error: "Use Done (hand back) to finish the browser handoff." }, 409);
     if (this.session.restartRequired) return reply({ error: this.session.restartRequired }, 409);
     if (this.mate.active() || this.workerProxy?.active() || this.lease?.draining) {
       return reply({ error: "Previous browser commands are still settling. Dismiss any open dialog and try again." }, 409);
@@ -255,7 +256,7 @@ export class BrowserService {
       const visible = await this.session.handBack();
       rmSync(this.marker, { force: true });
       const { handoff } = this.session.state;
-      if (action === "done" && handoff) this.runtime.cards.handBackBrowser(handoff.cardId, visible, this.lease?.cardId);
+      if (handoff) this.runtime.cards.handBackBrowser(handoff.cardId, visible, this.lease?.cardId);
       return reply(this.session.state);
     } finally {
       this.switching = false;
