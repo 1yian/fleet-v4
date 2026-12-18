@@ -846,11 +846,11 @@ export class FleetRuntime {
   }
 
   private mateSnapshot(mateId: string): string {
-    const open = this.cards.openCardSummaries(mateId), shown = open.slice(0, OPEN_CARD_SNAPSHOT_LIMIT).map((card) => {
+    const total = this.cards.openCardCount(mateId), shown = this.cards.openCardSummaries(mateId, OPEN_CARD_SNAPSHOT_LIMIT).map((card) => {
       const title = this.scrub(displayCardRefs(card.title)).replace(/\s+/gu, " ").slice(0, 80);
       return `${cardLabel(card.id)} ${card.state} ${card.holder} ${JSON.stringify(title)}`;
     });
-    if (open.length > shown.length) shown.push(`(${open.length - shown.length} older open cards omitted; use fleet card list)`);
+    if (total > shown.length) shown.push(`(${total - shown.length} older open cards omitted; use fleet card list)`);
     return `Fleet snapshot UTC ${new Date().toISOString()} | open cards (id state holder title):\n${shown.join("\n") || "(none)"}\n\n`;
   }
 
