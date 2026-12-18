@@ -56,7 +56,8 @@ const runtime = await createFleetInstance({
       }
       if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: step.command })], { stopReason: "toolUse" });
       step.done.resolve(lastToolResult);
-      return fauxAssistantMessage([fauxText("Done.")]);
+      const request = lastToolResult.match(/"cardId":"(c-\d+)"/u);
+      return fauxAssistantMessage([fauxText(request ? `root = Col([CardEmbed("${request[1]}")])` : "Done.")]);
     },
   }),
 });
@@ -79,7 +80,10 @@ async function agent(code: string, blocked = false) {
   const out = await mate(browserUse(code));
   if (blocked) {
     assert.doesNotMatch(out, /exit=0/);
-    assert.match(out, /Captain is currently controlling the browser/);
+    assert.match(out, /Captain is currently controlling the browser|HTTP 409/);
+    const denied = await fetch(`${BU_CDP_URL}/json/version`);
+    assert.equal(denied.status, 409);
+    assert.equal(await denied.text(), "Captain is currently controlling the browser");
     console.log("browser-use blocked: Captain is currently controlling the browser");
   } else {
     assert.match(out, /exit=0/);
@@ -135,7 +139,7 @@ try {
   assert.equal((await state()).status, "stopped");
   assert.equal((await post("input", { type: "text", text: "no" })).status, 409);
   assert.equal((await post("command", { action: "reload" })).status, 409);
-  assert.match(await agent(`new_tab("${target}")\nprint(page_info())`), /Field Notes/);
+  assert.match(await agent(`new_tab("${target}")\nactivate_tab(current_tab())\nprint(page_info())`), /Field Notes/);
   const tab = (await state()).activeTabId;
   await page.goto(base);
   await button("Browser").click();
@@ -182,19 +186,38 @@ try {
   await shoot("phone-view");
   await page.setViewportSize({ width: 1440, height: 900 });
   await button("Home").click();
-  assert.match(await agent(`new_tab("${target}/other")\nprint(page_info())`), /Second/);
-  const handoff = await mate(`curl -sS -w ' http=%{http_code}' "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Choose a journal name in Field Notes."}'`);
+  assert.match(await agent(`new_tab("${target}/other")\nactivate_tab(current_tab())\nprint(page_info())`), /Second/);
+  const request = `curl -sS -w ' http=%{http_code}' "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Choose a journal name in Field Notes."}'`;
+  const handoff = await mate(request);
   assert.match(handoff, /"note":"Choose a journal name in Field Notes\."/);
   assert.match(handoff, /http=201/);
+  const id = handoff.match(/"cardId":"(c-\d+)"/u)![1]!;
   await page.getByRole("navigation").getByText("Needs you").waitFor();
-  await agent(`goto_url("${target}/other")`, true);
+  const preview = page.getByLabel("Live browser preview");
+  await preview.waitFor();
+  await preview.click();
+  assert.match(await agent('js(\'document.title="Chat confirmation"; document.body.style.background="#27ae60"\')\nprint(page_info())'), /Chat confirmation/);
+  await page.waitForFunction(() => {
+    const ctx = document.querySelector<HTMLCanvasElement>('canvas[aria-label="Live browser preview"]')!.getContext("2d")!;
+    const [r, g] = ctx.getImageData(10, 10, 1, 1).data;
+    return r! < 50 && g! > 160;
+  });
+  assert.match(await mate(`fleet card close ${id} --result "Resolved in chat"`), /marked done/);
+  await page.getByText("Resolved", { exact: true }).waitFor();
+  await preview.waitFor({ state: "detached" });
+  assert.match(await mate(request), /http=201/);
+  await preview.waitFor();
+  assert.equal((await post("control", { action: "take", cardId: id })).status, 409);
+  assert.match(await agent(`goto_url("${target}/other")\nprint(page_info())`), /Second/);
   await page.getByRole("button", { name: /Inbox 1/ }).click();
-  await page.getByText("Take over First Mate’s browser").first().click();
-  await button("Open Browser").click();
+  await page.locator("[data-inbox-row]").getByLabel("Live browser preview").waitFor();
+  await button("Home").click();
+  await page.getByText("Resolved", { exact: true }).waitFor();
+  await preview.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button("Take over browser").click();
   await page.waitForURL(`${base}/#browser`);
   await canvas.waitFor();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await button("Take control").click();
   await width(500);
   await agent(`goto_url("${target}/other")`, true);
   const current = await state();
@@ -284,7 +307,7 @@ try {
   await detached;
   await canvas.waitFor({ timeout: 30_000 });
   await page.getByText("You have control").waitFor();
-  console.log("Browser takeover passed: WebAuthn, JS prompt, permission bubble, chooser, desktop and touch input, paste, zoom/pan, tabs, Inbox lock, visible-tab wake, geometry restore, restart and recovery");
+  console.log("Browser takeover passed: WebAuthn, JS prompt, permission bubble, chooser, desktop and touch input, paste, zoom/pan, tabs, live preview, chat-only close, stale click rejection, inline takeover, visible-tab wake, geometry restore, restart and recovery");
 } catch (err) {
   console.error((await page.locator("body").innerText()).slice(-900));
   await page.screenshot({ path: join(shots, "failure.png") });

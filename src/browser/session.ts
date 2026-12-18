@@ -48,7 +48,7 @@ export class BrowserSession {
     if (this.recovery !== undefined) return "Chrome disconnected during a command. Take control and select Restart browser before handing back.";
   }
 
-  get locked() { return !!this.restartRequired || this.state.controller === "captain" || !!this.state.handoff; }
+  get locked() { return !!this.restartRequired || this.state.controller === "captain"; }
 
   private begin(cdp: ChromeConnection) {
     if (cdp !== this.connection || this.locked) throw Error("Browser connection changed");

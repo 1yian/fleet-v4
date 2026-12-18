@@ -8,7 +8,7 @@ import type { TargetInfo } from "../browser/cdp.ts";
 import { startWorkerBrowser } from "../browser/worker.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
 
-const control = z.object({ action: z.enum(["take", "release", "done"]), mobile: z.boolean().optional() });
+const control = z.object({ action: z.enum(["take", "release", "done"]), mobile: z.boolean().optional(), cardId: z.string().optional() });
 const handoff = z.object({ note: z.string().trim().min(1).max(500) });
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -97,7 +97,6 @@ export class BrowserService {
     const handoff = this.session.state.handoff;
     if (card.id === handoff?.cardId && (card.state !== "held" || card.holder !== "captain")) {
       this.session.update({ handoff: undefined });
-      if (!this.switching && !this.session.locked) this.resumeDriver();
       this.release();
     }
     const driver = this.drivers.get(card.id);
@@ -173,7 +172,7 @@ export class BrowserService {
       if (this.session.restartRequired) return reply({ error: this.session.restartRequired }, 409);
       if (this.switching || this.session.locked) return reply({ error: "Captain is currently controlling the browser" }, 409);
       if (this.lease && (this.lease.cardId !== cardId || this.cleanup)) return reply({ error: this.busy(this.lease) }, 409);
-      if (this.mateDriving || this.mate.active()) return reply({ error: "Browser busy: First Mate is driving." }, 409);
+      if (this.mateDriving || this.mate.active() || (!this.lease && this.session.state.handoff)) return reply({ error: "Browser busy: First Mate is driving." }, 409);
     }
     if (card.sharedBrowser && this.lease?.draining) return reply({ error: "Previous browser commands are still settling" }, 409);
     const acquired = card.sharedBrowser && !this.lease;
@@ -212,22 +211,15 @@ export class BrowserService {
   private requestHandoff(note: string, worker?: Worker) {
     const pending = this.session.state.handoff;
     if (pending) return reply(pending, pending.note === note ? 200 : 409);
-    this.fence();
-    const owner = worker ? `card ${cardLabel(worker.cardId)}` : "First Mate";
-    const text = `${note}\n\nChoose **Take control** in Browser. When you're finished, select **Done (hand back)** so ${owner} can continue.`;
-    const inbox = {
-      mate: "firstmate", holder: "captain", title: `Take over ${owner}’s browser`, body: note,
-      cardUi: { browserHandoff: true, rowIcon: "task" as const, uiState: {}, openui: `root = Col([Markdown(${JSON.stringify(text)}), Button("Open Browser", @OpenUrl("#browser"))])` },
-    };
-    try {
-      const card = worker ? this.runtime.cards.pauseForBrowser(worker.card, inbox) : this.runtime.cards.create(inbox);
-      this.session.update({ handoff: { cardId: card.id, note } });
-      if (worker) this.runtime.pauseBrowserWorker(worker.convId);
-      return reply(this.session.state.handoff, 201);
-    } finally {
-      if (!this.session.locked) this.resumeDriver();
-      this.release();
-    }
+    if (this.session.state.controller === "captain") return reply({ error: "Captain is currently controlling the browser" }, 409);
+    const card = this.runtime.cards.requestBrowserHandoff(note, worker?.cardId);
+    this.session.update({ handoff: { cardId: card.id, note } });
+    return reply(this.session.state.handoff, 201);
+  }
+
+  canDismiss(cardId: string) {
+    const { controller, handoff } = this.session.state;
+    return !this.switching && controller === "agent" && handoff?.cardId === cardId;
   }
 
   private get workerProxy() {
@@ -239,10 +231,17 @@ export class BrowserService {
     void this.workerProxy?.pause();
   }
 
-  private async changeControl({ action, mobile }: z.infer<typeof control>) {
+  private async changeControl({ action, mobile, cardId }: z.infer<typeof control>) {
     if (action === "take") {
+      const { controller, handoff } = this.session.state;
+      if (cardId !== undefined && cardId !== handoff?.cardId) return reply({ error: "This browser request has ended." }, 409);
+      if (cardId && controller === "captain") return reply(this.session.state);
       writeFileSync(this.marker, "captain");
       this.fence();
+      if (handoff && this.lease) {
+        const worker = this.runtime.cards.get(this.lease.cardId);
+        if (worker?.state === "running" && worker.needs.includes(handoff.cardId)) this.runtime.cards.queue(worker.id, { resetAttempts: true });
+      }
       await this.session.take(mobile);
       return reply(this.session.state);
     }

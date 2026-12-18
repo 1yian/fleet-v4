@@ -11,10 +11,12 @@ PY
 
 Workers can also run `browser-use`. Their default Chrome is temporary and isolated on the worker machine. When a task requires Fleet's logins, add `--shared-browser` to `fleet card create --dispatch`, `fleet card dispatch` or `fleet card return` for that dispatch only. Do not copy cookies or CDP addresses. Only one driver at a time: if the browser is busy (including HTTP 409 from the CDP endpoint), leave the holder to finish. A worker's browser handback goes straight to that worker.
 
-At a CAPTCHA, login, 2FA or other manual step, leave that tab open. Run this with a short, specific note (no secrets). It pauses automation and creates the captain's Inbox card with a link to **Browser**. Surface that card with `CardEmbed` rather than asking again.
+At a CAPTCHA, login, 2FA or other manual step, leave the tab visible and run this with a short, specific note (no secrets). It creates a live Browser card in the captain's Inbox. Use `CardEmbed` with the returned `cardId` in chat to show the preview and **Take over browser** button.
 
 ```bash
 curl -fsS "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Sign in to the site to continue."}'
 ```
 
-Stop driving while the captain has control. Do not poll or bypass the lock. On the **Done (hand back)** wake, use `switch_tab` with the returned visible target. The captain may have switched tabs. Check the page before resuming the original task.
+The request does not transfer control. You can keep driving until the captain chooses **Take over browser**. If the captain helps in chat instead, finish the step and run `fleet card close <cardId> --result "Resolved in chat"` on the Browser card. For a worker's request, close the Browser card to let that worker continue, not the worker's own card.
+
+While the captain has control, stop driving. Do not close the card, poll or bypass the lock. On the **Done (hand back)** wake, use `switch_tab` with the returned visible target. The captain may have switched tabs. Check the page before resuming the original task.
