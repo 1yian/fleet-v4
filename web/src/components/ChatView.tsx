@@ -13,6 +13,7 @@ import { useComposerDraft } from "../composerDrafts.ts";
 import { cardPreview } from "../../../src/board/snapshot.ts";
 import { useCardDetail } from "../useCardDetail.ts";
 import { CardDialog } from "./CardDialog.tsx";
+import { BrowserCard } from "./BrowserCard.tsx";
 import type { Card, CardSnapshot, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
@@ -46,6 +47,7 @@ function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSna
 
 export function ChatCard({ card, onOpen, pendingPins = 0 }: { card: CardSnapshot; onOpen: (id: string) => void; pendingPins?: number }) {
   const heading = useId(), summary = useMemo(() => "body" in card ? cardPreview(card) : card.preview, [card]);
+  if ("body" in card ? card.cardUi?.browserHandoff : card.browserHandoff) return <BrowserCard card={card} />;
   const open = () => onOpen(card.id);
   return <ChatCardPreview heading={heading} onOpen={open}>
     <CardHeading card={card} headingId={heading} preview />

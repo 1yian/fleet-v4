@@ -56,7 +56,8 @@ const runtime = await createFleetInstance({
       }
       if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: step.command })], { stopReason: "toolUse" });
       step.done.resolve(lastToolResult);
-      return fauxAssistantMessage([fauxText("Done.")]);
+      const request = lastToolResult.match(/"cardId":"(c-\d+)"/u);
+      return fauxAssistantMessage([fauxText(request ? `root = Col([CardEmbed("${request[1]}")])` : "Done.")]);
     },
   }),
 });
@@ -79,7 +80,10 @@ async function agent(code: string, blocked = false) {
   const out = await mate(browserUse(code));
   if (blocked) {
     assert.doesNotMatch(out, /exit=0/);
-    assert.match(out, /Captain is currently controlling the browser/);
+    assert.match(out, /Captain is currently controlling the browser|HTTP 409/);
+    const denied = await fetch(`${BU_CDP_URL}/json/version`);
+    assert.equal(denied.status, 409);
+    assert.equal(await denied.text(), "Captain is currently controlling the browser");
     console.log("browser-use blocked: Captain is currently controlling the browser");
   } else {
     assert.match(out, /exit=0/);
@@ -88,7 +92,8 @@ async function agent(code: string, blocked = false) {
   return out;
 }
 const browser = await chromium.launch({ executablePath: findChromeBinary() });
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+const page = await context.newPage();
 page.setDefaultTimeout(12_000);
 page.on("pageerror", (err) => console.error(err.message));
 page.on("response", (res) => { if (res.url().includes("/api/browser/") && res.status() >= 400) console.log(res.url(), res.status()); });
@@ -135,7 +140,7 @@ try {
   assert.equal((await state()).status, "stopped");
   assert.equal((await post("input", { type: "text", text: "no" })).status, 409);
   assert.equal((await post("command", { action: "reload" })).status, 409);
-  assert.match(await agent(`new_tab("${target}")\nprint(page_info())`), /Field Notes/);
+  assert.match(await agent(`new_tab("${target}")\nactivate_tab(current_tab())\nprint(page_info())`), /Field Notes/);
   const tab = (await state()).activeTabId;
   await page.goto(base);
   await button("Browser").click();
@@ -175,26 +180,56 @@ try {
   await page.evaluate(() => navigator.clipboard.writeText(" Shore"));
   await page.keyboard.press("Control+v");
   await waitTitle("North Shore");
-  await button("Done (hand back)").click();
+  assert.equal((await post("control", { action: "release" })).status, 200);
   await page.getByText("First Mate driving").waitFor();
   assert.equal((await state()).activeTabId, tab);
   await page.setViewportSize({ width: 390, height: 844 });
   await shoot("phone-view");
   await page.setViewportSize({ width: 1440, height: 900 });
   await button("Home").click();
-  assert.match(await agent(`new_tab("${target}/other")\nprint(page_info())`), /Second/);
-  const handoff = await mate(`curl -sS -w ' http=%{http_code}' "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Choose a journal name in Field Notes."}'`);
+  assert.match(await agent(`new_tab("${target}/other")\nactivate_tab(current_tab())\nprint(page_info())`), /Second/);
+  const request = `curl -sS -w ' http=%{http_code}' "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Choose a journal name in Field Notes."}'`;
+  const handoff = await mate(request);
   assert.match(handoff, /"note":"Choose a journal name in Field Notes\."/);
   assert.match(handoff, /http=201/);
+  const id = handoff.match(/"cardId":"(c-\d+)"/u)![1]!;
   await page.getByRole("navigation").getByText("Needs you").waitFor();
-  await agent(`goto_url("${target}/other")`, true);
-  await page.getByRole("button", { name: /Inbox 1/ }).click();
-  await page.getByText("Take over First Mate’s browser").first().click();
-  await button("Open Browser").click();
-  await page.waitForURL(`${base}/#browser`);
-  await canvas.waitFor();
+  const preview = page.getByLabel("Live browser preview");
+  await preview.waitFor();
+  await preview.click();
+  assert.match(await agent('js(\'document.title="Chat confirmation"; document.body.style.background="#27ae60"\')\nprint(page_info())'), /Chat confirmation/);
+  await page.waitForFunction(() => {
+    const ctx = document.querySelector<HTMLCanvasElement>('canvas[aria-label="Live browser preview"]')!.getContext("2d")!;
+    const [r, g] = ctx.getImageData(10, 10, 1, 1).data;
+    return r! < 50 && g! > 160;
+  });
+  assert.match(await mate(`fleet card close ${id} --result "Resolved in chat"`), /marked done/);
+  await page.getByText("Resolved", { exact: true }).waitFor();
+  await preview.waitFor({ state: "detached" });
+  assert.match(await mate(request), /http=201/);
+  await preview.waitFor();
+  assert.equal((await post("control", { action: "take", cardId: id })).status, 409);
+  assert.equal((await post("control", { action: "take" })).status, 409);
+  assert.match(await agent(`goto_url("${target}/other")\nprint(page_info())`), /Second/);
+  const observer = await context.newPage();
+  await observer.goto(base);
+  await observer.getByRole("button", { name: /Inbox 1/ }).click();
+  const observerRow = observer.locator("[data-inbox-row]");
+  const observerPreview = observerRow.getByLabel("Live browser preview");
+  await observerPreview.waitFor();
+  await observerRow.getByRole("button", { name: /^#\d+$/u }).click();
+  const reader = observer.getByRole("dialog");
+  await reader.getByText("Choose a journal name in Field Notes.", { exact: true }).waitFor();
+  assert.equal(await reader.getByLabel("Live browser preview").count(), 0);
+  await reader.getByRole("button", { name: "Close", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await button("Take control").click();
+  await button("Take over browser").click();
+  await page.waitForURL(`${base}/#browser`);
+  await observerRow.getByText("You have control").waitFor();
+  await observerPreview.waitFor({ state: "detached" });
+  assert.equal(await observerRow.getByRole("button", { name: /browser/i }).count(), 0);
+  await observer.close();
+  await canvas.waitFor();
   await width(500);
   await agent(`goto_url("${target}/other")`, true);
   const current = await state();
@@ -254,7 +289,6 @@ try {
   await width(500);
   await tap(-126, 427);
   await waitModal();
-  assert.equal((await post("control", { action: "release" })).status, 502);
   await button("Done (hand back)").click();
   await page.getByRole("alert").getByText("Could not verify the visible Chrome tab.", { exact: false }).waitFor();
   await page.getByText("You have control").waitFor();
@@ -264,6 +298,11 @@ try {
   await waitTitle("Prompt: null");
   await tap(0, 367);
   await waitTitle("Saved: North Shore Café漢字");
+  const release = await post("control", { action: "release" });
+  assert.equal(release.status, 409);
+  assert.match(await release.text(), /Done \(hand back\)/);
+  assert.equal((await fetch(`${BU_CDP_URL}/json/version`)).status, 409);
+  assert.equal(runtime.cards.listInbox("active").length, 1);
   await button("Done (hand back)").click();
   await page.getByText("First Mate driving").waitFor();
   await width(1439);
@@ -284,7 +323,7 @@ try {
   await detached;
   await canvas.waitFor({ timeout: 30_000 });
   await page.getByText("You have control").waitFor();
-  console.log("Browser takeover passed: WebAuthn, JS prompt, permission bubble, chooser, desktop and touch input, paste, zoom/pan, tabs, Inbox lock, visible-tab wake, geometry restore, restart and recovery");
+  console.log("Browser takeover passed: WebAuthn, JS prompt, permission bubble, chooser, desktop and touch input, paste, zoom/pan, tabs, live preview, chat-only close, stale click rejection, inline takeover, visible-tab wake, geometry restore, restart and recovery");
 } catch (err) {
   console.error((await page.locator("body").innerText()).slice(-900));
   await page.screenshot({ path: join(shots, "failure.png") });

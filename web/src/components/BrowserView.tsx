@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ArrowLeft, ArrowRight, Globe, Keyboard, LoaderCircle, Monitor, Plus, RotateCw, Smartphone, X, ZoomIn, ZoomOut } from "lucide-react";
-import type { BrowserCommand, BrowserFrame, BrowserInput, BrowserState } from "../../../src/browser/session.ts";
+import type { BrowserCommand, BrowserInput } from "../../../src/browser/session.ts";
+import { useScreencast } from "../useScreencast.ts";
 import { api } from "../api.ts";
 import { errorMessage, SidebarOpenButton } from "./ui.tsx";
 
@@ -12,44 +13,6 @@ const point = (canvas: HTMLCanvasElement, e: { clientX: number; clientY: number 
   const box = canvas.getBoundingClientRect();
   return { x: (e.clientX - box.left) * canvas.width / box.width, y: (e.clientY - box.top) * canvas.height / box.height };
 };
-
-function useScreencast() {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [state, setState] = useState<BrowserState>(), [displayed, setDisplayed] = useState<string>();
-  const [disconnected, setDisconnected] = useState(false), [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const stream = new EventSource("/api/browser/stream");
-    let closed = false, decoding = false, surface: string | undefined, latest: BrowserFrame | undefined;
-    const draw = async () => {
-      if (!latest || decoding || closed) return;
-      decoding = true;
-      const frame = latest;
-      latest = undefined;
-      const image = new Image();
-      image.src = `data:image/jpeg;base64,${frame.jpeg}`;
-      try {
-        await image.decode();
-        const el = canvas.current;
-        if (closed || surface !== frame.surface || !el) return;
-        if (el.width !== frame.width) el.width = frame.width;
-        if (el.height !== frame.height) el.height = frame.height;
-        el.getContext("2d")?.drawImage(image, 0, 0, el.width, el.height);
-        setDisplayed(frame.surface);
-      } catch { setDisplayed(undefined); }
-      finally { decoding = false; if (latest) void draw(); }
-    };
-    stream.addEventListener("state", (e) => {
-      const next = JSON.parse(e.data) as BrowserState;
-      if (surface !== next.surface) setDisplayed(undefined);
-      surface = next.surface;
-      setState(next); setDisconnected(false);
-    });
-    stream.addEventListener("frame", (e) => { latest = JSON.parse(e.data) as BrowserFrame; void draw(); });
-    stream.onerror = () => { latest = surface = undefined; setDisconnected(true); setDisplayed(undefined); };
-    return () => { closed = true; stream.close(); };
-  }, [attempt]);
-  return { canvas, state, displayed, disconnected, retry: () => setAttempt((n) => n + 1) };
-}
 
 export default function BrowserView() {
   const { canvas, state, displayed, disconnected, retry } = useScreencast();
@@ -144,13 +107,12 @@ export default function BrowserView() {
     if (!["Control", "Meta", "Alt", "Shift"].includes(e.key)) send({ type: "key", key: e.key, modifiers: flags(e) });
   };
   const failed = disconnected || state?.status === "error" || !!state?.displayError;
-  const take = () => api.browserControl("take", window.matchMedia("(max-width: 767px)").matches);
   return <section aria-label="Browser" className="flex h-full min-w-0 flex-col bg-[var(--bg-canvas)]">
     <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2 md:px-5">
       <SidebarOpenButton />
       <h1 className="text-[16px] font-semibold tracking-tight max-[355px]:hidden">Browser</h1>
       <span className={`ml-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1 text-[11.5px] font-medium ${control ? "bg-[var(--ok-soft)] text-[var(--ok)]" : state?.handoff ? "bg-[var(--warn-soft)] text-[var(--warn)]" : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"}`}><span className="size-1.5 rounded-full bg-current" />{status}</span>
-      <button className={primary} disabled={busy || !state} onClick={() => void run(() => control ? api.browserControl("done") : take())}>{control ? "Done (hand back)" : "Take control"}</button>
+      {(control || !state?.handoff) && <button className={primary} disabled={busy || !state} onClick={() => void run(() => control ? api.handBackBrowser() : api.takeBrowser())}>{control ? "Done (hand back)" : "Take control"}</button>}
     </header>
     {state?.handoff && <div className="max-h-24 shrink-0 overflow-auto bg-[var(--warn-soft)] px-4 py-2 text-[13px] wrap-anywhere text-[var(--warn)]">{state.handoff.note}</div>}
     {ready && !control && <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-chrome)]">
@@ -194,7 +156,7 @@ export default function BrowserView() {
         e.currentTarget.value = " ";
       }} />
       {!live && <div role="status" className="flex max-w-sm flex-col items-center gap-3 text-center text-[13px] text-[var(--text-muted)]">
-        {failed ? <><Globe size={24} /><p>{disconnected ? "Connection lost. Reconnecting to Fleet..." : state?.displayError ?? state?.error}</p><button className={primary} onClick={() => state?.displayError ? void run(take) : retry()}>Retry</button>{control && !state?.displayError && <button className="cursor-pointer underline" onClick={() => command({ action: "restart" })}>Restart browser</button>}</> : ready && !active && !control ? <><Globe size={24} />No tabs open</> : <><LoaderCircle size={22} className="animate-spin" />{canDrive ? "Connecting to Chrome..." : ready ? "Connecting to tab..." : "Starting browser..."}</>}
+        {failed ? <><Globe size={24} /><p>{disconnected ? "Connection lost. Reconnecting to Fleet..." : state?.displayError ?? state?.error}</p><button className={primary} onClick={() => control && state.displayError ? command({ action: "viewport", surface: state.surface, mobile: state.mobile }) : retry()}>Retry</button>{control && !state?.displayError && <button className="cursor-pointer underline" onClick={() => command({ action: "restart" })}>Restart browser</button>}</> : ready && !active && !control ? <><Globe size={24} />No tabs open</> : <><LoaderCircle size={22} className="animate-spin" />{canDrive ? "Connecting to Chrome..." : ready ? "Connecting to tab..." : "Starting browser..."}</>}
       </div>}
     </div>
   </section>;

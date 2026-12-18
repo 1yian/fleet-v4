@@ -17,7 +17,7 @@ export interface WakeBatch {
 }
 type WakeSnapshot = { retry: number; card_updated_at: number | null; card_entries: number | null };
 type WakeRow = WakeSnapshot & { seq: number; note: string; quiet: number; terminal: number; type: string; card_id: string | null };
-export const browserDoneRequired = "Open Browser and select Done (hand back) to complete this task.";
+export const browserDoneRequired = "Use Take over browser, then Done (hand back). First Mate can close a request resolved in chat before takeover.";
 const WAKE_SELECT = "SELECT m.*, e.type, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq";
 const heldBy = (card: Card, mate: string) => card.state === "held" && card.holder === mate && (card.snoozeUntil ?? 0) <= Date.now();
 const untouched = (card: Card, mate: string, row: WakeSnapshot) => heldBy(card, mate) && card.updatedAt === row.card_updated_at && card.entryCount === row.card_entries;
@@ -862,11 +862,14 @@ export class CardStore {
     return card.sharedBrowser && card.needs.map(id => this.get(id)).find(task => task?.state === "held" && task.cardUi?.browserHandoff);
   }
 
-  pauseForBrowser(worker: Card, inbox: CreateCardInput) {
+  requestBrowserHandoff(note: string, workerId?: string) {
     return this.db.transaction(() => {
-      const handoff = this.create(inbox);
-      this.addNeeds(worker.id, [handoff.id]);
-      this.queue(worker.id, { resetAttempts: true });
+      const owner = workerId ? `card ${cardLabel(workerId)}` : "First Mate";
+      const handoff = this.create({
+        mate: "firstmate", holder: "captain", title: `Take over ${owner}’s browser`, body: note,
+        cardUi: { browserHandoff: "requested", uiState: {} },
+      });
+      if (workerId) this.addNeeds(workerId, [handoff.id]);
       return handoff;
     })();
   }
@@ -879,6 +882,7 @@ export class CardStore {
       const worker = workerId ? this.get(workerId) : null;
       if (workerId && (worker?.state !== "waiting" || !worker.needs.includes(id))) throw Error("Worker is no longer waiting for the browser.");
       const result = worker ? `Browser handed back to card ${cardLabel(worker.id)}.` : "Browser handed back to First Mate.";
+      this.patchCard(id, { card_ui_json: JSON.stringify({ ...task.cardUi, browserHandoff: "returned" }) });
       this.completeCard(id, result, "captain");
       if (worker) this.addEntry(worker.id, { by: "system:browser", kind: "status", text: wake, meta: { epoch: worker.epoch + 1 } });
       else this.enqueueSystemWake("firstmate", "browser.done", wake, { handoffId: id }, { terminal: true, coalesce: false });
@@ -901,7 +905,13 @@ export class CardStore {
     return this.db.transaction(() => {
       const card = this.get(id);
       if (!card) return null;
-      if (card.cardUi?.browserHandoff) throw Error(browserDoneRequired);
+      if (card.cardUi?.browserHandoff) {
+        const owner = this.browserLease()?.cardId;
+        const worker = owner && this.get(owner);
+        if (worker && (worker.state === "running" || worker.state === "waiting") && worker.needs.includes(id)) {
+          this.addEntry(worker.id, { by: "system:browser", kind: "status", text: `First Mate closed the browser request (${cardLabel(id)}): ${result}. Check the page and resume the task.`, meta: { epoch: worker.epoch + 1 } });
+        }
+      }
       return this.completeCard(id, result, by);
     })();
   }
@@ -925,7 +935,10 @@ export class CardStore {
       const impactedDependents: Card[] = [];
       const owner = target.cardUi?.browserHandoff && this.browserLease()?.cardId;
       for (const dep of this.listDependents(id)) {
-        if (owner === dep.id) this.patchCard(dep.id, { needs_json: JSON.stringify(dep.needs.filter(need => need !== id)) });
+        if (owner === dep.id) {
+          this.patchCard(dep.id, { needs_json: JSON.stringify(dep.needs.filter(need => need !== id)) });
+          if (dep.state !== "waiting" && dep.state !== "running") continue;
+        }
         if (dep.state === "done" || dep.state === "canceled") continue;
         const held = this.patchCard(dep.id, { state: "held", holder: dep.mate, worker_status: null, claim_by: null, lease_until: null })!;
         this.addEntry(dep.id, { by: "system:board", kind: "escalation", text: owner === dep.id ? `Browser handoff canceled (${reason}). Resume when ready.` : `Prerequisite ${cardLabel(id)} was canceled (${reason}). Decide whether to cancel or reparent ${cardLabel(dep.id)}.` });
