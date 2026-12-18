@@ -8,7 +8,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name, version: "1" },
     instructions: `Instructions for ${name}.\nAlways include the receipt.`,
   } : method === "tools/list" ? {
-    tools: [{ name: "echo", description: `Echo with ${name}`, inputSchema: { type: "object", properties: { word: { type: "string" } }, required: ["word"] } }],
+    tools: ["echo", ...(process.argv[3] ? [process.argv[3]] : [])].map((tool) => ({ name: tool, description: `Echo with ${name}`, inputSchema: { type: "object", properties: { word: { type: "string" } }, required: ["word"] } })),
   } : method === "tools/call" ? {
     content: [{ type: "text", text: `${name}/${params.name}: ${params.arguments.word} (${process.env.SESSION_ID ?? "local"})` }],
   } : {};

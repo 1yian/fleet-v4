@@ -5,6 +5,18 @@ import { defineExtension, defineTool, section, type Extension } from "@earendil-
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { createMcpToolName, McpClient, mcpNamespace, mcpServerSummary, normalizeMcpInputSchema, StdioTransport, StreamableHttpTransport, toMcpModelContent, validateMcpServerConfig } from "@earendil-works/pi-mcp";
 
+const globMatch = (pattern: string, name: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join(".*")}$`, "u").test(name);
+
+function toolExposure(config: { exposure?: unknown; toolExposure?: unknown }, tool: string) {
+  const overrides = config.toolExposure;
+  if (overrides && typeof overrides === "object") {
+    if (Object.hasOwn(overrides, tool)) return Reflect.get(overrides, tool);
+    const match = Object.keys(overrides).filter((pattern) => pattern.includes("*") && globMatch(pattern, tool)).sort((a, b) => b.length - a.length)[0];
+    if (match) return Reflect.get(overrides, match);
+  }
+  return config.exposure ?? "codemode";
+}
+
 const expandHome = (value: string) => value === "~" ? homedir() : value.startsWith("~/") ? join(homedir(), value.slice(2)) : value;
 
 export function readMcpServers(home: string) {
@@ -45,9 +57,8 @@ export async function connectMcpServers(servers: Map<string, unknown>, scrub: (t
     if (!connection) continue;
     const { name, config, client } = connection;
     const namespace = mcpNamespace(name), description = mcpServerSummary(config.description, client.instructions);
-    const overrides = config.toolExposure;
     const tools = connection.tools.flatMap((tool) => {
-      const exposure = (overrides && typeof overrides === "object" && Object.hasOwn(overrides, tool.name) ? Reflect.get(overrides, tool.name) : config.exposure) ?? "deferred";
+      const exposure = toolExposure(config, tool.name);
       if (exposure === "hidden") return [];
       const direct = exposure === "direct" || exposure === "immediate", codemode = exposure === "codemode" || exposure === "codemode-deferred";
       if (!direct && !codemode && exposure !== "deferred") { console.warn(`First Mate: unknown MCP exposure on ${name}`); return []; }

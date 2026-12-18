@@ -65,15 +65,17 @@ try {
   }
   console.log("PASS: absent and empty installs leave First Mate chat and tools unchanged");
   for (const name of ["echo-mcp.ts", "echo-extension.ts"]) copyFileSync(join(import.meta.dirname, "fixtures", name), join(git.root, name));
-  const echo = (name: string, exposure: string) => ({ command: process.execPath, args: [join(git.root, "echo-mcp.ts"), name], exposure });
+  const echo = (name: string, exposure?: string, extra?: string) => ({ command: process.execPath, args: [join(git.root, "echo-mcp.ts"), name, ...(extra ? [extra] : [])], exposure });
   writeFileSync(join(home, "mcp.json"), JSON.stringify({ mcpServers: {
     later: echo("later", "deferred"), now: echo("now", "immediate"), disabled: { ...echo("disabled", "direct"), enabled: false }, invalid: { args: [] },
+    plain: echo("plain"), guarded: { ...echo("guarded", "direct", "admin_drop"), toolExposure: { "admin_*": "hidden" } },
   } }));
   runtime = await start();
   const reply = await runtime.sendChatMessage("firstmate", "Check config");
   assert.match(reply.text, /later\/echo: two \(local\)/u);
   const config = requests.filter((r) => r.text === "Check config");
-  assert.deepEqual(config[0]!.tools.filter((name) => name.startsWith("mcp__")), ["mcp__now__echo"]);
+  assert.deepEqual(config[0]!.tools.filter((name) => name.startsWith("mcp__")).sort(), ["mcp__guarded__echo", "mcp__now__echo"]);
+  assert(!config[0]!.tools.some((name) => name.startsWith("mcp__plain__") || name.startsWith("mcp__guarded__admin")));
   assert.match(config[0]!.systemText, /Instructions for later\.\nAlways include the receipt\./u);
   assert(!config[0]!.systemText.includes("mcp__later__echo"));
   assert.equal(config[1]!.result, "now/echo: one (local)");
