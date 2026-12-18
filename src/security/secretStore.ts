@@ -40,6 +40,34 @@ const LONE_SURROGATE = /\p{Surrogate}/u;
 const own = <T>(record: Record<string, T>, key: string): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
 const put = <T>(record: Record<string, T>, key: string, value: T) => { Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true }); };
 
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function loadVault(path: string): SecretVault {
+  const vault: SecretVault = {};
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(path, "utf8")); } catch {}
+  if (!isRecord(parsed)) {
+    console.warn("Ignoring unreadable or invalid vault.json");
+    return vault;
+  }
+  let skipped = 0;
+  for (const [scope, entries] of Object.entries(parsed)) {
+    if (!isRecord(entries)) { skipped++; continue; }
+    const bucket: Record<string, SecretEntry> = {};
+    for (const [name, entry] of Object.entries(entries)) {
+      if (!SECRET_NAME_RE.test(name) || !isRecord(entry) || typeof entry.value !== "string" || LONE_SURROGATE.test(entry.value)
+        || typeof entry.updatedAt !== "number" || !Number.isFinite(entry.updatedAt)) {
+        skipped++;
+        continue;
+      }
+      put(bucket, name, { value: entry.value, updatedAt: entry.updatedAt });
+    }
+    put(vault, scope, bucket);
+  }
+  if (skipped) console.warn(`vault.json: skipped ${skipped} malformed scopes or secret entries`);
+  return vault;
+}
+
 export class SecretStore {
   readonly secretsDir: string;
   readonly vaultPath: string;
@@ -59,9 +87,7 @@ export class SecretStore {
     this.groqKeyPath = join(this.secretsDir, "services.json");
     mkdirSync(this.secretsDir, { recursive: true, mode: 0o700 });
     try { chmodSync(this.secretsDir, 0o700); } catch {}
-    if (existsSync(this.vaultPath)) {
-      try { const parsed = JSON.parse(readFileSync(this.vaultPath, "utf8")) as SecretVault; if (parsed && typeof parsed === "object") this.vault = parsed; } catch {}
-    }
+    if (existsSync(this.vaultPath)) this.vault = loadVault(this.vaultPath);
     if (existsSync(this.sourcesPath)) {
       try { const parsed = JSON.parse(readFileSync(this.sourcesPath, "utf8")) as Record<string, SecretEntry>; if (parsed && typeof parsed === "object") this.sourceVault = new Map(Object.entries(parsed)); } catch {}
     }
