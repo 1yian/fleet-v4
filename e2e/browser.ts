@@ -92,7 +92,8 @@ async function agent(code: string, blocked = false) {
   return out;
 }
 const browser = await chromium.launch({ executablePath: findChromeBinary() });
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+const page = await context.newPage();
 page.setDefaultTimeout(12_000);
 page.on("pageerror", (err) => console.error(err.message));
 page.on("response", (res) => { if (res.url().includes("/api/browser/") && res.status() >= 400) console.log(res.url(), res.status()); });
@@ -210,7 +211,7 @@ try {
   assert.equal((await post("control", { action: "take", cardId: id })).status, 409);
   assert.equal((await post("control", { action: "take" })).status, 409);
   assert.match(await agent(`goto_url("${target}/other")\nprint(page_info())`), /Second/);
-  const observer = await page.context().newPage();
+  const observer = await context.newPage();
   await observer.goto(base);
   await observer.getByRole("button", { name: /Inbox 1/ }).click();
   const observerRow = observer.locator("[data-inbox-row]");
