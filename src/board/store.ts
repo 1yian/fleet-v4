@@ -18,6 +18,7 @@ export interface WakeBatch {
 type WakeSnapshot = { retry: number; card_updated_at: number | null; card_entries: number | null };
 type WakeRow = WakeSnapshot & { seq: number; note: string; quiet: number; terminal: number; type: string; card_id: string | null };
 export const browserDoneRequired = "Use Take over browser, then Done (hand back). First Mate can close a request resolved in chat before takeover.";
+const browserHandoffTitle = (workerId?: string) => `Take over ${workerId ? `card ${cardLabel(workerId)}` : "First Mate"}’s browser`;
 const WAKE_SELECT = "SELECT m.*, e.type, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq";
 const heldBy = (card: Card, mate: string) => card.state === "held" && card.holder === mate && (card.snoozeUntil ?? 0) <= Date.now();
 const untouched = (card: Card, mate: string, row: WakeSnapshot) => heldBy(card, mate) && card.updatedAt === row.card_updated_at && card.entryCount === row.card_entries;
@@ -864,8 +865,9 @@ export class CardStore {
   }
 
   browserHandoffOwner(task: Card) {
-    if (task.cardUi?.browserWorkerId) return this.get(task.cardUi.browserWorkerId);
-    return this.listDependents(task.id).find(card => card.sharedBrowser);
+    const workerId = task.cardUi?.browserWorkerId;
+    if (workerId !== undefined) return workerId === null ? undefined : this.get(workerId);
+    return this.listDependents(task.id).find(card => card.sharedBrowser && task.title === browserHandoffTitle(card.id));
   }
 
   pendingBrowserHandoff(card: Card) {
@@ -874,23 +876,22 @@ export class CardStore {
 
   requestBrowserHandoff(note: string, workerId?: string) {
     return this.db.transaction(() => {
-      const owner = workerId ? `card ${cardLabel(workerId)}` : "First Mate";
       const handoff = this.create({
-        mate: "firstmate", holder: "captain", title: `Take over ${owner}’s browser`, body: note,
-        cardUi: { browserHandoff: "requested", browserWorkerId: workerId, uiState: {} },
+        mate: "firstmate", holder: "captain", title: browserHandoffTitle(workerId), body: note,
+        cardUi: { browserHandoff: "requested", browserWorkerId: workerId ?? null, uiState: {} },
       });
       if (workerId) this.addNeeds(workerId, [handoff.id]);
       return handoff;
     })();
   }
 
-  handBackBrowser(id: string, visibleTab: string, workerId?: string) {
+  handBackBrowser(id: string, visibleTab: string) {
     this.db.transaction(() => {
       const task = this.get(id);
       if (!task?.cardUi?.browserHandoff || task.state !== "held" || task.holder !== "captain") throw Error("Browser handoff is no longer pending.");
       const wake = `The captain handed back the browser (${cardLabel(id)}: ${task.body}). Use switch_tab(${JSON.stringify(visibleTab)}, activate=True) to resume on the tab the captain left visible. Check the page and resume the task.`;
-      const worker = workerId ? this.get(workerId) : null;
-      if (workerId && (worker?.state !== "waiting" || !worker.needs.includes(id))) throw Error("Worker is no longer waiting for the browser.");
+      const worker = this.browserHandoffOwner(task);
+      if ((task.cardUi.browserWorkerId && !worker) || (worker && (worker.state !== "waiting" || !worker.needs.includes(id)))) throw Error("Worker is no longer waiting for the browser.");
       const result = worker ? `Browser handed back to card ${cardLabel(worker.id)}.` : "Browser handed back to First Mate.";
       this.patchCard(id, { card_ui_json: JSON.stringify({ ...task.cardUi, browserHandoff: "returned" }) });
       this.completeCard(id, result, "captain");

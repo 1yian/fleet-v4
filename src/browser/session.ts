@@ -26,6 +26,7 @@ export interface BrowserState {
   activeTabId?: string;
   controller: "agent" | "captain";
   handoff?: { note: string; cardId: string; workerId?: string };
+  handoffFocusUnverified?: boolean;
   worker?: string;
   mobile: boolean;
   surface: string;
@@ -237,17 +238,24 @@ export class BrowserSession {
       }).catch((err) => { if (cdp === this.connection && this.state.controller === "agent") this.disconnect(err); });
     }, 2000);
     const tabs = this.state.tabs;
-    this.update({ status: "ready", activeTabId: (tabs.find((t) => t.id === this.lastTab) ?? tabs.find((t) => t.url !== "about:blank") ?? tabs[0])?.id });
+    this.update({ status: "ready", activeTabId: (tabs.find((t) => t.id === this.lastTab) ?? tabs.find((t) => t.url !== "about:blank") ?? tabs[0])?.id,
+      handoffFocusUnverified: this.state.controller === "captain" && !!this.state.handoff?.workerId });
     if (!this.locked) this.tabsChanged();
     this.syncCast();
     void this.syncDisplay();
     return cdp;
   }
 
-  async take(mobile = false, targetId?: string) {
+  async take(mobile = false, targetId?: string, verifyFocus = false) {
     this.changeSurface({ controller: "captain", mobile, displayError: undefined });
     this.syncCast();
-    if (targetId) await this.ensure().then(cdp => cdp.send("Target.activateTarget", { targetId })).catch(() => {});
+    const focused = targetId && await this.ensure().then(async cdp => {
+      await cdp.send("Target.activateTarget", { targetId });
+      if (!verifyFocus) return;
+      const visible = await Promise.race([cdp.visibleTab(true), Bun.sleep(1500).then(() => undefined)]);
+      return visible === targetId && cdp === this.connection && this.state.tabs.some(tab => tab.id === targetId);
+    }).catch(() => false);
+    if (verifyFocus) this.update({ handoffFocusUnverified: !focused });
     await this.syncDisplay(true);
   }
 
@@ -265,7 +273,7 @@ export class BrowserSession {
         throw Error("Could not verify the visible Chrome tab. Close any open dialog and try again.");
       }
       if (!canReturn(visible)) throw Error("That tab belongs to another worker. Switch back to the requested window before handing back.");
-      this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, activeTabId: visible });
+      this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, handoffFocusUnverified: undefined, activeTabId: visible });
       return visible;
     } finally {
       this.releasing = false;

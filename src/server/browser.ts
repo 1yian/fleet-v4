@@ -90,6 +90,11 @@ export class BrowserService {
     if (id) for (const lease of this.leases.values()) if (this.owns(lease, id)) return lease;
   }
 
+  private leaseTab(lease: Lease) {
+    const tabs = this.session.state.tabs;
+    return tabs.find(t => t.id === lease.active && this.owns(lease, t.id)) ?? tabs.findLast(t => this.owns(lease, t.id));
+  }
+
   private preview(preferred?: Lease) {
     const { tabs, activeTabId, handoff } = this.session.state;
     const lease = handoff?.workerId ? this.leases.get(handoff.workerId) : preferred ?? this.owner(activeTabId) ?? this.leases.values().next().value;
@@ -97,8 +102,7 @@ export class BrowserService {
       this.session.select(tabs.find(t => t.id === activeTabId)?.id ?? tabs.at(-1)?.id);
       return;
     }
-    const tab = tabs.find(t => t.id === lease.active) ?? tabs.findLast(t => this.owns(lease, t.id));
-    this.session.select(tab?.id, cardLabel(lease.cardId));
+    this.session.select(this.leaseTab(lease)?.id, cardLabel(lease.cardId));
   }
 
   private tabsChanged(id?: string, opener?: string) {
@@ -257,6 +261,10 @@ export class BrowserService {
     return !this.switching && controller === "agent" && handoff?.cardId === cardId;
   }
 
+  private commandsPending() {
+    return this.mate.active() || [...this.drivers.values()].some(d => d.proxy?.active()) || [...this.leases.values()].some(l => l.draining);
+  }
+
   private async changeControl({ action, mobile, cardId }: z.infer<typeof control>) {
     const { controller, handoff } = this.session.state;
     if (action === "take") {
@@ -269,14 +277,18 @@ export class BrowserService {
         const worker = this.runtime.cards.get(handoff.workerId);
         if (worker?.state === "running" && worker.needs.includes(handoff.cardId)) this.runtime.cards.queue(worker.id, { resetAttempts: true });
       }
-      const requested = handoff?.workerId ? this.leases.get(handoff.workerId) : undefined;
-      await this.session.take(mobile, this.session.state.worker ? this.session.state.activeTabId : requested?.active);
+      if (handoff?.workerId) {
+        const lease = this.leases.get(handoff.workerId);
+        await this.session.take(mobile, lease && !this.commandsPending() ? this.leaseTab(lease)?.id : undefined, true);
+      } else {
+        await this.session.take(mobile, this.session.state.worker ? this.session.state.activeTabId : undefined);
+      }
       return reply(this.session.state);
     }
     if (controller !== "captain") return reply({ error: "Take control first" }, 409);
     if (action === "release" && handoff) return reply({ error: "Use Done (hand back) to finish the browser handoff." }, 409);
     if (this.session.restartRequired) return reply({ error: this.session.restartRequired }, 409);
-    if (this.mate.active() || [...this.drivers.values()].some(d => d.proxy?.active()) || [...this.leases.values()].some(l => l.draining)) {
+    if (this.commandsPending()) {
       return reply({ error: "Previous browser commands are still settling. Dismiss any open dialog and try again." }, 409);
     }
     this.switching = true;
@@ -293,7 +305,7 @@ export class BrowserService {
           if (!lease.tabs.has(visible)) lease.grants.add(visible);
           this.follow(lease, visible);
         }
-        this.runtime.cards.handBackBrowser(pending.cardId, visible, pending.workerId);
+        this.runtime.cards.handBackBrowser(pending.cardId, visible);
       }
       this.preview();
       return reply(this.session.state);

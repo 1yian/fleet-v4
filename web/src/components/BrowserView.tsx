@@ -114,7 +114,10 @@ export default function BrowserView() {
       <span className={`ml-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1 text-[11.5px] font-medium ${control ? "bg-[var(--ok-soft)] text-[var(--ok)]" : state?.handoff ? "bg-[var(--warn-soft)] text-[var(--warn)]" : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"}`}><span className="size-1.5 rounded-full bg-current" />{status}</span>
       {(control || !state?.handoff) && <button className={primary} disabled={busy || !state} onClick={() => void run(() => control ? api.handBackBrowser() : api.takeBrowser())}>{control ? "Done (hand back)" : "Take control"}</button>}
     </header>
-    {state?.handoff && <div className="max-h-24 shrink-0 overflow-auto bg-[var(--warn-soft)] px-4 py-2 text-[13px] wrap-anywhere text-[var(--warn)]">{state.handoff.note}</div>}
+    {state?.handoff && <div className="max-h-24 shrink-0 overflow-auto bg-[var(--warn-soft)] px-4 py-2 text-[13px] wrap-anywhere text-[var(--warn)]">
+      {state.handoff.note}
+      {control && state.handoffFocusUnverified && <p role="status" className="mt-1 font-medium">Could not verify that the requested tab is in front. The live display shows Chrome as it is. Dismiss any open dialog and switch to the requested window if needed.</p>}
+    </div>}
     {ready && !control && <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-chrome)]">
       <div className="flex items-center gap-1 px-2 pt-1.5 md:px-3">
         <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">

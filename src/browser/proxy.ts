@@ -1,4 +1,4 @@
-import type { ChromeConnection, TargetInfo } from "./cdp.ts";
+import { ChromeReplyError, type ChromeConnection, type TargetInfo } from "./cdp.ts";
 import { TargetFilter, type TargetScope } from "./targets.ts";
 
 const lockedMessage = "Captain is currently controlling the browser";
@@ -110,7 +110,11 @@ export function startProxy(ensure: () => Promise<Transport>, busy: () => string 
         const ended = denied();
         if (ended) return new Response(ended, { status: 409 });
         return new Response(body, { status: res.status, headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" } });
-      } catch {
+      } catch (error) {
+        if (error instanceof ChromeReplyError) {
+          finish?.(true);
+          return new Response(error.message, { status: 502 });
+        }
         finish?.(false);
         return new Response("Chrome unavailable", { status: 503 });
       }
