@@ -55,6 +55,7 @@ export const CardUiPayloadSchema = z.object({
   openui: z.string().optional(), secretSaved: z.boolean().optional(),
   rowIcon: z.enum(INBOX_ROW_ICONS).optional(),
   browserHandoff: z.enum(["requested", "returned"]).or(z.boolean().transform(active => active ? "requested" as const : undefined)).optional(),
+  browserWorkerId: z.string().nullable().optional(),
   uiState: z.record(z.string(), z.unknown()).default({}),
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;

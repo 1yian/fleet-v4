@@ -1,4 +1,4 @@
-export interface TargetInfo { targetId: string; title: string; url: string; type: string; subtype?: string; openerId?: string }
+export interface TargetInfo { targetId: string; title: string; url: string; type: string; subtype?: string; openerId?: string; parentFrameId?: string }
 export type CdpEvent =
   | { method: "Target.targetCreated" | "Target.targetInfoChanged"; params: { targetInfo: TargetInfo } }
   | { method: "Target.targetDestroyed"; params: { targetId: string } }
@@ -6,9 +6,11 @@ export type CdpEvent =
 
 type Reply = { id: number; result: unknown; error?: { message: string } };
 
+export class ChromeReplyError extends Error {}
+
 export class ChromeConnection {
   private nextId = 0;
-  private readonly pending = new Map<number, (reply: Partial<Reply>) => void>();
+  private readonly pending = new Map<number, (reply?: Reply) => void>();
   private readonly ws: WebSocket;
   get instance() { return new URL(this.ws.url).pathname; }
   constructor(readonly base: string, url: string, onEvent: (evt: CdpEvent) => void, onClose: () => void) {
@@ -19,7 +21,7 @@ export class ChromeConnection {
       else onEvent(msg);
     };
     ws.onclose = () => {
-      for (const reject of this.pending.values()) reject({ error: { message: "Chrome disconnected" } });
+      for (const settle of this.pending.values()) settle();
       onClose();
     };
   }
@@ -40,17 +42,18 @@ export class ChromeConnection {
         this.pending.delete(id);
         reject(Error(`Chrome timed out: ${method}`));
       }, 10_000);
-      this.pending.set(id, ({ error, result }) => {
+      this.pending.set(id, reply => {
         clearTimeout(timeout);
         this.pending.delete(id);
-        if (error) reject(Error(error.message));
-        else resolve(result as T);
+        if (!reply) reject(Error("Chrome disconnected"));
+        else if (reply.error) reject(new ChromeReplyError(reply.error.message));
+        else resolve(reply.result as T);
       });
       this.ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
 
-  async visibleTab() {
+  async visibleTab(requireFocus = false) {
     const { targetInfos } = await this.send<{ targetInfos: TargetInfo[] }>("Target.getTargets");
     const pages = targetInfos.filter(t => t.type === "page" && !t.subtype);
     const probes = await Promise.all(pages.map(async ({ targetId }) => {
@@ -66,7 +69,7 @@ export class ChromeConnection {
     }).map(p => p.catch(() => undefined)));
     if (probes.some(t => !t)) return;
     const focused = probes.filter(t => t?.rank === 2);
-    if (focused.length) return focused.length === 1 ? focused[0]?.targetId : undefined;
+    if (requireFocus || focused.length) return focused.length === 1 ? focused[0]?.targetId : undefined;
     const visible = probes.filter(t => t?.rank === 1);
     if (visible.length === 1) return visible[0]?.targetId;
   }

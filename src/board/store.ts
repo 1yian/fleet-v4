@@ -18,6 +18,7 @@ export interface WakeBatch {
 type WakeSnapshot = { retry: number; card_updated_at: number | null; card_entries: number | null };
 type WakeRow = WakeSnapshot & { seq: number; note: string; quiet: number; terminal: number; type: string; card_id: string | null };
 export const browserDoneRequired = "Use Take over browser, then Done (hand back). First Mate can close a request resolved in chat before takeover.";
+const browserHandoffTitle = (workerId?: string) => `Take over ${workerId ? `card ${cardLabel(workerId)}` : "First Mate"}’s browser`;
 const WAKE_SELECT = "SELECT m.*, e.type, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq";
 const heldBy = (card: Card, mate: string) => card.state === "held" && card.holder === mate && (card.snoozeUntil ?? 0) <= Date.now();
 const untouched = (card: Card, mate: string, row: WakeSnapshot) => heldBy(card, mate) && card.updatedAt === row.card_updated_at && card.entryCount === row.card_entries;
@@ -151,6 +152,18 @@ export class CardStore {
           .filter(t => retiredSelector((JSON.parse(t.spec) as { when: string }).when));
         for (const t of retiredRoutines) this.db.query("UPDATE triggers SET state = 'paused', version = version + 1 WHERE id = ?").run(t.id);
         this.db.run("PRAGMA user_version = 4");
+      }
+      if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 5) {
+        this.db.run(`WITH leased AS (
+          SELECT id, needs_json, browser_tabs_json FROM cards WHERE browser_tabs_json IS NOT NULL
+        ), legacy AS (
+          SELECT id, needs_json FROM leased WHERE json_type(browser_tabs_json) = 'array' AND (SELECT COUNT(*) FROM leased) = 1
+        )
+        UPDATE cards AS task SET card_ui_json = json_set(card_ui_json, '$.browserWorkerId', (
+          SELECT legacy.id FROM legacy, json_each(legacy.needs_json) AS need WHERE need.value = task.id
+        )) WHERE state = 'held' AND holder = 'captain' AND json_extract(card_ui_json, '$.browserHandoff') IN ('requested', 1)
+          AND json_type(card_ui_json, '$.browserWorkerId') IS NULL;
+        PRAGMA user_version = 5`);
       }
       for (const card of inherited) this.enqueueSystemWake("firstmate", "card.reassigned", `${cardLabel(card.id)} ${card.title} - inherited hold. Review this card.`, { cardId: card.id }, { terminal: true });
     }).immediate();
@@ -849,38 +862,47 @@ export class CardStore {
 
   resurfaceExpiredSnoozes = (): Card[] => (this.db.query("SELECT id FROM cards WHERE state = 'held' AND snooze_until IS NOT NULL AND snooze_until <= ?").all(Date.now()) as Array<{ id: string }>).map((r) => this.unsnooze(r.id)).filter((c): c is Card => c !== null);
 
-  browserLease() {
-    const row = this.db.query("SELECT id, browser_tabs_json FROM cards WHERE browser_tabs_json IS NOT NULL").get() as { id: string; browser_tabs_json: string } | null;
-    if (row) return { cardId: row.id, tabs: new Set<string>(JSON.parse(row.browser_tabs_json)) };
+  browserLeases() {
+    const rows = this.db.query("SELECT id, browser_tabs_json FROM cards WHERE browser_tabs_json IS NOT NULL").all() as { id: string; browser_tabs_json: string }[];
+    return rows.map(row => {
+      const saved = JSON.parse(row.browser_tabs_json) as string[] | { tabs: string[]; grants: string[]; active?: string };
+      const { tabs, grants, active } = Array.isArray(saved) ? { tabs: saved, grants: [], active: saved.at(-1) } : saved;
+      return { cardId: row.id, tabs: new Set(tabs), grants: new Set<string>(grants), active };
+    });
   }
 
-  saveBrowserTabs(id: string, tabs?: Set<string>) {
-    this.db.query("UPDATE cards SET browser_tabs_json = ? WHERE id = ?").run(tabs ? JSON.stringify([...tabs]) : null, id);
+  saveBrowserTabs(id: string, lease?: { tabs: Set<string>; grants: Set<string>; active?: string }) {
+    const saved = lease && { tabs: [...lease.tabs], grants: [...lease.grants], active: lease.active };
+    this.db.query("UPDATE cards SET browser_tabs_json = ? WHERE id = ?").run(saved ? JSON.stringify(saved) : null, id);
+  }
+
+  browserHandoffOwner(task: Card) {
+    const workerId = task.cardUi?.browserWorkerId;
+    return workerId ? this.get(workerId) : undefined;
   }
 
   pendingBrowserHandoff(card: Card) {
-    return card.sharedBrowser && card.needs.map(id => this.get(id)).find(task => task?.state === "held" && task.cardUi?.browserHandoff);
+    return card.sharedBrowser && card.needs.map(id => this.get(id)).find(task => task?.state === "held" && task.cardUi?.browserHandoff && this.browserHandoffOwner(task)?.id === card.id);
   }
 
   requestBrowserHandoff(note: string, workerId?: string) {
     return this.db.transaction(() => {
-      const owner = workerId ? `card ${cardLabel(workerId)}` : "First Mate";
       const handoff = this.create({
-        mate: "firstmate", holder: "captain", title: `Take over ${owner}’s browser`, body: note,
-        cardUi: { browserHandoff: "requested", uiState: {} },
+        mate: "firstmate", holder: "captain", title: browserHandoffTitle(workerId), body: note,
+        cardUi: { browserHandoff: "requested", browserWorkerId: workerId ?? null, uiState: {} },
       });
       if (workerId) this.addNeeds(workerId, [handoff.id]);
       return handoff;
     })();
   }
 
-  handBackBrowser(id: string, visibleTab: string, workerId?: string) {
+  handBackBrowser(id: string, visibleTab: string) {
     this.db.transaction(() => {
       const task = this.get(id);
       if (!task?.cardUi?.browserHandoff || task.state !== "held" || task.holder !== "captain") throw Error("Browser handoff is no longer pending.");
       const wake = `The captain handed back the browser (${cardLabel(id)}: ${task.body}). Use switch_tab(${JSON.stringify(visibleTab)}, activate=True) to resume on the tab the captain left visible. Check the page and resume the task.`;
-      const worker = workerId ? this.get(workerId) : null;
-      if (workerId && (worker?.state !== "waiting" || !worker.needs.includes(id))) throw Error("Worker is no longer waiting for the browser.");
+      const worker = this.browserHandoffOwner(task);
+      if ((task.cardUi.browserWorkerId && !worker) || (worker && (worker.state !== "waiting" || !worker.needs.includes(id)))) throw Error("Worker is no longer waiting for the browser.");
       const result = worker ? `Browser handed back to card ${cardLabel(worker.id)}.` : "Browser handed back to First Mate.";
       this.patchCard(id, { card_ui_json: JSON.stringify({ ...task.cardUi, browserHandoff: "returned" }) });
       this.completeCard(id, result, "captain");
@@ -906,8 +928,7 @@ export class CardStore {
       const card = this.get(id);
       if (!card) return null;
       if (card.cardUi?.browserHandoff) {
-        const owner = this.browserLease()?.cardId;
-        const worker = owner && this.get(owner);
+        const worker = this.browserHandoffOwner(card);
         if (worker && (worker.state === "running" || worker.state === "waiting") && worker.needs.includes(id)) {
           this.addEntry(worker.id, { by: "system:browser", kind: "status", text: `First Mate closed the browser request (${cardLabel(id)}): ${result}. Check the page and resume the task.`, meta: { epoch: worker.epoch + 1 } });
         }
@@ -933,7 +954,7 @@ export class CardStore {
       const card = this.get(id)!;
       this.emit("card.canceled", id, { card, reason });
       const impactedDependents: Card[] = [];
-      const owner = target.cardUi?.browserHandoff && this.browserLease()?.cardId;
+      const owner = target.cardUi?.browserHandoff && this.browserHandoffOwner(target)?.id;
       for (const dep of this.listDependents(id)) {
         if (owner === dep.id) {
           this.patchCard(dep.id, { needs_json: JSON.stringify(dep.needs.filter(need => need !== id)) });

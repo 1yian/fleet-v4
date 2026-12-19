@@ -39,11 +39,16 @@ buttons = set()
 wheel = {'deltaX': 0, 'deltaY': 0}
 
 
-def windows():
+def foreground():
     for window in reversed(root.query_tree().children):
         try:
-            if window.get_attributes().map_state == X.IsViewable:
-                yield window, window.get_geometry()
+            attrs = window.get_attributes()
+            if attrs.map_state != X.IsViewable or attrs.win_class == X.InputOnly:
+                continue
+            browser = (window.get_wm_class() or ('',))[0].startswith('google-chrome (') and window.get_wm_transient_for() is None
+            yield window, window.get_geometry(), browser
+            if browser:
+                return
         except (error.BadWindow, error.BadDrawable):
             continue
 
@@ -60,8 +65,8 @@ def configure(window, bounds):
 
 
 def narrow():
-    for window, bounds in windows():
-        if bounds.width >= 500 and (window.get_wm_class() or ('',))[0].startswith('google-chrome ('):
+    for window, bounds, browser in foreground():
+        if browser:
             if window.get_full_property(original_bounds, Xatom.STRING) is None:
                 window.change_property(original_bounds, Xatom.STRING, 8, json.dumps(geometry(bounds)).encode())
             configure(window, [0, 0, 500, 900])
@@ -223,7 +228,7 @@ def stream(screen):
         dirty = False
         area = screen.monitors[0].copy()
         if mobile:
-            area['width'] = min(area['width'], max([500] + [g.x + g.width for _, g in windows()]))
+            area['width'] = min(area['width'], max([500] + [g.x + g.width + 2 * g.border_width for _, g, _ in foreground()]))
         raw = screen.grab(area)
         image = Image.frombytes('RGB', raw.size, raw.raw, 'raw', 'BGRX')
         if previous and image.size != previous.size:

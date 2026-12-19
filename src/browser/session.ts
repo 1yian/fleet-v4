@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ChromeConnection, type CdpEvent, type TargetInfo } from "./cdp.ts";
 import { ChromeHost, type DisplayFrame } from "./host.ts";
 import { startProxy } from "./proxy.ts";
+import type { TargetScope } from "./targets.ts";
 
 export const Command = z.discriminatedUnion("action", [
   z.object({ action: z.literal("restart") }),
@@ -24,7 +25,8 @@ export interface BrowserState {
   tabs: { id: string; title: string; url: string }[];
   activeTabId?: string;
   controller: "agent" | "captain";
-  handoff?: { note: string; cardId: string };
+  handoff?: { note: string; cardId: string; workerId?: string };
+  handoffFocusUnverified?: boolean;
   worker?: string;
   mobile: boolean;
   surface: string;
@@ -37,7 +39,7 @@ export class BrowserSession {
   private pending = 0;
   private recovery?: string;
 
-  constructor(private readonly marker: string, private readonly popup: (id: string, openerId: string) => void) {
+  constructor(private readonly marker: string, private readonly tabsChanged: (created?: string, opener?: string) => void) {
     if (existsSync(marker)) {
       this.recovery = readFileSync(marker, "utf8");
       this.update({ status: "error", error: this.restartRequired });
@@ -62,11 +64,11 @@ export class BrowserSession {
     };
   }
 
-  proxy(busy: () => string | undefined, created?: (id: string) => void) {
+  proxy(busy: () => string | undefined, scope?: TargetScope) {
     return startProxy(async () => {
       const cdp = await this.ensure();
-      return { base: cdp.base, begin: () => this.begin(cdp) };
-    }, () => this.restartRequired ?? (this.locked ? "Captain is currently controlling the browser" : busy()), id => this.select(id), created);
+      return { cdp, begin: () => this.begin(cdp) };
+    }, () => this.restartRequired ?? (this.locked ? "Captain is currently controlling the browser" : busy()), scope?.follow ?? (id => this.select(id)), scope);
   }
   readonly state: BrowserState = { status: "stopped", host: this.host.name, tabs: [], controller: "agent", mobile: false, surface: crypto.randomUUID() };
   private connection?: ChromeConnection;
@@ -101,13 +103,10 @@ export class BrowserSession {
     this.update({ surface: crypto.randomUUID(), ...patch });
   }
 
-  private select(id?: string) {
-    if (id === this.state.activeTabId || (id && !this.state.tabs.some((t) => t.id === id))) return;
-    if (this.state.controller === "captain") {
-      this.update({ activeTabId: id });
-      return;
-    }
-    this.changeSurface({ activeTabId: id });
+  select(id?: string, worker?: string) {
+    if (this.state.controller === "captain" || (id === this.state.activeTabId && worker === this.state.worker)) return;
+    if (id && !this.state.tabs.some(t => t.id === id)) return;
+    this.changeSurface({ activeTabId: id, worker });
     this.syncCast();
   }
 
@@ -118,17 +117,16 @@ export class BrowserSession {
       const { targetId: id, title, url, type, subtype, openerId } = evt.params.targetInfo;
       if (type !== "page" || subtype) return;
       const tab = tabs.find((t) => t.id === id);
-      if (!tab && evt.method === "Target.targetCreated" && openerId && this.state.status === "ready" && !this.locked) this.popup(id, openerId);
       if (tab && tab.title === title && tab.url === url) return;
       if (tab) Object.assign(tab, { title, url });
       else tabs.push({ id, title, url });
       this.update({ tabs });
-      if (!tab && this.state.status === "ready") this.select(id);
+      if (!tab && this.state.status === "ready" && !this.locked) this.tabsChanged(id, evt.method === "Target.targetCreated" ? openerId : undefined);
     } else if (evt.method === "Target.targetDestroyed") {
       const id = evt.params.targetId;
       if (!tabs.some((t) => t.id === id)) return;
       this.update({ tabs: tabs.filter((t) => t.id !== id) });
-      if (id === this.state.activeTabId) this.select(this.state.tabs.at(-1)?.id);
+      if (id === this.state.activeTabId && !this.locked) this.tabsChanged();
     } else if (evt.method === "Page.screencastFrame") {
       const { metadata, data, sessionId } = evt.params;
       void cdp.send("Page.screencastFrameAck", { sessionId }, evt.sessionId).catch(() => {});
@@ -240,19 +238,30 @@ export class BrowserSession {
       }).catch((err) => { if (cdp === this.connection && this.state.controller === "agent") this.disconnect(err); });
     }, 2000);
     const tabs = this.state.tabs;
-    this.update({ status: "ready", activeTabId: (tabs.find((t) => t.id === this.lastTab) ?? tabs.find((t) => t.url !== "about:blank") ?? tabs[0])?.id });
+    this.update({ status: "ready", activeTabId: (tabs.find((t) => t.id === this.lastTab) ?? tabs.find((t) => t.url !== "about:blank") ?? tabs[0])?.id,
+      handoffFocusUnverified: this.state.controller === "captain" && !!this.state.handoff?.workerId });
+    if (!this.locked) this.tabsChanged();
     this.syncCast();
     void this.syncDisplay();
     return cdp;
   }
 
-  async take(mobile = false) {
+  async take(mobile = false, request?: { targetId?: string }) {
     this.changeSurface({ controller: "captain", mobile, displayError: undefined });
     this.syncCast();
+    if (request) {
+      const { targetId } = request;
+      const focused = targetId && await this.ensure().then(async cdp => {
+        await cdp.send("Target.activateTarget", { targetId });
+        const visible = await Promise.race([cdp.visibleTab(true), Bun.sleep(1500).then(() => undefined)]);
+        return visible === targetId && cdp === this.connection && this.state.tabs.some(tab => tab.id === targetId);
+      }).catch(() => false);
+      this.update({ handoffFocusUnverified: !focused });
+    }
     await this.syncDisplay(true);
   }
 
-  async handBack() {
+  async handBack(canReturn: (id: string) => boolean) {
     const cdp = this.connection;
     if (!cdp) throw Error("Reconnect Chrome before handing back.");
     this.releasing = true;
@@ -265,7 +274,8 @@ export class BrowserSession {
       if (!visible || cdp !== this.connection || !this.state.tabs.some(tab => tab.id === visible)) {
         throw Error("Could not verify the visible Chrome tab. Close any open dialog and try again.");
       }
-      this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, activeTabId: visible });
+      if (!canReturn(visible)) throw Error("That tab belongs to another worker. Switch back to the requested window before handing back.");
+      this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, handoffFocusUnverified: undefined, activeTabId: visible });
       return visible;
     } finally {
       this.releasing = false;
