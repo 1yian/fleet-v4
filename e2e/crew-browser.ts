@@ -55,11 +55,16 @@ const handoff = `curl -sS -w ' http=%{http_code}' "$FLEET_API_URL/api/browser/ha
 const report = `fleet-worker report --status done --summary verified`;
 const shell = (command: string) => fauxAssistantMessage([fauxToolCall("bash", { command, timeout: 180 })], { stopReason: "toolUse" });
 const resume = Promise.withResolvers<string>();
+const browserWake = Promise.withResolvers<string>();
 const tasks = new Map<string, { command: string; next: string; result: ReturnType<typeof Promise.withResolvers<string>> }>();
 let remoteTab: string | undefined;
 const afterPopup = gate("after-popup");
 const boot = () => createFleetInstance({ fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 100, wakeCoalesceMs: 10, minWakeGapMs: 10,
   beforeStart: inst => installFauxE2eProviders(inst.router.models, { scenario(text, round, { lastToolResult, systemText }) {
+    if (text.startsWith("Fleet inbox for firstmate:") && text.includes("Browser request")) {
+      if (remoteTab) browserWake.resolve(text);
+      return fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" });
+    }
     if (text.includes("handed back the browser")) {
       if (!systemText.includes("fleet-worker")) { resume.reject(Error("Incorrect handback to First Mate")); return; }
       if (round === 0) return shell(cli(`${text.match(/switch_tab\("[A-F0-9]+", activate=True\)/u)?.[0]}\nprint(page_info())\nprint(js("document.cookie"))\nswitch_tab("${remoteTab}", activate=True)\ncdp("Runtime.evaluate", expression='void window.open("${target}/AfterHandback")', userGesture=True)`));
@@ -357,6 +362,15 @@ try {
   assert.equal(dispatched.exitCode, 0, dispatched.stdout);
   assert.match(await retry, /resumed/);
   console.log("PASS: redispatch refused during handoff; Stop removed only the browser prerequisite and the same card ran again");
+  const chat = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await chat.goto(base);
+  const inline = chat.getByRole("article", { name: "Browser" }).filter({ hasText: "Confirm journal access." });
+  const mateRequest = await mate("Request journal help", `${handoff}; ${handoff}`);
+  assert.match(mateRequest, /http=201.*http=200/s);
+  await inline.getByLabel("Live browser preview").waitFor();
+  const mateCard = runtime.cards.listInbox("active").find(c => c.cardUi?.browserHandoff)!;
+  assert.equal((await runtime.executeAxi(operator, ["card", "close", mateCard.id, "--result", "Resolved in chat"])).exitCode, 0);
+  await inline.waitFor({ state: "detached" });
   const during = gate("during-preview"), control = gate("captain-control"), blocked = gate("blocked"), returned = gate("returned");
   const parallel = await worker("Parallel", cli(`new_tab("${target}/Parallel")\n${windowId}\nprint(js("document.cookie"))`), true, `set -e
 ${during.command}
@@ -411,6 +425,12 @@ ${report}`);
   await page.screenshot({ path: join(shots, "handoff-pending.png"), timeout: 5000 });
   const [handoffTask] = runtime.cards.list({ holder: "captain", state: "held" }).filter(c => c.cardUi?.browserHandoff);
   assert(handoffTask);
+  assert(card("Remote").needs.includes(handoffTask.id));
+  const wake = await deadline(browserWake.promise, "First Mate did not wake for browser help");
+  assert(wake.includes(`Browser request #${handoffTask.id.slice(2)} from card #${owner.id.slice(2)}`));
+  await inline.getByLabel("Live browser preview").waitFor();
+  await inline.getByRole("button", { name: "Take over browser" }).waitFor();
+  await chat.screenshot({ path: join(shots, "handoff-chat.png"), timeout: 5000 });
   const wrongAction = await fetch(`${base}/api/cards/${handoffTask.id}/resolve`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ promptId: handoffTask.cardUi?.promptId, reply: "Signed in" }),
@@ -423,7 +443,10 @@ ${report}`);
   assert.equal(await button("Take control").count(), 0);
   await page.getByRole("button", { name: /Inbox 1/ }).click();
   const row = page.locator(`[data-inbox-row="${handoffTask.id}"]`);
+  await row.getByText("Confirm journal access.", { exact: true }).waitFor();
   await row.getByLabel("Live browser preview").waitFor();
+  await page.screenshot({ path: join(shots, "handoff-inbox.png"), timeout: 5000, animations: "disabled" });
+  await chat.close();
   await row.getByRole("button", { name: "Take over browser" }).click();
   await page.getByText("You have control").waitFor();
   beforeTake.open();

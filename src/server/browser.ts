@@ -251,11 +251,15 @@ export class BrowserService {
   private requestHandoff(note: string, worker?: Worker) {
     const pending = this.session.state.handoff;
     if (pending && pending.workerId !== worker?.cardId) return reply({ error: "Another browser request is pending." }, 409);
-    if (pending) return reply(pending, pending.note === note ? 200 : 409);
+    if (pending) {
+      this.runtime.surfaceBrowserHandoff(pending.cardId);
+      return reply(pending, pending.note === note ? 200 : 409);
+    }
     if (this.session.state.controller === "captain") return reply({ error: "Captain is currently controlling the browser" }, 409);
     const card = this.runtime.cards.requestBrowserHandoff(note, worker?.cardId);
     if (worker) this.preview(this.leases.get(worker.cardId));
     this.session.update({ handoff: { cardId: card.id, note, workerId: worker?.cardId } });
+    this.runtime.surfaceBrowserHandoff(card.id);
     return reply(this.session.state.handoff, 201);
   }
 
