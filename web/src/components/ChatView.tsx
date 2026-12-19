@@ -13,7 +13,7 @@ import { useComposerDraft } from "../composerDrafts.ts";
 import { cardPreview } from "../../../src/board/snapshot.ts";
 import { useCardDetail } from "../useCardDetail.ts";
 import { CardDialog } from "./CardDialog.tsx";
-import { BrowserCard } from "./BrowserCard.tsx";
+import { BrowserCard, pendingBrowserHandoff } from "./BrowserCard.tsx";
 import type { Card, CardSnapshot, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
@@ -409,9 +409,8 @@ export function ChatView(p: ChatProps) {
     return (id: string, rowId: string) => {
       const card = cards?.find((candidate) => candidate.id === id);
       if (!card) return null;
-      const handoff = "body" in card ? card.cardUi?.browserHandoff : card.browserHandoff;
       const canonical = browserHandoffMessageId(id);
-      if (handoff && rowId !== canonical && chatIds.has(canonical)) return null;
+      if (pendingBrowserHandoff(card) && rowId !== canonical && chatIds.has(canonical)) return null;
       return <ChatCard key={id} card={card} onOpen={setOpenId} />;
     };
   }, [cards, delivered]);

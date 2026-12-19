@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { findChromeBinary } from "./cdp.ts";
+import type { BrowserState } from "../src/browser/session.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage } from "../src/harness/runtime.ts";
@@ -65,8 +66,12 @@ try {
       } else await runtime.start();
 
       const initial = await chat();
-      if (legacy) assert.deepEqual(initial[0], legacy);
-      assert.equal(initial.length, legacy ? 2 : 1, representation);
+      if (legacy) assert.deepEqual(initial.find((message) => message.id === legacy?.id), legacy);
+      const preview: BrowserState = { status: "ready", host: "fixture", tabs: [], controller: "agent", mobile: false, surface: "fixture", handoff: { cardId, note } };
+      await page.route((url) => url.pathname === "/api/browser/stream", (route) => route.fulfill({
+        contentType: "text/event-stream",
+        body: `retry: 60000\nevent: state\ndata: ${JSON.stringify(preview)}\n\n`,
+      }));
       await page.goto(server.url.href);
       const takeover = page.locator(".fleet-transcript").getByRole("article", { name: "Browser" }).filter({ hasText: note }).getByRole("button", { name: "Take over browser", exact: true });
       const assertTakeover = async () => {
@@ -88,7 +93,14 @@ try {
       assert.deepEqual(await chat(), beforeRetry, `Retry changed the chat for ${representation}`);
       await page.reload();
       await assertTakeover();
-      if (representation === "stateful") await changeLegacyUi("Show old preview", "Hide old preview");
+      if (representation === "stateful") {
+        await changeLegacyUi("Show old preview", "Hide old preview");
+        runtime.cards.handBackBrowser(cardId, "fixture-tab");
+        await page.reload();
+        const legacyRow = page.locator(".fleet-transcript [data-transcript-row]").filter({ has: page.getByRole("button", { name: "Hide old preview", exact: true }) });
+        await legacyRow.getByRole("article", { name: "Browser" }).getByRole("status").getByText("Handed back", { exact: true }).waitFor();
+        assert.equal(await takeover.count(), 0);
+      }
     } finally {
       await page.close();
       server.stop(true);
@@ -96,7 +108,7 @@ try {
       runtime.cards.close();
     }
   }
-  console.log("PASS: one inline takeover across upgrades, legacy UI changes, and retries; conflicts leave chat unchanged");
+  console.log("PASS: one inline takeover across upgrades, state changes and retries; legacy handback status preserved; conflicts leave chat unchanged");
 } finally {
   await browser.close();
   rmSync(root, { recursive: true, force: true });

@@ -16,10 +16,14 @@ function BrowserHeading({ status, actions }: { status: string; actions?: ReactNo
   </div>;
 }
 
+export function pendingBrowserHandoff(card: CardSnapshot) {
+  return "body" in card && card.cardUi?.browserHandoff && card.state === "held" && card.holder === "captain" ? card : undefined;
+}
+
 export function BrowserCard({ card, actions }: { card: CardSnapshot; actions?: ReactNode }) {
   const kind = "body" in card ? card.cardUi?.browserHandoff : card.browserHandoff;
-  const active = "body" in card && card.state === "held" && card.holder === "captain";
-  const body = active ? <LiveBrowserCard key={card.id} id={card.id} note={card.body} actions={actions} />
+  const pending = pendingBrowserHandoff(card);
+  const body = pending ? <LiveBrowserCard key={pending.id} id={pending.id} note={pending.body} actions={actions} />
     : <BrowserHeading status={card.state === "canceled" ? "Canceled" : kind === "returned" ? "Handed back" : "Resolved"} />;
   return actions ? body : <article aria-label="Browser" className="w-full max-w-[340px] rounded-[20px] bg-[var(--bg-elevated)] p-4">{body}</article>;
 }
