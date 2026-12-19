@@ -11,6 +11,7 @@ const scripts = [
   "e2e/repeat-decisions.ts",
   "e2e/bootstrap.ts",
   "e2e/open-intelligent-ui.ts",
+  "e2e/browser-handoff-upgrade.ts",
   "e2e/card-ids.ts",
   "e2e/account-sign-in.ts",
   "e2e/sources.ts",

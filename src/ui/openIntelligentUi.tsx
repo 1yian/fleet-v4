@@ -185,6 +185,22 @@ const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): ElementN
   }
 };
 
+export function openUiEmbedsCard(code: string, cardId: string, state: Record<string, unknown> = {}, explicit = false): boolean {
+  if (!code.includes("CardEmbed")) return false;
+  const parsed = parseOpenUi(code);
+  if (!explicit && programError(parsed)) return false;
+  const contains = (value: unknown): boolean => {
+    if (!value || typeof value !== "object") return false;
+    const node = value as Partial<ElementNode>;
+    if (node.type === "element" && node.typeName === "CardEmbed") {
+      const id = node.props?.id;
+      return (typeof id === "string" || typeof id === "number") && cardKey(id) === cardId;
+    }
+    return Object.values(value).some(contains);
+  };
+  return contains(evaluatedRoot(parsed, state));
+}
+
 const uiText = (code: string, state: Record<string, unknown>, plan: boolean): string => {
   const parts: string[] = [];
   const collect = (value: unknown, literal = false) => {
