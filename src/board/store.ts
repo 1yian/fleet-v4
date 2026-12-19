@@ -153,6 +153,18 @@ export class CardStore {
         for (const t of retiredRoutines) this.db.query("UPDATE triggers SET state = 'paused', version = version + 1 WHERE id = ?").run(t.id);
         this.db.run("PRAGMA user_version = 4");
       }
+      if ((this.db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 5) {
+        this.db.run(`WITH leased AS (
+          SELECT id, needs_json, browser_tabs_json FROM cards WHERE browser_tabs_json IS NOT NULL
+        ), legacy AS (
+          SELECT id, needs_json FROM leased WHERE json_type(browser_tabs_json) = 'array' AND (SELECT COUNT(*) FROM leased) = 1
+        )
+        UPDATE cards AS task SET card_ui_json = json_set(card_ui_json, '$.browserWorkerId', (
+          SELECT legacy.id FROM legacy, json_each(legacy.needs_json) AS need WHERE need.value = task.id
+        )) WHERE state = 'held' AND holder = 'captain' AND json_extract(card_ui_json, '$.browserHandoff') IN ('requested', 1)
+          AND json_type(card_ui_json, '$.browserWorkerId') IS NULL;
+        PRAGMA user_version = 5`);
+      }
       for (const card of inherited) this.enqueueSystemWake("firstmate", "card.reassigned", `${cardLabel(card.id)} ${card.title} - inherited hold. Review this card.`, { cardId: card.id }, { terminal: true });
     }).immediate();
     this.counter = (this.db.query("SELECT COUNT(*) as c FROM cards").get() as { c: number } | null)?.c ?? 0;
@@ -866,8 +878,7 @@ export class CardStore {
 
   browserHandoffOwner(task: Card) {
     const workerId = task.cardUi?.browserWorkerId;
-    if (workerId !== undefined) return workerId === null ? undefined : this.get(workerId);
-    return this.listDependents(task.id).find(card => card.sharedBrowser && task.title === browserHandoffTitle(card.id));
+    return workerId ? this.get(workerId) : undefined;
   }
 
   pendingBrowserHandoff(card: Card) {

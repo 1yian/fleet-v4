@@ -43,7 +43,7 @@ function stream(session: BrowserSession, cardId: string | null) {
 type Worker = Extract<ReturnType<FleetRuntime["browserPrincipal"]>, { role: "worker" }>;
 type Driver = { epoch: number; host: ReturnType<typeof startWorkerBrowser>; proxy?: ReturnType<BrowserSession["proxy"]> };
 type Lease = ReturnType<FleetRuntime["cards"]["browserLeases"]>[number] & {
-  draining?: Promise<void>;
+  draining?: { proxy: NonNullable<Driver["proxy"]>; done: Promise<void> };
   cleanup?: Promise<void>;
   retry?: ReturnType<typeof setTimeout>;
 };
@@ -149,11 +149,14 @@ export class BrowserService {
     const driver = this.drivers.get(id);
     if (!driver) return;
     this.drivers.delete(id);
-    const drained = driver.proxy?.stop();
+    const proxy = driver.proxy;
     const lease = this.leases.get(id);
-    if (drained && lease) {
-      lease.draining = drained;
-      void drained.then(() => { if (lease.draining === drained) lease.draining = undefined; });
+    if (proxy) {
+      const done = proxy.stop();
+      if (lease && proxy.active()) {
+        const draining = lease.draining = { proxy, done };
+        void done.then(() => { if (lease.draining === draining) lease.draining = undefined; });
+      }
     }
     const stopped = driver.host.stop().catch(() => {});
     this.stopping.add(stopped);
@@ -169,7 +172,7 @@ export class BrowserService {
   }
 
   private async closeTabs(lease: Lease) {
-    await lease.draining;
+    await lease.draining?.done;
     if (this.stopped || this.session.locked) return;
     if (lease.tabs.size) {
       const cdp = await this.session.ensure();
@@ -203,7 +206,7 @@ export class BrowserService {
     if (card.sharedBrowser) {
       if (this.session.restartRequired) return reply({ error: this.session.restartRequired }, 409);
       if (this.switching || this.session.locked) return reply({ error: "Captain is currently controlling the browser" }, 409);
-      if (existing?.cleanup || existing?.draining) return reply({ error: "Previous browser commands are still settling" }, 409);
+      if (existing?.cleanup || existing?.draining?.proxy.active()) return reply({ error: "Previous browser commands are still settling" }, 409);
       const pending = this.session.state.handoff;
       if (this.mateDriving || this.mate.active() || (pending && !pending.workerId)) return reply({ error: "Browser busy: First Mate is driving." }, 409);
     }
@@ -262,7 +265,7 @@ export class BrowserService {
   }
 
   private commandsPending() {
-    return this.mate.active() || [...this.drivers.values()].some(d => d.proxy?.active()) || [...this.leases.values()].some(l => l.draining);
+    return this.mate.active() || [...this.drivers.values()].some(d => d.proxy?.active()) || [...this.leases.values()].some(l => l.draining?.proxy.active());
   }
 
   private async changeControl({ action, mobile, cardId }: z.infer<typeof control>) {
@@ -276,12 +279,10 @@ export class BrowserService {
       if (handoff?.workerId) {
         const worker = this.runtime.cards.get(handoff.workerId);
         if (worker?.state === "running" && worker.needs.includes(handoff.cardId)) this.runtime.cards.queue(worker.id, { resetAttempts: true });
-      }
-      if (handoff?.workerId) {
         const lease = this.leases.get(handoff.workerId);
-        await this.session.take(mobile, lease && !this.commandsPending() ? this.leaseTab(lease)?.id : undefined, true);
+        await this.session.take(mobile, { targetId: lease && !this.commandsPending() ? this.leaseTab(lease)?.id : undefined });
       } else {
-        await this.session.take(mobile, this.session.state.worker ? this.session.state.activeTabId : undefined);
+        await this.session.take(mobile);
       }
       return reply(this.session.state);
     }

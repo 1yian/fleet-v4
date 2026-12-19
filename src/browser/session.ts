@@ -246,16 +246,18 @@ export class BrowserSession {
     return cdp;
   }
 
-  async take(mobile = false, targetId?: string, verifyFocus = false) {
+  async take(mobile = false, request?: { targetId?: string }) {
     this.changeSurface({ controller: "captain", mobile, displayError: undefined });
     this.syncCast();
-    const focused = targetId && await this.ensure().then(async cdp => {
-      await cdp.send("Target.activateTarget", { targetId });
-      if (!verifyFocus) return;
-      const visible = await Promise.race([cdp.visibleTab(true), Bun.sleep(1500).then(() => undefined)]);
-      return visible === targetId && cdp === this.connection && this.state.tabs.some(tab => tab.id === targetId);
-    }).catch(() => false);
-    if (verifyFocus) this.update({ handoffFocusUnverified: !focused });
+    if (request) {
+      const { targetId } = request;
+      const focused = targetId && await this.ensure().then(async cdp => {
+        await cdp.send("Target.activateTarget", { targetId });
+        const visible = await Promise.race([cdp.visibleTab(true), Bun.sleep(1500).then(() => undefined)]);
+        return visible === targetId && cdp === this.connection && this.state.tabs.some(tab => tab.id === targetId);
+      }).catch(() => false);
+      this.update({ handoffFocusUnverified: !focused });
+    }
     await this.syncDisplay(true);
   }
 
