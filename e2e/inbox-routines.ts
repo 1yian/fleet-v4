@@ -100,6 +100,20 @@ try {
     await page.pressEnter('input[aria-label="Search commands"]');
     await heading("Routines");
     await expectText(checkRow, "Paused");
+    const { triggers } = runtime.cards;
+    const at = (time: number) => `at:${new Date(time).toISOString()}`;
+    const fired = triggers.add({ when: at(Date.now() - 60_000), note: "Already ran" });
+    const future = triggers.add({ when: at(Date.now() + 86_400_000), note: "Tomorrow's reminder" });
+    const paused = triggers.add({ when: at(Date.now() + 4000), note: "Paused reminder" });
+    triggers.manage(paused.id, "pause");
+    await expectText(routinesPage, "Paused reminder");
+    await page.waitFor(`!${read(routinesPage)}.innerText.includes('Paused reminder')`, "Paused reminder disappears when its scheduled time passes");
+    assert.equal(triggers.get(fired.id).state, "fired");
+    assert.equal(triggers.get(paused.id).state, "paused");
+    const bootstrap = await fetch(new URL("/api/bootstrap", server.url)).then(response => response.json());
+    assert.deepEqual(bootstrap.triggers.map(({ id }: { id: string }) => id).sort(), [check.id, event.id, future.id].sort());
+    assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('main article h2'), el => el.textContent)`), ["One time · UTC", "Check every 2 minutes", "When a merge lands"]);
+    await expectText(routinesPage, "Tomorrow's reminder");
     assert.deepEqual(page.errors, [], "Browser errors");
     console.log("PASS: Routines opens from the sidebar and command palette, shows live check and event triggers, fits a 320px phone, and is not an Inbox tab.");
   } finally {

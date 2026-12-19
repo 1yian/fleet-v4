@@ -60,7 +60,9 @@ export function RoutinesView({ routines }: { routines: TriggerSummary[] }) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const ordered = routines.toSorted((a, b) => a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
+  const ordered = routines
+    .filter(({ visibleUntil }) => visibleUntil === null || visibleUntil > now)
+    .sort((a, b) => a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
   const panel = <section aria-label="Routines" data-ready className="space-y-3">
     {ordered.length === 0 ? <div className="py-20 text-center space-y-2.5">
       <Timer aria-hidden className="mx-auto h-7 w-7 text-[var(--text-muted)]" />

@@ -43,13 +43,18 @@ async function isFleetPageOrigin(origin: string | null, url: URL, port: number |
 function triggerSummaries(runtime: FleetRuntime) {
   const { triggers } = runtime.cards;
   const scrub = (text: string) => runtime.scrubber.scrubText(text);
-  return triggers.list().map(({ id, owner, state, fires, errors, last, next, spec }) => ({
-    id, owner, state, fires, errors, last,
-    when: scrub(spec.when), note: scrub(spec.note), every: spec.every, timezone: spec.timezone,
-    mode: spec.mode, action: spec.do, project: spec.project,
-    next: state !== "active" ? null : spec.when.startsWith("event:") ? { kind: "event" as const } : { kind: "scheduled" as const, time: next },
-    runs: triggers.log(id, 5).map(({ occurrence, time, result }) => ({ occurrence, time, result: scrub(result) })),
-  }));
+  const now = Date.now();
+  return triggers.list().flatMap(({ id, owner, state, fires, errors, last, next, expires, spec }) => {
+    const visibleUntil = spec.when.startsWith("at:") ? Math.min(next, expires ?? next) : null;
+    if (visibleUntil !== null && (state === "fired" || state === "expired" || visibleUntil <= now)) return [];
+    return [{
+      id, owner, state, fires, errors, last, visibleUntil,
+      when: scrub(spec.when), note: scrub(spec.note), every: spec.every, timezone: spec.timezone,
+      mode: spec.mode, action: spec.do, project: spec.project,
+      next: state !== "active" ? null : spec.when.startsWith("event:") ? { kind: "event" as const } : { kind: "scheduled" as const, time: next },
+      runs: triggers.log(id, 5).map(({ occurrence, time, result }) => ({ occurrence, time, result: scrub(result) })),
+    }];
+  });
 }
 
 export type TriggerSummary = ReturnType<typeof triggerSummaries>[number];
