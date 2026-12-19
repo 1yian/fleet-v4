@@ -28,7 +28,9 @@ const applyChatMessage = (rows: ChatMessage[], msg: ChatMessage) => {
   return idx < 0 ? [...rows, msg] : msg.ts > rows[idx]!.ts ? [...rows.slice(0, idx), ...rows.slice(idx + 1), msg] : rows.map((r) => r.id === msg.id ? msg : r);
 };
 
-function patchBoard(data: BootstrapPayload, event: LiveBusEvent & { pulse?: FleetPulse }): BootstrapPayload {
+type BoardData = BootstrapPayload & { routinesClockOffset: number };
+
+function patchBoard(data: BoardData, event: LiveBusEvent & { pulse?: FleetPulse }): BoardData {
   const init = event.data.initiative as Initiative | undefined;
   if (event.type === "initiative.updated" && init) return { ...data, initiatives: upsert(data.initiatives, init) };
   const card = event.data.card as Card | undefined;
@@ -37,7 +39,7 @@ function patchBoard(data: BootstrapPayload, event: LiveBusEvent & { pulse?: Flee
 }
 
 export function App() {
-  const [data, setData] = useState<BootstrapPayload | null>(null), [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<BoardData | null>(null), [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<NavView>(() => location.hash === "#browser" ? { kind: "browser" } : { kind: "chat", mateId: "firstmate" });
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("fleet-theme") === "light" ? "light" : "dark"));
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -76,7 +78,8 @@ export function App() {
       void checkDiagnostics();
       const b = await board;
       if (reqId !== snapshotRequest.current) return;
-      setData((patches.current ?? []).reduce(patchBoard, b)); patches.current = null; setError(null); setRefreshTick((t) => t + 1); setBoardUpdatedAt(Date.now()); setBoardRefreshFailed(false);
+      const snapshot = { ...b, routinesClockOffset: b.inboxNow - performance.now() };
+      setData((patches.current ?? []).reduce(patchBoard, snapshot)); patches.current = null; setError(null); setRefreshTick((t) => t + 1); setBoardUpdatedAt(Date.now()); setBoardRefreshFailed(false);
     } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setBoardRefreshFailed(true); setError(errorMessage(err)); } }
   }, [checkDiagnostics]);
 
@@ -298,7 +301,7 @@ export function App() {
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={inbox} snoozed={snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "browser" && <Suspense fallback={null}><BrowserView /></Suspense>}
-              {view.kind === "routines" && <RoutinesView routines={data.triggers} />}
+              {view.kind === "routines" && <RoutinesView routines={data.triggers} clockOffset={data.routinesClockOffset} />}
               {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} cardId={view.cardId} refreshTick={refreshTick} onBack={returnHome} onOpenCard={openCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} />}
               {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} diagnostics={diagnostics} diagnosticsCheck={diagnosticsCheck} onCheck={checkDiagnostics} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onToggleTheme={changeTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
             </div>

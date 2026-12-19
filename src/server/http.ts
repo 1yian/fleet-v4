@@ -40,16 +40,20 @@ async function isFleetPageOrigin(origin: string | null, url: URL, port: number |
   return (!!dns && origin === `https://${dns}`) || (direct && (url.hostname === dns || url.hostname === (route === "voice" ? host : host?.replace(/\.$/u, ""))));
 }
 
-function triggerSummaries(runtime: FleetRuntime) {
+function triggerSummaries(runtime: FleetRuntime, now: number) {
   const { triggers } = runtime.cards;
   const scrub = (text: string) => runtime.scrubber.scrubText(text);
-  return triggers.list().map(({ id, owner, state, fires, errors, last, next, spec }) => ({
-    id, owner, state, fires, errors, last,
-    when: scrub(spec.when), note: scrub(spec.note), every: spec.every, timezone: spec.timezone,
-    mode: spec.mode, action: spec.do, project: spec.project,
-    next: state !== "active" ? null : spec.when.startsWith("event:") ? { kind: "event" as const } : { kind: "scheduled" as const, time: next },
-    runs: triggers.log(id, 5).map(({ occurrence, time, result }) => ({ occurrence, time, result: scrub(result) })),
-  }));
+  return triggers.list().flatMap(({ id, owner, state, fires, errors, last, next, expires, spec }) => {
+    const visibleUntil = spec.when.startsWith("at:") ? Math.min(next, expires ?? next) : null;
+    if (visibleUntil !== null && (state === "fired" || state === "expired" || visibleUntil <= now)) return [];
+    return [{
+      id, owner, state, fires, errors, last, visibleUntil,
+      when: scrub(spec.when), note: scrub(spec.note), every: spec.every, timezone: spec.timezone,
+      mode: spec.mode, action: spec.do, project: spec.project,
+      next: state !== "active" ? null : spec.when.startsWith("event:") ? { kind: "event" as const } : { kind: "scheduled" as const, time: next },
+      runs: triggers.log(id, 5).map(({ occurrence, time, result }) => ({ occurrence, time, result: scrub(result) })),
+    }];
+  });
 }
 
 export type TriggerSummary = ReturnType<typeof triggerSummaries>[number];
@@ -156,10 +160,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/health$/u, () => json({ ok: true })],
     ["GET", /^\/api\/service-check$/u, async () => json(await runtime.checkLocalService())],
     ["GET", /^\/api\/bootstrap$/u, () => {
-      const config = runtime.configStore.get();
+      const config = runtime.configStore.get(), now = Date.now();
       return json({
-        config, inboxNow: Date.now(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
-        triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), jev: runtime.decisions.getStats(),
+        config, inboxNow: now, pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
+        triggers: triggerSummaries(runtime, now), initiatives: runtime.cards.listInitiatives(), jev: runtime.decisions.getStats(),
         scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(),
         sourceSecrets: runtime.secretStore.listSourceMeta(config.sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(),
       });

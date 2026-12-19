@@ -53,14 +53,17 @@ function RunTime({ time, now, next = false }: { time: number; now: number; next?
   </time>;
 }
 
-export function RoutinesView({ routines }: { routines: TriggerSummary[] }) {
-  const [now, setNow] = useState(Date.now);
+export function RoutinesView({ routines, clockOffset }: { routines: TriggerSummary[]; clockOffset: number }) {
+  const [, setTick] = useState(0);
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => setTick((tick) => tick + 1), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  const ordered = routines.toSorted((a, b) => a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
+  const now = Date.now(), serverNow = clockOffset + performance.now();
+  const ordered = routines
+    .filter(({ visibleUntil }) => visibleUntil === null || visibleUntil > serverNow)
+    .sort((a, b) => a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
   const panel = <section aria-label="Routines" data-ready className="space-y-3">
     {ordered.length === 0 ? <div className="py-20 text-center space-y-2.5">
       <Timer aria-hidden className="mx-auto h-7 w-7 text-[var(--text-muted)]" />

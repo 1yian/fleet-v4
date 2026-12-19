@@ -19,6 +19,16 @@ try {
   try {
     page = await CdpPage.launch({ userDataDir: join(home, "chrome"), captureShots: Boolean(shots) });
     await page.setViewport(1440, 900);
+    const bootstrapUrl = new URL("/api/bootstrap", server.url);
+    await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const json = Response.prototype.json;
+      Response.prototype.json = function () {
+        const body = json.call(this);
+        return this.url === ${JSON.stringify(bootstrapUrl.href)}
+          ? body.then(data => window.holdBootstrapResponses ? new Promise(() => {}) : data)
+          : body;
+      };
+    })()` });
     await page.goto(server.url.href);
     const navButtons = 'aside nav[aria-label="Main navigation"] button';
     const inboxTabs = 'main [role="tab"]';
@@ -100,6 +110,39 @@ try {
     await page.pressEnter('input[aria-label="Search commands"]');
     await heading("Routines");
     await expectText(checkRow, "Paused");
+    const { triggers } = runtime.cards;
+    const at = (time: number) => `at:${new Date(time).toISOString()}`;
+    const hour = 3_600_000;
+    await page.eval(`void (Date.now = () => new Date().getTime() + ${26 * hour})`);
+    const now = Date.now();
+    const fired = triggers.add({ when: at(now - 60_000), note: "Already ran" });
+    const future = triggers.add({ when: at(now + 24 * hour), note: "Tomorrow's reminder" });
+    const expired = triggers.add({ when: at(now + hour), until: "1m", note: "Expired reminder" }, now - hour);
+    const paused = triggers.add({ when: at(now + hour), note: "Paused reminder" });
+    const pastPaused = triggers.add({ when: at(now - hour), note: "Past paused reminder" });
+    triggers.manage(paused.id, "pause");
+    triggers.manage(pastPaused.id, "pause");
+    await triggers.tick(async () => assert.fail("The check is paused"), (text) => text);
+    assert.equal(triggers.get(fired.id).state, "fired");
+    assert.equal(triggers.get(expired.id).state, "expired");
+    await expectText(routinesPage, "Paused reminder");
+    await expectText(routinesPage, "Tomorrow's reminder");
+    await expectText(`article[aria-labelledby="${future.id}-title"] dl time`, "Due now");
+    await expectText(`${eventRow} dl time`, "1 day ago");
+    await page.eval(`(() => {
+      window.holdBootstrapResponses = true;
+      Date.now = () => new Date().getTime() - ${2 * hour};
+      const elapsed = performance.now.bind(performance);
+      performance.now = () => elapsed() + ${2 * hour};
+    })()`);
+    await page.waitFor(`!${read(routinesPage)}.innerText.includes('Paused reminder')`, "Paused reminder disappears when elapsed time passes its schedule");
+    assert.equal(triggers.get(paused.id).state, "paused");
+    const { state, fires } = triggers.get(pastPaused.id);
+    assert.deepEqual({ state, fires }, { state: "paused", fires: 0 });
+    const bootstrap = await fetch(bootstrapUrl).then(response => response.json());
+    assert.deepEqual(bootstrap.triggers.map(({ id }: { id: string }) => id).sort(), [check.id, event.id, future.id, paused.id].sort());
+    assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('main article h2'), el => el.textContent)`), ["One time · UTC", "Check every 2 minutes", "When a merge lands"]);
+    await expectText(routinesPage, "Tomorrow's reminder");
     assert.deepEqual(page.errors, [], "Browser errors");
     console.log("PASS: Routines opens from the sidebar and command palette, shows live check and event triggers, fits a 320px phone, and is not an Inbox tab.");
   } finally {
