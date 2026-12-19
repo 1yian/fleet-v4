@@ -60,9 +60,9 @@ export function RoutinesView({ routines, clockOffset }: { routines: TriggerSumma
     return () => window.clearInterval(timer);
   }, []);
 
-  const now = clockOffset + performance.now();
+  const now = Date.now(), serverNow = clockOffset + performance.now();
   const ordered = routines
-    .filter(({ visibleUntil }) => visibleUntil === null || visibleUntil > now)
+    .filter(({ visibleUntil }) => visibleUntil === null || visibleUntil > serverNow)
     .sort((a, b) => a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
   const panel = <section aria-label="Routines" data-ready className="space-y-3">
     {ordered.length === 0 ? <div className="py-20 text-center space-y-2.5">

@@ -103,7 +103,7 @@ try {
     const { triggers } = runtime.cards;
     const at = (time: number) => `at:${new Date(time).toISOString()}`;
     const hour = 3_600_000;
-    await page.eval(`void (Date.now = () => new Date().getTime() + ${2 * hour})`);
+    await page.eval(`void (Date.now = () => new Date().getTime() + ${26 * hour})`);
     const now = Date.now();
     const fired = triggers.add({ when: at(now - 60_000), note: "Already ran" });
     const future = triggers.add({ when: at(now + 24 * hour), note: "Tomorrow's reminder" });
@@ -115,6 +115,8 @@ try {
     assert.equal(triggers.get(expired.id).state, "expired");
     await expectText(routinesPage, "Paused reminder");
     await expectText(routinesPage, "Tomorrow's reminder");
+    await expectText(`article[aria-labelledby="${future.id}-title"] dl time`, "Due now");
+    await expectText(`${eventRow} dl time`, "1 day ago");
     const bootstrapUrl = new URL("/api/bootstrap", server.url);
     await page.send("Network.setBlockedURLs", { urls: [bootstrapUrl.href, "https://fonts.googleapis.com/*", "https://fonts.gstatic.com/*"] });
     await page.eval(`(() => {
