@@ -40,10 +40,9 @@ async function isFleetPageOrigin(origin: string | null, url: URL, port: number |
   return (!!dns && origin === `https://${dns}`) || (direct && (url.hostname === dns || url.hostname === (route === "voice" ? host : host?.replace(/\.$/u, ""))));
 }
 
-function triggerSummaries(runtime: FleetRuntime) {
+function triggerSummaries(runtime: FleetRuntime, now: number) {
   const { triggers } = runtime.cards;
   const scrub = (text: string) => runtime.scrubber.scrubText(text);
-  const now = Date.now();
   return triggers.list().flatMap(({ id, owner, state, fires, errors, last, next, expires, spec }) => {
     const visibleUntil = spec.when.startsWith("at:") ? Math.min(next, expires ?? next) : null;
     if (visibleUntil !== null && (state === "fired" || state === "expired" || visibleUntil <= now)) return [];
@@ -161,10 +160,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/health$/u, () => json({ ok: true })],
     ["GET", /^\/api\/service-check$/u, async () => json(await runtime.checkLocalService())],
     ["GET", /^\/api\/bootstrap$/u, () => {
-      const config = runtime.configStore.get();
+      const config = runtime.configStore.get(), now = Date.now();
       return json({
-        config, inboxNow: Date.now(), pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
-        triggers: triggerSummaries(runtime), initiatives: runtime.cards.listInitiatives(), jev: runtime.decisions.getStats(),
+        config, inboxNow: now, pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
+        triggers: triggerSummaries(runtime, now), initiatives: runtime.cards.listInitiatives(), jev: runtime.decisions.getStats(),
         scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(),
         sourceSecrets: runtime.secretStore.listSourceMeta(config.sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(),
       });

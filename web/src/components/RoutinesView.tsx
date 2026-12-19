@@ -53,13 +53,14 @@ function RunTime({ time, now, next = false }: { time: number; now: number; next?
   </time>;
 }
 
-export function RoutinesView({ routines }: { routines: TriggerSummary[] }) {
-  const [now, setNow] = useState(Date.now);
+export function RoutinesView({ routines, clockOffset }: { routines: TriggerSummary[]; clockOffset: number }) {
+  const [, setTick] = useState(0);
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => setTick((tick) => tick + 1), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
+  const now = clockOffset + performance.now();
   const ordered = routines
     .filter(({ visibleUntil }) => visibleUntil === null || visibleUntil > now)
     .sort((a, b) => a.when.localeCompare(b.when) || a.id.localeCompare(b.id));
