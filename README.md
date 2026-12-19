@@ -121,7 +121,7 @@ fleet trigger show t-12345678
 - Use `at:2027-01-08T09:00`, `every:2h`, or `cron:` with a five-field expression. Wall-clock schedules default to UTC. Missed intervals coalesce. Triggers fire once unless given `--repeat`; bound repeats with `--max-fires N` or expire after a duration with `--until`.
 - Checks run as the selected host user (`--machine ID`, default local), in its home with a clean environment. Use trusted predicates without credentials. Exit 1 means not ready; other errors back off. With `--mode changed`, the first successful stdout sets a baseline. The default timeout is 30000 ms; override with `--timeout-ms`. Remote checks require Perl.
 - Events replay from a persisted cursor: `card.done`, `card.canceled`, `card.closed` (either), `card.held`, `card.failed`, and `merge.landed` (a merged worker report). Filter on exact `project=`, `holder=`, and `mate=` values.
-- Inspect watches in the sidebar. Use `fleet trigger show <id>` for recent results, and `pause`, `resume`, or `rm` to manage your watches. Paused event triggers skip events received while paused.
+- Open **Routines** in the sidebar to inspect watches. A **One time** (`at:`) routine is hidden once it fires, expires, or reaches its scheduled time, even if it is paused. Hiding it does not delete it. Use `fleet trigger show <id>` for recent results, and `pause`, `resume`, or `rm` to manage your watches. Paused event triggers skip events received while paused.
 
 ## Architecture
 
