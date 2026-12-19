@@ -9,7 +9,7 @@ print(page_info())
 PY
 ```
 
-Workers can also run `browser-use`. Their default Chrome is temporary and isolated on the worker machine. When a task requires Fleet's logins, add `--shared-browser` to `fleet card create --dispatch`, `fleet card dispatch` or `fleet card return` for that dispatch only. Do not copy cookies or CDP addresses. Only one driver at a time: if the browser is busy (including HTTP 409 from the CDP endpoint), leave the holder to finish. A worker's browser handback goes straight to that worker.
+Workers can also run `browser-use`. Their default Chrome is temporary and isolated on the worker machine. When a task requires Fleet's logins, add `--shared-browser` to `fleet card create --dispatch`, `fleet card dispatch` or `fleet card return` for that dispatch only. Do not copy cookies or CDP addresses. Shared workers can drive separate windows concurrently, but share the same live cookies and site storage. Coordinate account changes. Your own browser access waits for all shared workers to finish (HTTP 409 when busy). Only one Browser request can be open at a time. Captain takeover pauses all shared access; handback goes straight to the requesting driver.
 
 At a CAPTCHA, login, 2FA or other manual step, leave the tab visible and run this with a short, specific note (no secrets). It creates a live Browser card in the captain's Inbox. Use `CardEmbed` with the returned `cardId` in chat to show the preview and **Take over browser** button.
 

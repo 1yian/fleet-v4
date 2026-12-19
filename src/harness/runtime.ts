@@ -436,7 +436,7 @@ export class FleetRuntime {
     const firstMate = this.mateConversations.get("firstmate");
     if (firstMate !== undefined) this.bindMate(String(firstMate));
     beforeResume?.();
-    if (this.cards.browserLease()) void this.browser;
+    if (this.cards.browserLeases().length) void this.browser;
     await this.resumeWorkers();
     const retiredMates = [...this.mateConversations].filter(([mate]) => mate !== "firstmate");
     for (const [mate, id] of retiredMates) {

@@ -1,8 +1,12 @@
-const lockedMessage = "Captain is currently controlling the browser";
-type Transport = { base: string; begin: () => (confirmed: boolean) => void };
-type Bridge = { upstream: WebSocket; transport: Transport; pending: string[]; requests: Map<string, { method: string; finish: (confirmed: boolean) => void }>; client?: Bun.ServerWebSocket<Bridge> };
+import type { ChromeConnection, TargetInfo } from "./cdp.ts";
+import { TargetFilter, type TargetScope } from "./targets.ts";
 
-export function startProxy(ensure: () => Promise<Transport>, busy: () => string | undefined, follow: (id: string) => void, created?: (id: string) => void) {
+const lockedMessage = "Captain is currently controlling the browser";
+const windowParams = (url: string) => ({ url, newWindow: true, background: true });
+type Transport = { cdp: ChromeConnection; begin: () => (confirmed: boolean) => void };
+type Bridge = { upstream: WebSocket; transport: Transport; filter?: TargetFilter; pending: string[]; requests: Map<string, { method: string; finish: (confirmed: boolean) => void }>; client?: Bun.ServerWebSocket<Bridge> };
+
+export function startProxy(ensure: () => Promise<Transport>, busy: () => string | undefined, follow: (id: string) => void, scope?: TargetScope) {
   const prefix = `/flt_${crypto.randomUUID()}`;
   const connections = new Set<Bridge>();
   let http = 0, paused = false, stopped = false;
@@ -30,10 +34,12 @@ export function startProxy(ensure: () => Promise<Transport>, busy: () => string 
     const { upstream, pending, requests, client } = bridge;
     if (!client || client.readyState !== WebSocket.OPEN) return;
     try {
-      const { method, id, sessionId, params } = JSON.parse(text);
+      const command = JSON.parse(text);
+      const { method, id, sessionId, params } = command;
       const key = JSON.stringify([sessionId ?? "", id]);
       if (typeof method !== "string" || !Number.isSafeInteger(id) || requests.has(key)) return client.close(1008);
-      const message = denied() || (method === "Target.sendMessageToTarget" ? "Use flattened CDP sessions" : undefined);
+      const message = denied() || (method === "Target.sendMessageToTarget" ? "Use flattened CDP sessions" : undefined)
+        || (bridge.filter && !bridge.filter.allows(command) ? "Outside your browser lease" : undefined);
       if (message) {
         client.send(JSON.stringify({ id, sessionId, error: { code: -32000, message } }));
         return;
@@ -41,8 +47,8 @@ export function startProxy(ensure: () => Promise<Transport>, busy: () => string 
       if (upstream.readyState === WebSocket.CONNECTING) { pending.push(text); return; }
       if (upstream.readyState !== WebSocket.OPEN) return client.close(1011);
       requests.set(key, { method, finish: bridge.transport.begin() });
-      upstream.send(text);
-      if ((method === "Target.attachToTarget" || method === "Target.activateTarget") && typeof params?.targetId === "string") follow(params.targetId);
+      upstream.send(scope && method === "Target.createTarget" ? JSON.stringify({ ...command, params: windowParams(params?.url ?? "about:blank") }) : text);
+      if ((method === "Target.attachToTarget" || method === "Target.activateTarget") && typeof params?.targetId === "string" && (!scope || scope.owns(params.targetId))) follow(params.targetId);
     } catch { client.close(1008); }
   }
 
@@ -57,28 +63,44 @@ export function startProxy(ensure: () => Promise<Transport>, busy: () => string 
       if (!ws && !/^\/json(?:\/(?:version|list|protocol|new|(?:close|activate)\/[\w-]+)?)?$/u.test(pathname)) return new Response(null, { status: 404 });
       const conflict = denied();
       if (conflict) return new Response(conflict, { status: 409 });
+      const targetId = /^\/(?:devtools\/page|json\/(?:close|activate))\/([\w-]+)$/u.exec(pathname)?.[1];
+      if (scope && targetId && !scope.owns(targetId)) return new Response("Outside your browser lease", { status: 403 });
       http++;
       let finish: ((confirmed: boolean) => void) | undefined;
       try {
         const transport = await ensure();
-        const { base } = transport;
+        const { base } = transport.cdp;
         const conflict = denied();
         if (conflict) return new Response(conflict, { status: 409 });
         if (ws) {
           const upstream = new WebSocket(base.replace(/^http:/u, "ws:") + pathname);
-          if (listener.upgrade(req, { data: { upstream, transport, pending: [], requests: new Map() } })) return;
+          const filter = scope && new TargetFilter(scope, !!targetId);
+          if (listener.upgrade(req, { data: { upstream, transport, filter, pending: [], requests: new Map() } })) return;
           upstream.close();
           return new Response(null, { status: 400 });
         }
-        const mutates = /^\/json\/(?:new|close|activate)/u.test(pathname);
+        let created: string | undefined;
+        if (scope && pathname === "/json/new") {
+          if (req.method !== "PUT") return new Response("Use PUT", { status: 405 });
+          const url = decodeURIComponent(search.slice(1)) || "about:blank";
+          finish = transport.begin();
+          const result = await transport.cdp.send<{ targetId: string }>("Target.createTarget", windowParams(url));
+          finish(true);
+          finish = undefined;
+          created = result.targetId;
+          scope.created(created);
+        }
+        const mutates = !created && /^\/json\/(?:new|close|activate)/u.test(pathname);
         if (mutates) finish = transport.begin();
-        const res = await fetch(base + pathname + search, { method: req.method, signal: mutates ? undefined : AbortSignal.timeout(5_000) });
+        const res = await fetch(base + (created ? "/json/list" : pathname + search), { method: created ? "GET" : req.method, signal: mutates ? undefined : AbortSignal.timeout(5_000) });
         let body = await res.text();
         finish?.(true);
         finish = undefined;
-        if (created && pathname === "/json/new" && res.ok) created(JSON.parse(body).id);
+        if (res.ok && targetId && pathname.startsWith("/json/activate/")) follow(targetId);
         if (res.ok && pathname !== "/json/protocol" && !/^\/json\/(close|activate)\//u.test(pathname)) {
-          const data = JSON.parse(body);
+          let data = JSON.parse(body);
+          if (scope && Array.isArray(data)) data = data.filter(target => scope.owns(target.id));
+          if (created) data = data.find((target: { id: string }) => target.id === created);
           for (const target of Array.isArray(data) ? data : [data]) {
             if (typeof target.webSocketDebuggerUrl === "string") target.webSocketDebuggerUrl = `ws://${host}${prefix}${new URL(target.webSocketDebuggerUrl).pathname}`;
             delete target.devtoolsFrontendUrl;
@@ -105,11 +127,18 @@ export function startProxy(ensure: () => Promise<Transport>, busy: () => string 
         connections.add(bridge);
         upstream.onopen = () => { for (const msg of pending.splice(0)) forward(bridge, msg); };
         upstream.onmessage = ({ data }) => {
-          const text = String(data);
-          const { id, sessionId, result } = JSON.parse(text);
+          let text = String(data);
+          const message = JSON.parse(text);
+          const { id, sessionId, result } = message;
           const key = JSON.stringify([sessionId ?? "", id]);
           const request = requests.get(key);
-          if (request?.method === "Target.createTarget" && result?.targetId) created?.(result.targetId);
+          const { filter } = bridge;
+          if (filter && id === undefined && !filter.accepts(message)) return;
+          if (request?.method === "Target.createTarget" && result?.targetId) scope?.created(result.targetId);
+          if (filter && request?.method === "Target.getTargets" && result) {
+            result.targetInfos = result.targetInfos.filter((t: TargetInfo) => filter.owns(t.targetId));
+            text = JSON.stringify(message);
+          }
           requests.delete(key);
           request?.finish(true);
           bridge.client?.send(text);
@@ -132,6 +161,12 @@ export function startProxy(ensure: () => Promise<Transport>, busy: () => string 
     port: server.port!,
     env: { BU_CDP_URL: `http://127.0.0.1:${server.port}${prefix}`, BU_NAME: `fleet-${server.port}` },
     active, pause,
+    reveal(id: string) {
+      for (const bridge of connections) {
+        const event = bridge.filter?.reveal(id);
+        if (event) bridge.client?.send(JSON.stringify(event));
+      }
+    },
     resume() { paused = false; },
     stop() {
       stopped = true;

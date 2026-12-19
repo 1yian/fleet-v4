@@ -60,13 +60,15 @@ def configure(window, bounds):
 
 
 def narrow():
+    found = False
     for window, bounds in windows():
         if bounds.width >= 500 and (window.get_wm_class() or ('',))[0].startswith('google-chrome ('):
             if window.get_full_property(original_bounds, Xatom.STRING) is None:
                 window.change_property(original_bounds, Xatom.STRING, 8, json.dumps(geometry(bounds)).encode())
             configure(window, [0, 0, 500, 900])
-            return
-    raise RuntimeError('No Chrome window')
+            found = True
+    if not found:
+        raise RuntimeError('No Chrome window')
 
 
 def restore():

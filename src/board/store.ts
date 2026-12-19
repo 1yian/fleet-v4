@@ -849,17 +849,27 @@ export class CardStore {
 
   resurfaceExpiredSnoozes = (): Card[] => (this.db.query("SELECT id FROM cards WHERE state = 'held' AND snooze_until IS NOT NULL AND snooze_until <= ?").all(Date.now()) as Array<{ id: string }>).map((r) => this.unsnooze(r.id)).filter((c): c is Card => c !== null);
 
-  browserLease() {
-    const row = this.db.query("SELECT id, browser_tabs_json FROM cards WHERE browser_tabs_json IS NOT NULL").get() as { id: string; browser_tabs_json: string } | null;
-    if (row) return { cardId: row.id, tabs: new Set<string>(JSON.parse(row.browser_tabs_json)) };
+  browserLeases() {
+    const rows = this.db.query("SELECT id, browser_tabs_json FROM cards WHERE browser_tabs_json IS NOT NULL").all() as { id: string; browser_tabs_json: string }[];
+    return rows.map(row => {
+      const saved = JSON.parse(row.browser_tabs_json) as string[] | { tabs: string[]; grants: string[]; active?: string };
+      const { tabs, grants, active } = Array.isArray(saved) ? { tabs: saved, grants: [], active: saved.at(-1) } : saved;
+      return { cardId: row.id, tabs: new Set(tabs), grants: new Set<string>(grants), active };
+    });
   }
 
-  saveBrowserTabs(id: string, tabs?: Set<string>) {
-    this.db.query("UPDATE cards SET browser_tabs_json = ? WHERE id = ?").run(tabs ? JSON.stringify([...tabs]) : null, id);
+  saveBrowserTabs(id: string, lease?: { tabs: Set<string>; grants: Set<string>; active?: string }) {
+    const saved = lease && { tabs: [...lease.tabs], grants: [...lease.grants], active: lease.active };
+    this.db.query("UPDATE cards SET browser_tabs_json = ? WHERE id = ?").run(saved ? JSON.stringify(saved) : null, id);
+  }
+
+  browserHandoffOwner(task: Card) {
+    if (task.cardUi?.browserWorkerId) return this.get(task.cardUi.browserWorkerId);
+    return this.listDependents(task.id).find(card => card.sharedBrowser);
   }
 
   pendingBrowserHandoff(card: Card) {
-    return card.sharedBrowser && card.needs.map(id => this.get(id)).find(task => task?.state === "held" && task.cardUi?.browserHandoff);
+    return card.sharedBrowser && card.needs.map(id => this.get(id)).find(task => task?.state === "held" && task.cardUi?.browserHandoff && this.browserHandoffOwner(task)?.id === card.id);
   }
 
   requestBrowserHandoff(note: string, workerId?: string) {
@@ -867,7 +877,7 @@ export class CardStore {
       const owner = workerId ? `card ${cardLabel(workerId)}` : "First Mate";
       const handoff = this.create({
         mate: "firstmate", holder: "captain", title: `Take over ${owner}’s browser`, body: note,
-        cardUi: { browserHandoff: "requested", uiState: {} },
+        cardUi: { browserHandoff: "requested", browserWorkerId: workerId, uiState: {} },
       });
       if (workerId) this.addNeeds(workerId, [handoff.id]);
       return handoff;
@@ -906,8 +916,7 @@ export class CardStore {
       const card = this.get(id);
       if (!card) return null;
       if (card.cardUi?.browserHandoff) {
-        const owner = this.browserLease()?.cardId;
-        const worker = owner && this.get(owner);
+        const worker = this.browserHandoffOwner(card);
         if (worker && (worker.state === "running" || worker.state === "waiting") && worker.needs.includes(id)) {
           this.addEntry(worker.id, { by: "system:browser", kind: "status", text: `First Mate closed the browser request (${cardLabel(id)}): ${result}. Check the page and resume the task.`, meta: { epoch: worker.epoch + 1 } });
         }
@@ -933,7 +942,7 @@ export class CardStore {
       const card = this.get(id)!;
       this.emit("card.canceled", id, { card, reason });
       const impactedDependents: Card[] = [];
-      const owner = target.cardUi?.browserHandoff && this.browserLease()?.cardId;
+      const owner = target.cardUi?.browserHandoff && this.browserHandoffOwner(target)?.id;
       for (const dep of this.listDependents(id)) {
         if (owner === dep.id) {
           this.patchCard(dep.id, { needs_json: JSON.stringify(dep.needs.filter(need => need !== id)) });

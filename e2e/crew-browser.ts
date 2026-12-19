@@ -126,7 +126,7 @@ try {
   const mateOrigin = new URL(runtime.browser.env.BU_CDP_URL).origin;
   assert.equal((await fetch(`${mateOrigin}/json/version`)).status, 403);
   const seedGate = gate("seed");
-  const seed = mate("Seed journal", `${cli(`new_tab("${target}/Original")\njs('document.cookie="journal=signed-in;path=/"')\nprint(page_info())`)}\n${seedGate.command}`);
+  const seed = mate("Seed journal", `${cli(`new_tab("${target}/Original")\njs('document.cookie="journal=signed-in;path=/"')\nprint(page_info())\ncdp("Runtime.evaluate", expression='void window.open("${target}/Popup")', userGesture=True)`)}\n${seedGate.command}`);
   await seedGate.entered;
   const mateContention = await worker("While mate drives", cli("print(page_info())"), true);
   seedGate.open();
@@ -136,7 +136,7 @@ try {
   assert.match(seeded, /Original/);
   assert.match(mateContention, /Browser busy: First Mate is driving/);
   await page.goto(`${base}/#browser`);
-  const original = await waitForBrowserTab({ url: `${target}/Original` });
+  await waitForBrowserTab({ url: `${target}/Original` });
   const finish = gate("finish");
   const isolated = (key: string) => worker(key, `${cli(`import os\nnew_tab("${target}/${key}")\nassert not js("document.cookie")\njs('document.cookie="owner=${key};path=/"')\nprint(os.environ["BH_RUNTIME_DIR"])`)}\n${cli(`new_tab("${target}/${key}-again")\nprint(js("document.cookie"))`)}\n${handoff}`, false, `${finish.command}; ${report}`);
   const [a, b] = await Promise.all([isolated("Alpine"), isolated("Aspen")]);
@@ -192,23 +192,68 @@ try {
       await fetch(${JSON.stringify(`${target}/driver-revoked`)});
     };
   `)}`;
-  const shared = await worker("Shared", cli(`switch_tab("${original}", activate=True)\ncdp("Runtime.evaluate", expression='void window.open("${target}/Popup")', userGesture=True)\nnew_tab("${target}/Shared")\nprint(js("document.cookie"))\ncdp("Runtime.evaluate", expression='void window.open("${target}/OwnedChild")', userGesture=True)`), true, `${prompt} && ${done.command} && ${report}`);
+  const startPrompt = gate("start-prompt");
+  const holdCommand = cli(`assert cdp("Runtime.evaluate", expression='fetch("/start-prompt").then(r=>r.ok)', awaitPromise=True, _response_timeout=45)["result"]["value"]`);
+  const windowId = 'print("window:", cdp("Browser.getWindowForTarget", targetId=current_tab()["targetId"])["windowId"])';
+  const shared = await worker("Shared", cli(`new_tab("${target}/Shared")\nprint(js("document.cookie"))\n${windowId}\ncdp("Runtime.evaluate", expression='void window.open("${target}/OwnedChild")', userGesture=True)`), true, `set -e\n${holdCommand}\n${prompt} && ${done.command} && ${report}`);
   console.log("Shared lease owner output:", shared.trim().slice(-1200));
   assert.match(shared, /journal=signed-in/);
   await tab("Popup").waitFor();
   await tab("OwnedChild").waitFor();
-  const contender = await worker("Contender", cli('print(page_info())'), true);
-  console.log("Second shared worker:", contender.trim());
-  assert.match(contender, /Browser busy: leased by card/);
-  const mateDuringLease = await mate("Challenge lease", 'curl -sS "$BU_CDP_URL/json/version"');
-  console.log("First Mate during worker lease:", mateDuringLease.trim());
-  assert.match(mateDuringLease, /Browser busy: leased by card/);
   const deadline = async <T>(promise: Promise<T>, message: string, ms = 25_000) => {
     const timeout = Promise.withResolvers<never>();
     const timer = setTimeout(() => timeout.reject(Error(message)), ms);
     try { return await Promise.race([promise, timeout.promise]); }
     finally { clearTimeout(timer); }
   };
+  await deadline(startPrompt.entered, "First worker did not leave a browser command in flight");
+  const foreign = await waitForBrowserTab({ url: `${target}/Shared` });
+  const probe = `bun -e ${shellQuote(`
+    const { BU_CDP_URL: proxy } = await fetch(process.env.FLEET_API_URL + "/api/browser/connect", {
+      method: "POST", headers: { Authorization: "Bearer " + process.env.FLEET_AXI_TOKEN, "Content-Type": "application/json" }, body: "{}",
+    }).then(r => r.json());
+    const own = await fetch(proxy + "/json/list").then(r => r.json());
+    if (own.length !== 1 || !own[0].url.endsWith("/Contender")) throw Error("Wrong HTTP discovery");
+    for (const path of ["close", "activate"]) {
+      if ((await fetch(proxy + "/json/" + path + "/${foreign}")).status !== 403) throw Error("Cross-worker " + path);
+    }
+    await new Promise((resolve, reject) => {
+      const other = new WebSocket(own[0].webSocketDebuggerUrl.replace(own[0].id, "${foreign}"));
+      other.onopen = () => reject(Error("Connected to a foreign page"));
+      other.onclose = resolve;
+    });
+    const extra = await fetch(proxy + "/json/new", { method: "PUT" }).then(r => r.json());
+    if (!extra.id || !(await fetch(proxy + "/json/close/" + extra.id)).ok) throw Error("Own HTTP tab creation failed");
+    const version = await fetch(proxy + "/json/version").then(r => r.json());
+    const ws = new WebSocket(version.webSocketDebuggerUrl);
+    const seen = [];
+    const calls = ["Target.setDiscoverTargets", "Target.attachToTarget", "Target.getTargetInfo", "Target.closeTarget", "Target.activateTarget", "Target.setAutoAttach", "Target.attachToBrowserTarget", "Browser.close"];
+    ws.onopen = () => calls.forEach((method, id) => ws.send(JSON.stringify({ id, method, params: id === 0 ? { discover: true } : { targetId: "${foreign}", flatten: true } })));
+    let replies = 0;
+    ws.onmessage = ({ data }) => {
+      const msg = JSON.parse(data);
+      if (msg.method === "Target.targetCreated") seen.push(msg.params.targetInfo.targetId);
+      if (msg.id === undefined) return;
+      if (msg.id === 0 ? msg.error : msg.error?.message !== "Outside your browser lease") throw Error("Unexpected " + calls[msg.id]);
+      if (++replies === calls.length) {
+        if (seen.length !== 1 || seen[0] !== own[0].id) throw Error("Wrong events");
+        console.log("Scoped discovery and commands verified");
+        ws.close();
+      }
+    };
+  `)}`;
+  const contender = await worker("Contender", `${cli(`new_tab("${target}/Contender")\n${windowId}\nprint(js("document.cookie"))\nprint(list_tabs())`)}\n${probe}`, true);
+  console.log("Second shared worker:", contender.trim());
+  assert.match(contender, /journal=signed-in/);
+  assert.match(contender, /Scoped discovery and commands verified/);
+  assert.doesNotMatch(contender, /Shared|OwnedChild|Original/);
+  assert.notEqual(shared.match(/window: (\d+)/)![1], contender.match(/window: (\d+)/)![1]);
+  await tab("Contender").waitFor({ state: "detached" });
+  await tab("OwnedChild").waitFor();
+  startPrompt.open();
+  const mateDuringLease = await mate("Challenge lease", 'curl -sS "$BU_CDP_URL/json/version"');
+  console.log("First Mate during worker lease:", mateDuringLease.trim());
+  assert.match(mateDuringLease, /Browser busy: leased by card/);
   await deadline(modal.entered, "Chrome did not open the native dialog");
   await button("Take control").click();
   await page.getByText("You have control").waitFor({ timeout: 8_000 });
@@ -312,6 +357,22 @@ try {
   assert.equal(dispatched.exitCode, 0, dispatched.stdout);
   assert.match(await retry, /resumed/);
   console.log("PASS: redispatch refused during handoff; Stop removed only the browser prerequisite and the same card ran again");
+  const during = gate("during-preview"), control = gate("captain-control"), blocked = gate("blocked"), returned = gate("returned");
+  const parallel = await worker("Parallel", cli(`new_tab("${target}/Parallel")\n${windowId}\nprint(js("document.cookie"))`), true, `set -e
+${during.command}
+${cli(`activate_tab(current_tab())\nassert len(list_tabs()) == 1\njs('document.title="Parallel active"')`)}
+${handoff} | grep -q 'http=409'
+${control.command}
+if output=$(${cli("print(list_tabs())")}
+); then exit 1; fi
+echo "$output" | grep -q 'Captain is currently controlling the browser'
+${blocked.command}
+${cli(`tabs = list_tabs()\nassert len(tabs) == 1 and tabs[0]["url"].endswith("/Parallel")\nswitch_tab(tabs[0])\nassert 'journal=ui-signed-in' in js("document.cookie")\njs('document.title="Parallel resumed"')`)}
+${returned.command}
+${report}`);
+  assert.match(parallel, /journal=signed-in/);
+  assert.equal(card("Parallel").host, local.id);
+  await deadline(during.entered, "Local worker did not keep its lease");
   const peer = { ...local, id: "remote", sshTarget, label: sshTarget, fleetHome: dir };
   assert((await bootstrapRemoteHost(peer)).shimsInstalled);
   remote(initRepo(`${dir}/demo`));
@@ -323,8 +384,11 @@ try {
   assert.match(birch, /owner=Birch/);
   assert.match(birch, /http=403/);
   const pause = gate("pause"), beforeTake = gate("before-take");
-  const pendingDrive = cli('js(\'document.title="Worker still driving"\')');
-  const remoteOut = await worker("Remote", cli(`new_tab("${target}/Remote")\nactivate_tab(current_tab())\nprint(js("document.cookie"))`), true, `${pause.command}; ${handoff}\n${pendingDrive}\n${beforeTake.command}`);
+  const pendingDrive = cli('js(\'document.title="Worker still driving"; document.onkeydown=e=>{if(e.key==="r")document.title="Remote focused"}\')');
+  const remoteOut = await worker("Remote", cli(`new_tab("${target}/Remote")\nactivate_tab(current_tab())\n${windowId}\nprint(js("document.cookie"))\nprint(list_tabs())`), true, `${pause.command}; ${handoff}\n${pendingDrive}\n${beforeTake.command}`);
+  runtime.configStore.update({ hosts: [local, peer] });
+  assert.notEqual(parallel.match(/window: (\d+)/)![1], remoteOut.match(/window: (\d+)/)![1]);
+  assert.doesNotMatch(remoteOut, /Parallel|Original/);
   console.log("SSH shared lease owner output:", remoteOut.trim().slice(0, 1400));
   assert.match(remoteOut, /journal=signed-in/);
   const owner = card("Remote");
@@ -340,6 +404,10 @@ try {
   await deadline(beforeTake.entered, "Worker did not continue after requesting help");
   await tab("Worker still driving").waitFor();
   assert.equal(card("Remote").state, "running");
+  during.open();
+  await deadline(control.entered, "Competing request was not refused");
+  await tab("Parallel active").waitFor();
+  assert.equal(await page.getByLabel("Address").inputValue(), `${target}/Remote`);
   await page.screenshot({ path: join(shots, "handoff-pending.png"), timeout: 5000 });
   const [handoffTask] = runtime.cards.list({ holder: "captain", state: "held" }).filter(c => c.cardUi?.browserHandoff);
   assert(handoffTask);
@@ -359,6 +427,8 @@ try {
   await row.getByRole("button", { name: "Take over browser" }).click();
   await page.getByText("You have control").waitFor();
   beforeTake.open();
+  control.open();
+  await deadline(blocked.entered, "Local shared driver was not fenced");
   const wrongClose = await runtime.executeAxi(operator, ["card", "close", handoffTask.id, "--result", "Signed in"]);
   assert.notEqual(wrongClose.exitCode, 0);
   assert.match(wrongClose.stdout, /Done \(hand back\)/);
@@ -366,7 +436,13 @@ try {
   assert.equal(runtime.cards.get(handoffTask.id)?.state, "held");
   assert.equal(card("Remote").state, "waiting");
   await page.waitForFunction(() => document.querySelector("canvas:not(.hidden)") instanceof HTMLCanvasElement && document.querySelector<HTMLCanvasElement>("canvas:not(.hidden)")?.width === 1440);
+  await page.getByTitle("Phone viewport").click();
+  await page.waitForFunction(() => document.querySelector("canvas")?.width === 500);
+  await page.getByTitle("Desktop viewport").click();
+  await page.waitForFunction(() => document.querySelector("canvas")?.width === 1440);
   await page.getByLabel("Live browser").focus();
+  await page.keyboard.press("r");
+  await waitForBrowserTab({ title: "Remote focused" });
   await page.keyboard.press("Control+t");
   await page.keyboard.type(`${target}/Captain`, { delay: 25 });
   await page.keyboard.press("Enter");
@@ -386,9 +462,16 @@ try {
   assert.match(resumed, /journal=ui-signed-in/);
   await tab("AfterHandback").waitFor();
   afterPopup.open();
-  await page.getByText("First Mate driving").waitFor();
   await tab("AfterHandback").waitFor({ state: "detached" });
-  await tab("Worker still driving").waitFor({ state: "detached" });
+  assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 409);
+  blocked.open();
+  await deadline(returned.entered, "Local worker did not recover its own tab with the captain's session");
+  await tab("Parallel resumed").waitFor();
+  returned.open();
+  await page.getByText("First Mate driving").waitFor();
+  await tab("Parallel resumed").waitFor({ state: "detached" });
+  console.log("PASS: simultaneous local and SSH windows shared live login, only the requesting window previewed, takeover fenced both, each resumed and cleaned up separately");
+  await tab("Remote focused").waitFor({ state: "detached" });
   await tab("Shared").waitFor({ state: "detached" });
   await tab("Original").waitFor();
   await tab("Captain signed in").waitFor();
@@ -398,8 +481,9 @@ try {
   console.log("PASS: SSH shared browser-use, worker paused, handback woke same conversation on captain-created tab, only worker tabs including post-handback popup closed");
   const instance = () => JSON.parse(remote(`curl -fsS http://127.0.0.1:${port}/json/version`, chromeHost)).webSocketDebuggerUrl;
   const originalInstance = instance();
+  runtime.configStore.update({ hosts: [{ ...local, enabled: false }, peer] });
   const lost = gate("lost");
-  const tunnel = worker("Transport loss", cli(`switch_tab("${original}", activate=True)\ncdp("Runtime.evaluate", expression='fetch("/lost").then(() => true)', awaitPromise=True)`), true);
+  const tunnel = worker("Transport loss", cli(`new_tab("${target}/Loss")\ncdp("Runtime.evaluate", expression='fetch("/lost").then(() => true)', awaitPromise=True)`), true);
   await deadline(lost.entered, "Expected a pending browser command");
   const pid = Number(execFileSync("pgrep", ["-P", String(process.pid), "-f", `127.0.0.1:[0-9]+:127.0.0.1:${port} `], { encoding: "utf8" }));
   assert(Number.isSafeInteger(pid) && pid > 1);
