@@ -891,7 +891,10 @@ export class CardStore {
         mate: "firstmate", holder: "captain", title: browserHandoffTitle(workerId), body: note,
         cardUi: { browserHandoff: "requested", browserWorkerId: workerId ?? null, uiState: {} },
       });
-      if (workerId) this.addNeeds(workerId, [handoff.id]);
+      if (workerId) {
+        this.addNeeds(workerId, [handoff.id]);
+        this.enqueueSystemWake("firstmate", "browser.requested", `Browser request ${cardLabel(handoff.id)} from card ${cardLabel(workerId)} is already in the captain's Inbox and inline chat. Do not embed it again. Wait for the captain unless help is needed.`, { cardId: handoff.id }, { terminal: true });
+      }
       return handoff;
     })();
   }

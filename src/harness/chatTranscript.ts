@@ -12,4 +12,6 @@ export function chatCopyText(m: ChatMessage, withState = true): string {
   return parts.map(({ text, state: partState }) => m.role === "assistant" && isOpenUiProgram(text) ? openUiText(text, partState) || text : text).join("\n\n");
 }
 
+export const browserHandoffMessageId = (cardId: string) => `browser-${cardId}`;
+
 export const isBackgroundMessage = (m: ChatMessage) => !!m.fleetWake || (m.role === "assistant" && !chatCopyText(m).trim() && !m.ui?.openui && !m.turnContent?.some((b) => b.type === "visual"));

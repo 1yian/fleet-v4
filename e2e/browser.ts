@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
@@ -56,8 +56,7 @@ const runtime = await createFleetInstance({
       }
       if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: step.command })], { stopReason: "toolUse" });
       step.done.resolve(lastToolResult);
-      const request = lastToolResult.match(/"cardId":"(c-\d+)"/u);
-      return fauxAssistantMessage([fauxText(request ? `root = Col([CardEmbed("${request[1]}")])` : "Done.")]);
+      return fauxAssistantMessage("Done.");
     },
   }),
 });

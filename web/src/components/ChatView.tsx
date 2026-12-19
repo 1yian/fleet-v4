@@ -13,13 +13,13 @@ import { useComposerDraft } from "../composerDrafts.ts";
 import { cardPreview } from "../../../src/board/snapshot.ts";
 import { useCardDetail } from "../useCardDetail.ts";
 import { CardDialog } from "./CardDialog.tsx";
-import { BrowserCard } from "./BrowserCard.tsx";
+import { BrowserCard, pendingBrowserHandoff } from "./BrowserCard.tsx";
 import type { Card, CardSnapshot, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { CardHeading, CardRefreshNotice, DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot, WorkingSignal } from "./ui.tsx";
-import { chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
+import { browserHandoffMessageId, chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
 
 interface ChatProps {
   mateId: string; mateName: string; messages: ChatMessage[]; cards?: CardSnapshot[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
@@ -404,12 +404,16 @@ export function ChatView(p: ChatProps) {
   }, [optimistic, storedDone]);
   const decisions = inlineItems ?? noDecisions;
   const worker = p.worker === true;
-  const openUiHost = useMemo(() => ({
-    card: (id: string) => {
+  const embedCard = useMemo(() => {
+    const chatIds = new Set(delivered.map(messageKey));
+    return (id: string, rowId: string) => {
       const card = cards?.find((candidate) => candidate.id === id);
-      return card ? <ChatCard key={id} card={card} onOpen={setOpenId} /> : null;
-    },
-  }), [cards]);
+      if (!card) return null;
+      const canonical = browserHandoffMessageId(id);
+      if (pendingBrowserHandoff(card) && rowId !== canonical && chatIds.has(canonical)) return null;
+      return <ChatCard key={id} card={card} onOpen={setOpenId} />;
+    };
+  }, [cards, delivered]);
   const isEmpty = delivered.length === 0 && pending.length === 0 && !active && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
   initialTail.current ??= messages.findLast((msg) => !isPendingDelivery(msg))?.id;
   const { hasEarlier, onEarlier, historyHead } = p;
@@ -560,7 +564,7 @@ export function ChatView(p: ChatProps) {
     onCancel: async () => stopChat?.(),
   });
   const composer = <ChatComposer key={composerKey} composer={draftComposer} runtime={runtime} label={p.composerLabel ?? "Message " + p.mateName} busy={busy} submit={submitDraft} sendVoice={(text) => submitDraft(text, "voice")} notice={sendError} />;
-  return <AssistantRuntimeProvider runtime={runtime}><FleetOpenUiHost.Provider value={worker ? {} : openUiHost}><ThreadPrimitive.Root {...(canCompose && attachmentEvents(draftComposer.upload))} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
+  return <AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root {...(canCompose && attachmentEvents(draftComposer.upload))} ref={chatRef} className="fleet-chat @container relative flex flex-col h-full min-w-0">
     {p.header ? p.header(scrolled) : (
       <header className={`h-14 shrink-0 px-4 sm:px-7 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
         <div className="flex items-center gap-2 min-w-0">
@@ -593,7 +597,9 @@ export function ChatView(p: ChatProps) {
         <div ref={contentRef} className="fleet-transcript mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
           <ActivityTranscript key={streamKey}>
-            <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">{rowById.get(message.id)?.element}</MessagePrimitive.Root>}</ThreadPrimitive.Messages>
+            <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">
+              <FleetOpenUiHost.Provider value={worker ? {} : { card: (id) => embedCard(id, message.id) }}>{rowById.get(message.id)?.element}</FleetOpenUiHost.Provider>
+            </MessagePrimitive.Root>}</ThreadPrimitive.Messages>
           </ActivityTranscript>
           <div className="h-1" />
         </div>
@@ -606,7 +612,7 @@ export function ChatView(p: ChatProps) {
       </div>}
       {onSend && isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
     </div>
-  </ThreadPrimitive.Root></FleetOpenUiHost.Provider>
+  </ThreadPrimitive.Root>
     {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <ChatCardDialog key={openCard.id} snapshot={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={() => { setFollowSubmission(true); return onCardRefresh(); }} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}
   </AssistantRuntimeProvider>;
 }

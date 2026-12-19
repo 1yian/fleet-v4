@@ -46,7 +46,7 @@ import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
-import { chatCopyText } from "./chatTranscript.ts";
+import { browserHandoffMessageId, chatCopyText } from "./chatTranscript.ts";
 import { loadMateExtensions } from "./mateExtensions.ts";
 import { turnTranscript, ChatLog, ChatTurnActivity, ChatTurnStream, checkpointWorktree, fixedReplyId, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
 
@@ -349,6 +349,9 @@ export class FleetRuntime {
 
   async start(beforeResume?: () => void, claims: "automatic" | "manual" = "automatic"): Promise<void> {
     this.chatLog.migrateFirstMate();
+    for (const card of this.cards.list({ mate: "firstmate", state: "held", holder: "captain" })) {
+      if (card.cardUi?.browserHandoff) this.surfaceBrowserHandoff(card.id);
+    }
     for (const repo of this.configStore.get().repos) {
       const home = this.homeHost(repo);
       if (!home.sshTarget && this.configStore.isManagedRepo(repo)) await protectManagedCheckout(home, repo.path);
@@ -822,6 +825,13 @@ export class FleetRuntime {
       return row;
     }
   }
+  surfaceBrowserHandoff(cardId: string) {
+    const mateId = "firstmate", id = browserHandoffMessageId(cardId);
+    if (this.getChatHistory(mateId).some(message => message.id === id)) return;
+    const text = `root = Col([CardEmbed("${cardLabel(cardId)}")])`;
+    this.appendChatMessage(mateId, { id, mateId, role: "assistant", text, ts: this.nextChatTs(mateId) });
+  }
+
   private nextChatTs(mateId: string) {
     const max = this.getChatHistory(mateId).reduce((m, r) => (r.ts > m ? r.ts : m), 0);
     return Math.max(Date.now(), max + 1);

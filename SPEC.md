@@ -61,7 +61,7 @@ Skipped entries are unavailable for lookup, injection, or redaction. Re-enter an
 
 ### 5. Jev Decision Layer & Full-Context Wake Screening
 - Default classifier: `jev-latest` (TypeSafe System One), with automatic fallback to large-context OpenCode classifiers (`google/gemini-decision-1`, `openai/gpt-6-luna-decisions`) and finally routed LLM closed-set fallback.
-- Terminal handoffs (captain replies, worker `ready-to-merge`/`regressed`/`done`/`blocked`/`needs-decision`/`failed`/`stopped`, Dreamer alerts) always wake First Mate.
+- Terminal handoffs (captain replies, worker `ready-to-merge`/`regressed`/`done`/`blocked`/`needs-decision`/`failed`/`stopped`, new worker browser requests, Dreamer alerts) always wake First Mate.
 - Routine/background wakes (`merged`, `worker.no_progress`, etc.) are screened by Jev with the mate's full live OptChat view, recent verbatim messages, and open cards (`wake` | `ignore` | `unclear`, failing open to `wake`).
 - A periodic stale-held-card sweep asks Jev whether a held card was dropped or is intentionally waiting, resurfacing dropped balls automatically.
 
