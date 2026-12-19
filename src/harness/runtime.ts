@@ -46,7 +46,7 @@ import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics
 import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
-import { chatCopyText, chatEmbedsCard } from "./chatTranscript.ts";
+import { browserHandoffMessageId, chatCopyText } from "./chatTranscript.ts";
 import { loadMateExtensions } from "./mateExtensions.ts";
 import { turnTranscript, ChatLog, ChatTurnActivity, ChatTurnStream, checkpointWorktree, fixedReplyId, generationSnapshot, MateTurns, monitorWorker, olderWorkerTrace, progressSignature, restoreCheckpointCommit, summarizeToolCall, watchWorkerTrace, workerNudge, workerSettlement, type ChatActivityBlock, type ChatTurnBlock } from "./turnState.ts";
 
@@ -826,8 +826,8 @@ export class FleetRuntime {
     }
   }
   surfaceBrowserHandoff(cardId: string) {
-    const mateId = "firstmate", id = `browser-${cardId}`;
-    if (this.getChatHistory(mateId).some(message => chatEmbedsCard(message, cardId))) return;
+    const mateId = "firstmate", id = browserHandoffMessageId(cardId);
+    if (this.getChatHistory(mateId).some(message => message.id === id)) return;
     const text = `root = Col([CardEmbed("${cardLabel(cardId)}")])`;
     this.appendChatMessage(mateId, { id, mateId, role: "assistant", text, ts: this.nextChatTs(mateId) });
   }
