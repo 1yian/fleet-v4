@@ -131,8 +131,10 @@ export class FleetRuntime {
   private readonly slots: DependencySlots;
   private readonly shellJobs = new ShellJobManager();
   private mateTokens = 0;
+  private mateBaseTokens: number | null = null;
   private idleCompaction?: AbortController;
   private pendingCompaction?: "tokens" | "cache_cold";
+  private readonly refreshSections = new Map<string, Set<"ecosystem" | "history">>();
   private readonly mateDreamInFlight = new Set<string>();
   private stopBoardWatch?: () => void; private harness!: Harness; private codemodeSandbox: CodemodeSandbox | null = null;
   private firstMateExtensions: Extension[] = []; private workerExtensions: Extension[] = []; private dreamerExtensions: Extension[] = [];
@@ -375,11 +377,17 @@ export class FleetRuntime {
     };
     const renewIfWorker = (convId: string, ms: number) => { const m = this.conversationMeta.get(convId); if (m?.role === "worker" && m.cardId) this.workerLeaseRenewers.get(m.cardId)?.(ms, true); };
 
+    const consumeRefreshSection = (id: string, key: "ecosystem" | "history") => {
+      const pending = this.refreshSections.get(id);
+      if (!pending?.delete(key)) return false;
+      if (pending.size === 0) this.refreshSections.delete(id);
+      return true;
+    };
     const baseExt = createPiBaseExtension({
       router: this.router, fleetHome: this.configStore.fleetHome, scrubber: this.scrubber,
       matePrompt: PROMPT("mate.md"), browserPrompt: PROMPT("browser.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
-        getMeta: (id) => this.conversationMeta.get(id), getMateSnapshot: (mateId) => this.mateSnapshot(mateId), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(),
+        getMeta: (id) => this.conversationMeta.get(id), getMateSnapshot: (mateId) => this.mateSnapshot(mateId), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(), consumeRefreshSection,
         getSources: () => this.configStore.get().sources,
         onToolStart: (convId, info) => {
           const m = this.conversationMeta.get(convId);
@@ -400,7 +408,7 @@ export class FleetRuntime {
     const bashTool = createFleetBashTool({ jobs: this.shellJobs, resolveContext: (convId, api) => this.resolveConversationBashContext(convId, api.env?.cwd), policy: this.bashPolicy });
     const codingExt = defineExtension({ name: "coding-tools", tools: [createReadTool(images ? { images } : undefined), createWriteTool(), createEditTool(), bashTool] });
     const webExt = createWebFetchExtension(this.scrubber);
-    const historyExt = createHistoryExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id) });
+    const historyExt = createHistoryExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id), consumeRefreshSection });
     const captainZoomExt = createCaptainZoomExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id) });
     this.codemodeSandbox = new CodemodeSandbox();
     const codemodeExt = createCodemodeExtension({ sandbox: this.codemodeSandbox });
@@ -943,7 +951,8 @@ export class FleetRuntime {
     }
     finally {
       this.captainInboxes.delete(mateId); this.liveInputs.delete(mateId); this.mateInstall?.settled(inbox.aborted);
-      if (this.pendingCompaction || this.mateTokens >= this.coldCompactMinTokens) this.scheduleMateCompaction(mateId);
+      const mateGrowth = this.mateBaseTokens !== null ? Math.max(0, this.mateTokens - this.mateBaseTokens) : 0;
+      if (this.pendingCompaction || mateGrowth >= this.coldCompactMinTokens) this.scheduleMateCompaction(mateId);
     }
   }
 
@@ -1208,10 +1217,23 @@ export class FleetRuntime {
         recordWake(silentWake ? trace : undefined);
         if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, role === "assistant" ? chatCopyText(response, false) || cleanText : transcript, Boolean(wakeRequest));
         if (answerId !== undefined) {
-          const u = modelMessage?.usage, prevTokens = this.mateTokens;
-          if (u) this.mateTokens = u.input + u.cacheRead + u.cacheWrite;
+          const u = modelMessage?.usage;
+          if (u) {
+            const tokens = u.input + u.cacheRead + u.cacheWrite;
+            if (this.mateBaseTokens === null) {
+              const firstBound = segmentFirstEntry ?? settled.entry;
+              const firstAssistant = firstBound === undefined ? undefined : watch.value.entries
+                .filter((e) => e.id >= firstBound && AssistantEntry.is(e))
+                .flatMap((e) => e.model ?? [])
+                .find((m) => m.role === "assistant");
+              const firstUsage = firstAssistant?.role === "assistant" ? firstAssistant.usage : undefined;
+              this.mateBaseTokens = firstUsage ? firstUsage.input + firstUsage.cacheRead + firstUsage.cacheWrite : tokens;
+            } else if (tokens < this.mateBaseTokens) {
+              this.mateBaseTokens = tokens;
+            }
+            this.mateTokens = tokens;
+          }
           if (u && this.mateTokens >= this.compactTokenThreshold) this.pendingCompaction = "tokens";
-          else if (u && u.cacheRead === 0 && u.input >= this.coldCompactMinTokens && prevTokens > 0) this.pendingCompaction ??= "cache_cold";
         }
         try { this.recordUsageFromMessage(selectionLabel.split("/")[0]!, tier, modelMessage); } catch (e) { this.bus.publish("chat.accounting_error", { mateId, reason: this.scrub(String(e)) }); }
         try { if (this.dreaming.recordMateTurn(mateId, this.dreamEveryNTurns)) this.scheduleMateDream(mateId); } catch (e) { this.reportDreamError(e); }
@@ -1254,7 +1276,7 @@ export class FleetRuntime {
     if (this.stopped || this.mateDreamInFlight.has(mateId)) return;
     this.mateDreamInFlight.add(mateId); this.dreaming.resetMateCounters(mateId);
     const scope = "global", excerpt = this.dreaming.buildRolloutExcerpt(mateId, this.conversationHistory(mateId).slice(-24)), dreamerCharter = this.configStore.getCharter("dreamer");
-    void Promise.all([excerpt.trim() ? this.dreaming.synthesizeRollout(scope, excerpt, dreamerCharter) : Promise.resolve(), this.dreaming.clusterInitiatives()])
+    void (excerpt.trim() ? this.dreaming.synthesizeRollout(scope, excerpt, dreamerCharter) : Promise.resolve())
       .then(() => { const id = this.mateConversations.get(mateId); if (id !== undefined) this.dreaming.refreshFrozenSummary(String(id), scope); })
       .catch((e) => this.reportDreamError(e)).finally(() => this.mateDreamInFlight.delete(mateId));
   }
@@ -1284,6 +1306,9 @@ export class FleetRuntime {
           const result = await this.harness.waitForTask(task, withAbortSignal(signal, BACKGROUND_CONTEXT));
           signal.throwIfAborted();
           if (result.state.outcome.status !== "completed") throw Error(`Compaction ${result.state.outcome.status}`);
+          if (result.state.outcome.result.entryId !== undefined || result.state.outcome.result.submissionId !== undefined) {
+            this.refreshSections.set(String(conv.id), new Set(["ecosystem", "history"]));
+          }
         } catch (error) {
           if (signal.aborted) await this.harness.abortTask(task, BACKGROUND_CONTEXT);
           throw error;
@@ -1292,7 +1317,7 @@ export class FleetRuntime {
       this.dreaming.refreshFrozenSummary(String(conv.id), "global");
       this.bindMate(String(conv.id));
     }
-    this.mateTokens = 0; this.pendingCompaction = undefined;
+    this.mateTokens = 0; this.mateBaseTokens = null; this.pendingCompaction = undefined;
     this.bus.publish("mate.compacted", { mateId, reason, foldedCount: folded.foldedCount, totalRecords: folded.totalRecords });
     return folded;
   }
@@ -1319,7 +1344,6 @@ export class FleetRuntime {
   }
 
   async runProactiveDreamer(kind: "heartbeat" | "daily" = "heartbeat") {
-    if (kind === "heartbeat") await this.dreaming.clusterInitiatives();
     const dreamerCharter = this.configStore.getCharter("dreamer"), sel = await this.router.resolve("background");
     if (!sel) {
       const startedAt = new Date(), recentText = this.conversationHistory("firstmate").slice(-25).map((m) => `[${new Date(m.ts).toISOString()}] ${m.role}: ${m.text}`).join("\n");
@@ -2317,7 +2341,7 @@ export class FleetRuntime {
   private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean): Promise<void> {
     let workspace: Card | null = null, checkpointTarget: ExecutionTarget | null = null, invalidate: (() => void) | undefined;
     let lastRenewAt = 0, watch: Awaited<ReturnType<Conversation["watch"]>> | undefined, workerConvKey: string | undefined, stopMonitor: (() => void) | undefined;
-    const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < 5_000)) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };
+    const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < Math.min(5_000, Math.floor(leaseMs / 3)))) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };
     this.workerLeaseRenewers.set(card.id, renew); renew(WORKER_ACTIVE_LEASE_MS, true);
     this.workerCheckpoints.set(card.id, () => {
       const view = watch?.value, last = view && (generationSnapshot(view).partialText || [...view.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractBlocks(e.model?.[0]?.content, "text") : "")).find(Boolean));

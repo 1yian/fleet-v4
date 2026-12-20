@@ -8,6 +8,7 @@ import { skillsFor } from "../src/axi/skills.ts";
 import { latestWorkerReport, readReport, type Entry } from "../src/board/types.ts";
 import { createFleetInstance } from "../src/cli.ts";
 import { ConfigStore } from "../src/config/store.ts";
+import { INITIATIVE_CLUSTER_WINDOW_MS, PROACTIVE_INTERVAL_MS } from "../src/memory/dreaming.ts";
 import { shellQuote } from "../src/runner/hosts.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { createGitFixture } from "../test-support/gitFixture.ts";
@@ -1243,10 +1244,10 @@ async function run(webBuilt: boolean) {
     await runtime.stop();
 
     if (!LIVE) {
-      const autoEvents: Array<{ type: string; data: Record<string, unknown> }> = [], modelRequests: Array<{ system: string; provider: string }> = [];
+      const autoEvents: Array<{ type: string; data: Record<string, unknown> }> = [], modelRequests: Array<{ system: string; provider: string; user: string }> = [];
       const autoRt = await createFleetInstance({
         fleetHome: join(E2E_ROOT, "auto-compact-dream-home"), peerDiscovery: () => [], startScheduler: false, wakeCoalesceMs: 5, minWakeGapMs: 5, cacheColdMs: 25, coldCompactMinTokens: 24_000, dreamEveryNTurns: 2, dreamEveryNCards: 2,
-        beforeStart: (inst) => { installFauxE2eProviders(inst.router.models, { workerCommit, scenario: (_user, _results, ctx) => { modelRequests.push({ system: ctx.systemText, provider: ctx.provider }); return undefined; } }); inst.bus.subscribe((e) => { autoEvents.push({ type: e.type, data: e.data }); }); },
+        beforeStart: (inst) => { installFauxE2eProviders(inst.router.models, { workerCommit, scenario: (user, _results, ctx) => { modelRequests.push({ system: ctx.systemText, provider: ctx.provider, user }); return undefined; } }); inst.bus.subscribe((e) => { autoEvents.push({ type: e.type, data: e.data }); }); },
       });
       autoRt.router.applyTiers({ background: { chain: ["google-vertex/gemini-4-neon:low"] } });
       await autoRt.start(undefined, "manual");
@@ -1259,12 +1260,35 @@ async function run(webBuilt: boolean) {
       };
       await compact("Trigger high-context compaction");
       assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "tokens") && autoRt.optchat.latestId("firstmate") >= 0, "240K+ compaction failed");
+      await autoRt.sendChatMessage("firstmate", "Trigger base-prompt turn");
+      await Bun.sleep(60);
+      assert(!autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "cache_cold"), "Base prompt alone must not trigger cold-cache compaction");
+      await autoRt.sendChatMessage("firstmate", "Trigger small-growth uncached turn");
+      await Bun.sleep(60);
+      assert(!autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "cache_cold"), "cacheRead === 0 with small post-base growth must not trigger immediate or idle compaction");
       await compact("Trigger cold-cache compaction");
       await autoRt.sendChatMessage("firstmate", "Follow-up after cache went cold");
-      assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "cache_cold"), "Cold cache compaction failed");
+      assert(autoEvents.some((e) => e.type === "mate.compacted" && e.data["reason"] === "cache_cold"), "Post-base growth cold cache compaction failed");
       const dl = Date.now() + 3_000;
       while (Date.now() < dl && !autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests")) await Bun.sleep(20);
       assert(autoRt.dreaming.readScope("global").summary.includes("Prefer E2E tests") && autoRt.dreaming.readScope("global").handbook.includes("Prefer E2E tests"), "Continuous dreaming failed");
+      assert(PROACTIVE_INTERVAL_MS === 2 * 60 * 60_000, `Dreamer heartbeat interval must be 2 hours, got ${PROACTIVE_INTERVAL_MS}`);
+      const hbBase = autoRt.dreaming.getScheduleState().lastHeartbeatAt;
+      assert(!autoRt.dreaming.isHeartbeatDue(hbBase + 60 * 60_000), "Dreamer heartbeat must not fire after 1 hour");
+      assert(autoRt.dreaming.isHeartbeatDue(hbBase + 2 * 60 * 60_000), "Dreamer heartbeat must fire after 2 hours");
+      const clusterCalls = () => modelRequests.filter((r) => r.system.includes("Organize this mate's cards by shared goal"));
+      assert(clusterCalls().length === 0, `Continuous dreaming must not run clusterInitiatives (saw ${clusterCalls().length})`);
+      await autoRt.runProactiveDreamer("heartbeat");
+      assert(clusterCalls().length === 0, "Proactive Dreamer heartbeat must not run clusterInitiatives");
+      const openBound = autoRt.cards.create({ mate: "firstmate", title: "Open bounded card", body: "Stays in clustering", state: "held", holder: "firstmate" });
+      autoRt.cards.create({ mate: "firstmate", title: "Old closed card", body: "Outside 7d window", state: "done" });
+      await autoRt.dreaming.clusterInitiatives(Date.now() + INITIATIVE_CLUSTER_WINDOW_MS + 60_000);
+      const boundedPayloads = clusterCalls().map((r) => r.user);
+      assert(boundedPayloads.length === 1 && boundedPayloads[0]!.includes("Open bounded card") && !boundedPayloads[0]!.includes("Old closed card"), `clusterInitiatives must exclude closed cards older than 7d: ${boundedPayloads[0]}`);
+      await autoRt.runNightlyDreaming();
+      assert(clusterCalls().length === 2, "Nightly dreaming must run clusterInitiatives");
+      assert(clusterCalls()[1]!.user.includes("Old closed card"), "Closed cards within the last 7 days must still be included");
+      autoRt.cards.cancelCard(openBound.id, "Cleanup", "captain");
       for (const [operation, marker] of [["compaction", "You write OptChat's memory"], ["dreaming", "Memory Extraction (Phase 1)"]] as const) {
         const seen = modelRequests.filter((r) => r.system.includes(marker));
         assert(seen.length >= 1 && seen.every((r) => r.provider === "google-vertex"), `Expected ${operation} to reach the configured Background model: ${JSON.stringify(seen.map((r) => r.provider))}`);

@@ -86,6 +86,7 @@ export interface FleetHarnessCallbacks {
   readonly getMeta: (id: string) => ConversationMeta | undefined;
   readonly getEcosystemSnapshot: () => string;
   readonly getMateSnapshot?: (mateId: string) => string;
+  readonly consumeRefreshSection?: (id: string, key: "ecosystem" | "history") => boolean;
   readonly getSources: () => readonly SourceConfig[];
   readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly parentCallId?: string }) => void;
   readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => void;
@@ -98,6 +99,19 @@ const scrubContent = (s: SecretScrubber, c: unknown): unknown => typeof c === "s
 const isInside = (target: string, root: string) => { const rel = relative(resolve(root), resolve(target)); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
 const resolvedWritePath = (p: string): string => (existsSync(p) ? realpathSync(p) : join(resolvedWritePath(dirname(p)), basename(p)));
 const readAgentsFile = (p: string, s: SecretScrubber) => { if (!existsSync(p)) return undefined; try { const t = s.scrubText(readFileSync(p, "utf8")).trim(); return t ? t.slice(0, 8_000) : undefined; } catch { return undefined; } };
+const unwrapSection = (key: string, value: string | undefined) => {
+  if (value === undefined) return undefined;
+  const prefix = `<${key}>\n`, suffix = `\n</${key}>`;
+  return value.startsWith(prefix) && value.endsWith(suffix) ? value.slice(prefix.length, -suffix.length) : value;
+};
+const userMessageKey = (m: { readonly timestamp: number; readonly content: unknown }) => {
+  const head = typeof m.content === "string"
+    ? `${m.content.length}:${m.content.slice(0, 64)}`
+    : Array.isArray(m.content)
+      ? `${m.content.length}:${m.content.map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string" ? (b as { text: string }).text.slice(0, 32) : "")).join("|")}`
+      : "";
+  return `${m.timestamp}:${head}`;
+};
 
 const DrainStopTask = defineTask<Record<string, never>, { readonly phase: "done" }, AfterToolsDecision>({
   name: "fleet.drain_stop",
@@ -117,7 +131,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
   const { fleetHome, scrubber, callbacks } = opts;
   const secretDirs = [resolve(fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
   const metaOf = (i: { conversationId: unknown }) => callbacks.getMeta(String(i.conversationId));
-  const snapshots = new Map<string, { stamp: number; text: string }>();
+  const snapshots = new Map<string, Map<string, string>>();
 
   return defineExtension({
     name: "fleet-base",
@@ -146,7 +160,15 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         const g = readAgentsFile(globalPath, scrubber), r = repoPath && resolve(repoPath) !== resolve(globalPath) ? readAgentsFile(repoPath, scrubber) : undefined;
         return [g && `Global instructions (${globalPath}):\n${g}`, r && `Repository instructions (${repoPath}):\n${r}`].filter(Boolean).join("\n\n") || undefined;
       }),
-      section("ecosystem", (i) => { if (metaOf(i)?.role !== "mate") return undefined; const snap = callbacks.getEcosystemSnapshot().trim(); return snap ? `Live Fleet Ecosystem:\n${snap}` : undefined; }),
+      section("ecosystem", (i) => {
+        if (metaOf(i)?.role !== "mate") return undefined;
+        const id = String(i.conversationId);
+        if ("preamble" in i.shown && !callbacks.consumeRefreshSection?.(id, "ecosystem")) {
+          return unwrapSection("ecosystem", i.shown["ecosystem"]);
+        }
+        const snap = callbacks.getEcosystemSnapshot().trim();
+        return snap ? `Live Fleet Ecosystem:\n${snap}` : undefined;
+      }),
       section("charter", (i) => { const m = metaOf(i); return m?.charter ? scrubber.scrubText(m.charter) : undefined; }),
       section("memory", (i) => { const m = metaOf(i); return m?.role === "mate" ? m.memorySummary.trim() || undefined : undefined; }),
     ],
@@ -180,14 +202,23 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       hook(GenerationTask, {
         beforeRequest: (req, api) => {
           const meta = metaOf(api), last = meta?.role === "mate" && callbacks.getMateSnapshot ? req.messages.findLastIndex((m) => m.role === "user") : -1;
-          let snapshot: string | undefined;
+          let convSnaps: Map<string, string> | undefined;
           if (last >= 0) {
-            const id = String(api.conversationId), stamp = req.messages[last]!.timestamp, cached = snapshots.get(id);
-            snapshot = cached?.stamp === stamp ? cached.text : callbacks.getMateSnapshot!(meta!.mateId);
-            snapshots.set(id, { stamp, text: snapshot });
+            const id = String(api.conversationId);
+            convSnaps = snapshots.get(id);
+            if (!convSnaps) {
+              convSnaps = new Map();
+              snapshots.set(id, convSnaps);
+            }
+            const activeKeys = new Set<string>();
+            for (const m of req.messages) if (m.role === "user") activeKeys.add(userMessageKey(m));
+            for (const k of convSnaps.keys()) if (!activeKeys.has(k)) convSnaps.delete(k);
+            const lastKey = userMessageKey(req.messages[last]!);
+            if (!convSnaps.has(lastKey)) convSnaps.set(lastKey, callbacks.getMateSnapshot!(meta!.mateId));
           }
-          return { messages: req.messages.map((m, i) => {
-            const content = i === last && snapshot !== undefined ? [{ type: "text", text: snapshot }, ...(typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content)] : m.content;
+          return { messages: req.messages.map((m) => {
+            const snap = convSnaps && m.role === "user" ? convSnaps.get(userMessageKey(m)) : undefined;
+            const content = snap !== undefined ? [{ type: "text", text: snap }, ...(typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content)] : m.content;
             return { ...m, content: scrubContent(scrubber, content) };
           }) as unknown as typeof req.messages };
         },
@@ -223,7 +254,7 @@ export const createWebFetchExtension = (scrubber: SecretScrubber): Extension => 
   })],
 });
 
-type HistoryOptions = Pick<FleetHarnessCallbacks, "getMeta"> & { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber };
+type HistoryOptions = Pick<FleetHarnessCallbacks, "getMeta" | "consumeRefreshSection"> & { readonly optchat: OptChatManager; readonly scrubber: SecretScrubber };
 
 const ownScope = (id: string, meta?: ConversationMeta) => meta?.role === "mate" ? meta.mateId : meta?.role === "dreamer" ? "dreamer" : id;
 
@@ -262,6 +293,9 @@ export const createHistoryExtension = (opts: HistoryOptions): Extension => defin
   sections: [section("history", (i) => {
     const id = String(i.conversationId), m = opts.getMeta(id);
     if (m?.role !== "mate" && m?.role !== "dreamer") return undefined;
+    if (m.role === "mate" && "preamble" in i.shown && !opts.consumeRefreshSection?.(id, "history")) {
+      return unwrapSection("history", i.shown["history"]);
+    }
     const view = opts.optchat.renderView(ownScope(id, m));
     return view ? `OptChat ${m.role === "dreamer" ? "dreamer run" : "conversation"} history (use zoom(id, n) to inspect verbatim entries):\n${view}` : undefined;
   })],

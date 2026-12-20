@@ -14,7 +14,7 @@ const folding = Promise.withResolvers<void>(), finishFold = Promise.withResolver
 const waking = Promise.withResolvers<void>(), finishWake = Promise.withResolvers<void>();
 const pendingMemory = Promise.withResolvers<void>();
 const compacting = Promise.withResolvers<void>(), canceled = Promise.withResolvers<void>(), finishSummary = Promise.withResolvers<void>();
-const turns: { text: string; effort?: string; snapshot: string; system: string; patches: string[] }[] = [];
+const turns: { text: string; effort?: string; snapshot: string; userSnapshots: string[]; system: string; patches: string[] }[] = [];
 const memoryEfforts = new Set<string>();
 const summaries: { provider: string; effort?: string }[] = [];
 const next = async <T>(promise: Promise<T>, label: string) => {
@@ -47,10 +47,10 @@ const runtime = await createFleetInstance({
           return fauxAssistantMessage(text.includes("Hold this fold") ? "Fold ready" : "Saved context");
         }
         if (provider !== "google-vertex") return;
-        const input = messages.findLast((m) => m.role === "user")?.content;
-        const snapshot = Array.isArray(input) && input[0]?.type === "text" ? input[0].text : "";
+        const userSnapshots = messages.filter((m) => m.role === "user").map((m) => (Array.isArray(m.content) && m.content[0]?.type === "text" ? m.content[0].text : ""));
+        const snapshot = userSnapshots.at(-1) ?? "";
         const [base, ...updates] = messages.filter((m) => m.role === "system");
-        turns.push({ text, effort: reasoning, snapshot, system: base ? getSystemMessageText(base) : "", patches: updates.flatMap((m) => Object.keys(m.sections ?? {})) });
+        turns.push({ text, effort: reasoning, snapshot, userSnapshots, system: base ? getSystemMessageText(base) : "", patches: updates.flatMap((m) => Object.keys(m.sections ?? {})) });
         if (text.startsWith("Fleet inbox")) return round === 0
           ? fauxAssistantMessage([fauxText("Reviewing release"), fauxToolCall("bash", { command: "printf ready" })], { stopReason: "toolUse" })
           : fauxAssistantMessage("Release reviewed");
@@ -72,11 +72,15 @@ try {
   await runtime.runDiagnostics();
   const start = Date.now();
   await send("Check status");
+  runtime.secretStore.set("global", "FROZEN_EPOCH_TEST_SECRET", "hidden-value");
+  await runtime.runDiagnostics();
   cards.updateCard(release.id, { title: "Updated release" });
   await send("Check again");
   const [first, second] = turns;
-  assert(first && second && first.system.length && first.system === second.system, "Board and clock updates preserve the system prompt");
-  assert(second.patches.every((key) => key === "history"), "Only the existing OptChat history changes after the frozen system prefix");
+  assert(first && second && first.system.length && first.system === second.system, "Board, OptChat, and ecosystem updates preserve the frozen system prompt");
+  assert.deepEqual(second.patches, [], "Neither <history> nor <ecosystem> mutates mid-epoch");
+  assert.doesNotMatch(second.system, /FROZEN_EPOCH_TEST_SECRET/u, "Mid-epoch ecosystem updates stay frozen until compaction");
+  assert.equal(second.userSnapshots[0], first.snapshot, "Prior user messages keep their Fleet snapshot intact across turns");
   assert.doesNotMatch(first.system, /Fleet snapshot UTC|Check release|Updated release/u);
   assert.match(first.snapshot, /#1 held firstmate "Check release"/u);
   assert.match(second.snapshot, /#1 held firstmate "Updated release"/u);
@@ -133,6 +137,19 @@ try {
   assert.equal((await runtime.router.resolve("background"))?.thinkingLevel, "high");
   assert.equal(turns.at(-1)?.effort, "medium");
   console.log("PASS: Captain answered without releasing idle compaction, canceled at provider; summary low, background tier high.");
+
+  finishSummary.resolve();
+  const compacted = Promise.withResolvers<void>();
+  const unsubCompact = runtime.bus.subscribe((e) => { if (e.type === "mate.compacted") compacted.resolve(); });
+  try {
+    await send(`Idle after this again ${"context ".repeat(12_000)}`);
+    await next(compacted.promise, "post-cancel idle compaction");
+  } finally { unsubCompact(); }
+  await send("After compaction");
+  const postCompact = turns.at(-1)!;
+  assert.match(postCompact.system, /FROZEN_EPOCH_TEST_SECRET/u, "Compaction boundary refreshes frozen <ecosystem>");
+  assert.match(postCompact.system, /OptChat conversation history/u, "Compaction boundary refreshes frozen <history>");
+  console.log("PASS: Compaction boundary refreshed <ecosystem> and <history> for the new epoch.");
 } finally {
   finishWake.resolve(); finishFold.resolve(); finishSummary.resolve();
   await runtime.stopAtQuietPoint();

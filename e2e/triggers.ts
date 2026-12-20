@@ -9,11 +9,11 @@ import { startFleetHttpServer } from "../src/server/http.ts";
 import { installFauxE2eProviders } from "./fauxModels.ts";
 
 export async function verifyTriggers(root: string) {
-  const home = join(root, "trigger-home"), ready = join(root, "ready");
+  const home = join(root, "trigger-home"), ready = join(root, "ready"), refFile = join(root, "origin-main-ref");
   const start = async () => {
     const runtime = await createFleetInstance({ fleetHome: home, pollIntervalMs: 50, minWakeGapMs: 5, wakeCoalesceMs: 5, peerDiscovery: () => [], beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       scenario: (text) => {
-        const notes = [...text.matchAll(/^- (Watch ready|Timer ready|Landing ready [^\n]+|Removed watch)$/gmu)].map((m) => m[1]);
+        const notes = [...text.matchAll(/^- (Watch ready|Timer ready|Landing ready [^\n]+|Removed watch|Repo origin\/main moved)$/gmu)].map((m) => m[1]);
         if (notes.length) return fauxAssistantMessage(`Received: ${notes.join(", ")}`);
       },
     }) });
@@ -54,6 +54,27 @@ export async function verifyTriggers(root: string) {
     await Bun.sleep(2100); assert(!app.received("Timer ready")); assert(!app.received("Removed watch"));
     await app.cli("resume", timer); await app.expectWake("Timer ready");
     assert.match(await app.cli("show", timer), /state: fired/u); assert(!(await app.cli("ls")).includes(removed));
-    console.log("PASS: Persistent check, schedule and filtered merge wakes reached the mate; pause, resume and remove verified.");
+
+    const initialSha = "1111111111111111111111111111111111111111";
+    const fleetMergeSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const externalSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    writeFileSync(refFile, `${initialSha}\trefs/heads/main\n`);
+    const branchWatch = await add(`check:cat '${refFile}'`, "Repo origin/main moved", "--mode", "changed", "--every", "1s", "--repeat");
+    for (const end = Date.now() + 5_000; Date.now() < end && app.runtime.cards.triggers.get(branchWatch).hash === null; ) await Bun.sleep(40);
+    assert(app.runtime.cards.triggers.get(branchWatch).hash !== null, "Baseline hash for changed trigger was not recorded");
+    const selfCard = app.runtime.cards.create({ title: "Self merge", body: "Self merge", mate: "firstmate", project: "fleet-v4", state: "running" });
+    const selfTok = app.runtime.mintAxiToken({ role: "worker", mateId: "firstmate", cardId: selfCard.id, epoch: selfCard.epoch, convId: selfCard.id });
+    const selfReport = await app.runtime.executeAxi(selfTok, ["report", "--status", "merged", "--summary", "Landed self merge", "--commit", fleetMergeSha]);
+    assert.equal(selfReport.exitCode, 0, selfReport.stdout);
+    writeFileSync(refFile, `${fleetMergeSha}\trefs/heads/main\n`);
+    for (const end = Date.now() + 5_000; Date.now() < end && !app.runtime.cards.triggers.log(branchWatch, 5).some((l) => l.result === "self-merge"); ) await Bun.sleep(50);
+    assert(app.runtime.cards.triggers.log(branchWatch, 5).some((l) => l.result === "self-merge"), "Expected self-merge suppression log entry");
+    assert.equal(app.runtime.cards.triggers.get(branchWatch).fires, 0, "Self-merge must not fire changed ref trigger");
+    await Bun.sleep(200);
+    assert(!app.received("Repo origin/main moved"), "Self-merge must not wake First Mate");
+    writeFileSync(refFile, `${externalSha}\trefs/heads/main\n`);
+    await app.expectWake("Repo origin/main moved");
+    assert.equal(app.runtime.cards.triggers.get(branchWatch).fires, 1, "External commit must still fire changed ref trigger");
+    console.log("PASS: Persistent check, schedule, filtered merge wakes, and self-merge suppression verified; pause, resume and remove verified.");
   } finally { await app.stop(); }
 }
