@@ -41,6 +41,7 @@ const scripts = [
   "e2e/inbox-routines.ts",
   "e2e/chat-timer.ts",
   "e2e/managed-upstream.ts",
+  "e2e/usage-limit-fallback.ts",
 ];
 const args = process.argv.slice(2), live = args.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";
 const build = Bun.spawn([process.execPath, "run", "build:web"], { stdout: "inherit", stderr: "inherit" });
