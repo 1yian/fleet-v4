@@ -45,6 +45,9 @@ export const workerTierCriteria = Object.fromEntries(
   (Object.entries(TIERS) as Array<[TierId, (typeof TIERS)[TierId]]>)
     .flatMap(([id, meta]) => (meta.group === "crew" && "description" in meta ? [[id, meta.description]] : [])),
 ) as Readonly<Record<WorkerTierId, string>>;
+const USAGE_LIMIT_PATTERN = /usage[ _]limit|usage_not_included|insufficient_quota|quota (?:has been |is )?(?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|(?:allowance|credits?|balance) (?:has been |is |are )?(?:exhausted|depleted|used up)|out of (?:credits|budget)/iu;
+export const isUsageLimitError = (text: string | undefined) => !!text && USAGE_LIMIT_PATTERN.test(text);
+const usageLimitCooldownMs = (text: string) => { const mins = /try again in ~?(\d+) ?min/iu.exec(text)?.[1]; return mins ? Math.max(1, Number(mins)) * 60_000 : 3_600_000; };
 const chainsEqual = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 const modelName = (id: string) => id.split(/[-_]/u).reduce<string[]>((words, part) => (/^\d+$/u.test(part) && /\d$/u.test(words.at(-1) ?? "") ? [...words.slice(0, -1), `${words.at(-1)}.${part}`] : [...words, /^gpt$/iu.test(part) ? "GPT" : part.charAt(0).toUpperCase() + part.slice(1)]), []).join(" ");
 const modelFamily = (p: string): ModelFamily => p.startsWith("anthropic") || p.includes("claude") ? "anthropic" : p.startsWith("openai") ? "openai" : p.startsWith("xai") ? "xai" : "other";
@@ -233,19 +236,23 @@ export class ModelRouter {
     }
   }
 
-  private observe(base: Provider): Provider {
+  observe(base: Provider): Provider {
     const onResp = (id: string, status: number, headers: Record<string, string>, requestKey?: string) => {
       const used = headers["x-codex-primary-used-percent"];
       if (used && Number.isFinite(+used) && +used >= 0 && +used <= 100) this.remaining.set(id, 100 - Number(used));
       if (status === 429 || status === 402) { const sec = Number(headers["retry-after"]); this.markCooldown(id, sec > 0 && Number.isFinite(sec) ? Math.min(sec, 86400) * 1000 : undefined); }
       if (status === 401) { if (requestKey) this.rejected.set(id, { source: "request", digest: tokenDigest(requestKey) }); else this.markCooldown(id); }
     };
+    const onResult = <S extends { result(): Promise<{ stopReason: string; errorMessage?: string }> }>(id: string, stream: S) => {
+      void stream.result().then((msg) => { if (msg.stopReason === "error" && isUsageLimitError(msg.errorMessage)) this.markCooldown(id, usageLimitCooldownMs(msg.errorMessage!)); }, () => {});
+      return stream;
+    };
     const oauth = base.auth.oauth;
     return {
       ...base,
       auth: { ...base.auth, ...(oauth ? { oauth: { ...oauth, refresh: async (c, signal) => { try { return await oauth.refresh(c, signal); } catch (error) { if (!signal?.aborted) { if (refreshDenied(error)) this.rejected.set(base.id, { source: "refresh", digest: tokenDigest(c.refresh) }); else this.markCooldown(base.id); } throw new Error("Provider could not refresh account"); } } } } : {}) },
-      streamSimple: (m, c, opts) => base.streamSimple(m, c, { ...opts, onResponse: async (r, model) => { onResp(m.provider, r.status, r.headers, opts?.apiKey); await opts?.onResponse?.(r, model); } }),
-      stream: (m, c, opts) => base.stream<Api>(m, c, { ...opts, onResponse: async (r, model) => { onResp(m.provider, r.status, r.headers, opts?.apiKey); await opts?.onResponse?.(r, model); } }),
+      streamSimple: (m, c, opts) => onResult(m.provider, base.streamSimple(m, c, { ...opts, onResponse: async (r, model) => { onResp(m.provider, r.status, r.headers, opts?.apiKey); await opts?.onResponse?.(r, model); } })),
+      stream: (m, c, opts) => onResult(m.provider, base.stream<Api>(m, c, { ...opts, onResponse: async (r, model) => { onResp(m.provider, r.status, r.headers, opts?.apiKey); await opts?.onResponse?.(r, model); } })),
     };
   }
 

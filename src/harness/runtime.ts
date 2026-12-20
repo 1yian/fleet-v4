@@ -2456,7 +2456,8 @@ export class FleetRuntime {
       const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
-      const modelLabel = `${sel.provider}/${sel.modelId}`, prevRoute = this.cards.listEntries(card.id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;
+      let route = sel, modelLabel = `${sel.provider}/${sel.modelId}`;
+      const prevRoute = this.cards.listEntries(card.id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;
       if (prevRoute?.tier !== sel.tier || prevRoute?.model !== modelLabel) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel}`, meta: { tier: sel.tier, provider: sel.provider, model: modelLabel } });
 
       const hadConversation = Boolean(card.conversationId);
@@ -2574,7 +2575,7 @@ export class FleetRuntime {
         if (settled.status === "done" && settled.type === "input") {
           const firstMsg = (await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), BACKGROUND_CONTEXT))?.model?.[0];
           replyText = extractBlocks(firstMsg?.content, "text"); thinkingText = extractBlocks(firstMsg?.content, "thinking");
-          this.recordUsageFromMessage(sel.provider, sel.tier, firstMsg as never);
+          this.recordUsageFromMessage(route.provider, route.tier, firstMsg as never);
         }
         const cleanReply = this.scrub(replyText);
         this.appendWorkerLog(card.id, { id: `w-${Date.now().toString(36)}-a`, mateId: card.mate, role: "assistant", text: cleanReply, ts: Date.now(), model: modelLabel, thinking: this.scrub(thinkingText) || undefined, durationMs: Math.max(1, Date.now() - startedAt), tools: [...workerTools.values()], cardId: card.id });
@@ -2607,7 +2608,16 @@ export class FleetRuntime {
           return;
         }
         if (decision.action === "continue") {
-          step++; transientRetries = decision.delayMs ? transientRetries + 1 : 0; if (settled.status === "done") nudges++;
+          if (decision.fallback) {
+            const next = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
+            if (!next || (next.provider === route.provider && next.modelId === route.modelId)) throw new Error(`${message}; no other healthy model in the ${tierDec.value} tier.`);
+            if (!stillRunning()) return;
+            await conv.configure({ maxTurns: null, ...agent, model: { provider: next.provider, modelId: next.modelId }, thinkingLevel: next.thinkingLevel }, BACKGROUND_CONTEXT);
+            const from = modelLabel;
+            route = next; modelLabel = `${next.provider}/${next.modelId}`;
+            this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel} (usage limit reached on ${from})`, meta: { tier: next.tier, provider: next.provider, model: modelLabel } });
+          }
+          step++; transientRetries = decision.delayMs || decision.fallback ? transientRetries + 1 : 0; if (settled.status === "done") nudges++;
           this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `${message}; continuing on the same attempt (continuation ${step}).`, meta: { workerRun: baseId, continuation: step, transientRetries, nudges } });
           renew(WORKER_ACTIVE_LEASE_MS, true); if (decision.delayMs) await Bun.sleep(decision.delayMs);
         }
