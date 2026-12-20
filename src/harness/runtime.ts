@@ -1301,18 +1301,16 @@ export class FleetRuntime {
       signal?.throwIfAborted();
       const view = this.optchat.renderView(mateId);
       const task = await conv.compact(`Preserve open cards, captain preferences, and concrete facts.\n\nOptChat memory view:\n${view}`, BACKGROUND_CONTEXT);
-      if (signal) {
-        try {
-          const result = await this.harness.waitForTask(task, withAbortSignal(signal, BACKGROUND_CONTEXT));
-          signal.throwIfAborted();
-          if (result.state.outcome.status !== "completed") throw Error(`Compaction ${result.state.outcome.status}`);
-          if (result.state.outcome.result.entryId !== undefined || result.state.outcome.result.submissionId !== undefined) {
-            this.refreshSections.set(String(conv.id), new Set(["ecosystem", "history"]));
-          }
-        } catch (error) {
-          if (signal.aborted) await this.harness.abortTask(task, BACKGROUND_CONTEXT);
-          throw error;
+      try {
+        const result = await this.harness.waitForTask(task, signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT);
+        signal?.throwIfAborted();
+        if (result.state.outcome.status !== "completed") throw Error(`Compaction ${result.state.outcome.status}`);
+        if (result.state.outcome.result.entryId !== undefined || result.state.outcome.result.submissionId !== undefined) {
+          this.refreshSections.set(String(conv.id), new Set(["ecosystem", "history"]));
         }
+      } catch (error) {
+        if (signal?.aborted) await this.harness.abortTask(task, BACKGROUND_CONTEXT);
+        throw error;
       }
       this.dreaming.refreshFrozenSummary(String(conv.id), "global");
       this.bindMate(String(conv.id));

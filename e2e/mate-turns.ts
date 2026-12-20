@@ -149,6 +149,13 @@ try {
   const postCompact = turns.at(-1)!;
   assert.match(postCompact.system, /FROZEN_EPOCH_TEST_SECRET/u, "Compaction boundary refreshes frozen <ecosystem>");
   assert.match(postCompact.system, /OptChat conversation history/u, "Compaction boundary refreshes frozen <history>");
+  runtime.secretStore.set("global", "MANUAL_COMPACT_TEST_SECRET", "hidden-value-2");
+  await runtime.runDiagnostics();
+  await send(`Manual compact context ${"detail ".repeat(12_000)}`);
+  await send("/compact");
+  await send("After manual compaction");
+  const postManual = turns.at(-1)!;
+  assert.match(postManual.system, /MANUAL_COMPACT_TEST_SECRET/u, "Manual /compact boundary refreshes frozen <ecosystem>");
   console.log("PASS: Compaction boundary refreshed <ecosystem> and <history> for the new epoch.");
 } finally {
   finishWake.resolve(); finishFold.resolve(); finishSummary.resolve();

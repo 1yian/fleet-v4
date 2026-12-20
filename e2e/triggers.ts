@@ -75,6 +75,12 @@ export async function verifyTriggers(root: string) {
     writeFileSync(refFile, `${externalSha}\trefs/heads/main\n`);
     await app.expectWake("Repo origin/main moved");
     assert.equal(app.runtime.cards.triggers.get(branchWatch).fires, 1, "External commit must still fire changed ref trigger");
+    writeFileSync(refFile, `commit ${fleetMergeSha}: 4 failing checks\n`);
+    for (const end = Date.now() + 5_000; Date.now() < end && app.runtime.cards.triggers.get(branchWatch).fires < 2; ) await Bun.sleep(50);
+    assert.equal(app.runtime.cards.triggers.get(branchWatch).fires, 2, "Non-ref single-line output mentioning a Fleet commit must not be suppressed");
+    writeFileSync(refFile, `${fleetMergeSha.slice(0, 8)} Fleet merge\n${externalSha.slice(0, 8)} External commit\n`);
+    for (const end = Date.now() + 5_000; Date.now() < end && app.runtime.cards.triggers.get(branchWatch).fires < 3; ) await Bun.sleep(50);
+    assert.equal(app.runtime.cards.triggers.get(branchWatch).fires, 3, "Multi-line non-ref output starting with a Fleet commit must not be suppressed");
     console.log("PASS: Persistent check, schedule, filtered merge wakes, and self-merge suppression verified; pause, resume and remove verified.");
   } finally { await app.stop(); }
 }
