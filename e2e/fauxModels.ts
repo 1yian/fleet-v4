@@ -63,8 +63,12 @@ function decideAssistantMessage(context: TranscriptContext, model: Model<Api>, w
       msg = fauxAssistantMessage(JSON.stringify({ memory_summary: "v1\n\n# Global Memory Summary\n\n- Prefer E2E tests over unit tests and avoid hard guards.\n", memory_handbook: "# Global Memory Handbook\n\n## Preferences & Autonomy\n- Prefer E2E tests over unit tests and avoid hard guards.\n", changes_summary: "Added captain preference for E2E verification." }));
     } else if (userText.includes("Trigger high-context compaction")) {
       msg = { ...fauxAssistantMessage("Handled high-context request."), usage: { input: 200_000, output: 500, cacheRead: 60_000, cacheWrite: 0, totalTokens: 260_500, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+    } else if (userText.includes("Trigger base-prompt turn")) {
+      msg = { ...fauxAssistantMessage("Handled base prompt turn."), usage: { input: 45_000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 45_200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+    } else if (userText.includes("Trigger small-growth uncached turn")) {
+      msg = { ...fauxAssistantMessage("Handled small uncached turn."), usage: { input: 48_000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 48_200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
     } else if (userText.includes("Trigger cold-cache compaction")) {
-      msg = { ...fauxAssistantMessage("Handled cold-cache request."), usage: { input: 30_000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 30_200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+      msg = { ...fauxAssistantMessage("Handled cold-cache request."), usage: { input: 30_000, output: 200, cacheRead: 45_000, cacheWrite: 0, totalTokens: 75_200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
     } else msg = fauxAssistantMessage([fauxText("OK")]);
   }
   return { ...msg, api: model.api, provider: model.provider, model: model.id, timestamp: Date.now() };

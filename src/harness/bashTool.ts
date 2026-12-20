@@ -14,8 +14,15 @@ export const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
 export const MAX_BASH_TIMEOUT_SECONDS = 86_400;
 export const DEFAULT_IDLE_YIELD_SECONDS = 60;
 export const DEFAULT_ANTHROPIC_CACHE_YIELD_SECONDS = 260;
-export const DEFAULT_OTHER_CACHE_YIELD_SECONDS = 270;
+export const DEFAULT_OTHER_CACHE_YIELD_SECONDS = 3_600;
 export const DEFAULT_LEASE_RESERVE_SECONDS = 60;
+export const DEFAULT_NO_MISTAKES_TIMEOUT_SECONDS = 3_600;
+
+const BLOCKING_NO_MISTAKES_RE = /(?:^|[;&|]\s*|\n\s*)no-mistakes\s+axi\s+(?:run|respond|retry|answer)(?:\s|$)/u;
+
+export function isBlockingNoMistakesCommand(command: string): boolean {
+  return BLOCKING_NO_MISTAKES_RE.test(command);
+}
 
 const DEFAULT_MAX_LINES = 2_000;
 const DEFAULT_MAX_BYTES = 50 * 1024;
@@ -42,6 +49,7 @@ export interface ResolvedBashPlan {
   readonly waitSliceReason: "cache_window" | "lease_budget" | "wait_slice";
   readonly idleYieldSeconds: number | null;
   readonly clampedByLease: boolean;
+  readonly leaseHeartbeatMs: number | null;
 }
 
 export interface BashExecutionContext {
@@ -127,13 +135,29 @@ export function resolveBashPolicy(input: {
   readonly explicitWait?: number;
   readonly provider?: string;
   readonly remainingLeaseMs?: number;
+  readonly blockingWait?: boolean;
   readonly config?: Partial<BashPolicyConfig>;
 }): ResolvedBashPlan {
   const cfg: BashPolicyConfig = { ...DEFAULT_BASH_POLICY, ...input.config };
   validateSeconds(input.explicitTimeout, "timeout", cfg.maxTimeoutSeconds);
   validateSeconds(input.explicitWait, "wait", cfg.maxTimeoutSeconds);
 
-  const hardTimeoutSeconds = input.explicitTimeout ?? cfg.defaultTimeoutSeconds;
+  const blocking = Boolean(input.blockingWait);
+  const hardTimeoutSeconds = input.explicitTimeout ?? (blocking ? Math.max(cfg.defaultTimeoutSeconds, DEFAULT_NO_MISTAKES_TIMEOUT_SECONDS) : cfg.defaultTimeoutSeconds);
+
+  if (blocking) {
+    const remaining = input.remainingLeaseMs !== undefined && Number.isFinite(input.remainingLeaseMs) ? input.remainingLeaseMs : 90_000;
+    const leaseHeartbeatMs = Math.max(50, Math.min(30_000, Math.floor(remaining / 3)));
+    return {
+      hardTimeoutSeconds,
+      waitSliceSeconds: input.explicitWait ?? hardTimeoutSeconds,
+      waitSliceReason: "wait_slice",
+      idleYieldSeconds: null,
+      clampedByLease: false,
+      leaseHeartbeatMs,
+    };
+  }
+
   const provider = input.provider?.toLowerCase();
   const cache = provider?.includes("anthropic") || provider?.includes("claude") ? cfg.anthropicCacheYieldSeconds : cfg.otherCacheYieldSeconds;
   const wait = input.explicitWait ?? cache;
@@ -149,11 +173,11 @@ export function resolveBashPolicy(input: {
     }
   }
 
-  const shouldIdleYield = input.explicitTimeout === undefined || input.explicitTimeout <= cfg.defaultTimeoutSeconds;
+  const shouldIdleYield = input.explicitTimeout === undefined;
   const idleCandidate = shouldIdleYield && cfg.idleYieldSeconds > 0 ? cfg.idleYieldSeconds : null;
   const idleYieldSeconds = idleCandidate !== null && idleCandidate < Math.min(hardTimeoutSeconds, waitSliceSeconds) ? idleCandidate : null;
 
-  return { hardTimeoutSeconds, waitSliceSeconds, waitSliceReason, idleYieldSeconds, clampedByLease: waitSliceReason === "lease_budget" };
+  return { hardTimeoutSeconds, waitSliceSeconds, waitSliceReason, idleYieldSeconds, clampedByLease: waitSliceReason === "lease_budget", leaseHeartbeatMs: null };
 }
 
 class TailBuffer {
@@ -199,6 +223,7 @@ interface Waiter {
 
 class ShellJob {
   readonly isRemote: boolean;
+  readonly blockingWait: boolean;
   readonly startedAt = Date.now();
   lastOutputAt = this.startedAt;
   hardDeadlineAt: number;
@@ -225,11 +250,12 @@ class ShellJob {
   readonly scrub: (text: string) => string;
   private releaseSecrets?: () => void;
 
-  constructor(readonly id: string, command: string, ctx: BashExecutionContext, hardTimeoutSeconds: number) {
+  constructor(readonly id: string, command: string, ctx: BashExecutionContext, hardTimeoutSeconds: number, blockingWait = false) {
     const { sshHost, cwd } = ctx;
     this.scrub = ctx.scrub ?? ((text) => text);
     this.releaseSecrets = ctx.holdSecrets?.();
     this.isRemote = Boolean(sshHost?.sshTarget);
+    this.blockingWait = blockingWait;
     this.hardDeadlineAt = this.startedAt + Math.round(hardTimeoutSeconds * 1000);
     this.onProgress = ctx.onProgress;
 
@@ -417,12 +443,14 @@ class ShellJob {
     return await new Promise((resolve) => {
       let done = false;
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const leaseTimer = plan.leaseHeartbeatMs != null ? setInterval(() => { this.onProgress?.(); }, plan.leaseHeartbeatMs) : undefined;
       const finish = (result: SliceResult) => {
         if (done) return;
         done = true;
         this.waiter = null;
         clearTimeout(sliceTimer);
         clearTimeout(idleTimer);
+        clearInterval(leaseTimer);
         signal?.removeEventListener("abort", onAbort);
         resolve(result);
       };
@@ -461,7 +489,7 @@ export class ShellJobManager {
     return map;
   }
 
-  start(convId: string, command: string, execCtx: BashExecutionContext, hardTimeoutSeconds: number): ShellJob {
+  start(convId: string, command: string, execCtx: BashExecutionContext, hardTimeoutSeconds: number, blockingWait = false): ShellJob {
     const map = this.pruneExpired(convId);
     let runningCount = 0;
     for (const j of map.values()) if (j.status === "running") runningCount++;
@@ -469,7 +497,7 @@ export class ShellJobManager {
       throw new Error(`Too many active background bash jobs (${runningCount}). Wait on or kill an existing jobId first.`);
     }
     const id = `bg-${++this.seq}`;
-    const job = new ShellJob(id, command, execCtx, hardTimeoutSeconds);
+    const job = new ShellJob(id, command, execCtx, hardTimeoutSeconds, blockingWait);
     map.set(id, job);
     return job;
   }
@@ -598,7 +626,7 @@ export function createFleetBashTool(opts: {
   const cfg: BashPolicyConfig = { ...DEFAULT_BASH_POLICY, ...opts.policy };
   return defineTool({
     name: "bash",
-    description: `Execute a bash command in the current working directory, or wait on / stop a yielded background job via jobId. Returns combined stdout and stderr truncated to the last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (full output is saved to a temp file when truncated). Default hard kill timeout is ${cfg.defaultTimeoutSeconds}s (max ${cfg.maxTimeoutSeconds}s); pass an explicit timeout for known-long builds, tests, or E2E suites instead of polling in short loops. Commands still running at the prompt-cache window, worker lease boundary, or after silent idle yield non-destructively with a jobId so you can inspect output and continue waiting (bash({ jobId })) or stop them (bash({ jobId, kill: true })). Stdin is closed (/dev/null); pass non-interactive flags for commands that prompt.`,
+    description: `Execute a bash command in the current working directory, or wait on / stop a yielded background job via jobId. Returns combined stdout and stderr truncated to the last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (full output is saved to a temp file when truncated). Default hard kill timeout is ${cfg.defaultTimeoutSeconds}s (max ${cfg.maxTimeoutSeconds}s); pass an explicit timeout for known-long builds, tests, or E2E suites instead of polling in short loops (passing an explicit timeout disables the ${cfg.idleYieldSeconds}s silent idle yield). Blocking \`no-mistakes axi run|respond|retry|answer\` calls wait cleanly until a gate or outcome returns while Fleet renews the worker lease. Commands that yield non-destructively return a jobId so you can inspect output and continue waiting (bash({ jobId })) or stop them (bash({ jobId, kill: true })). Stdin is closed (/dev/null); pass non-interactive flags for commands that prompt.`,
     parameters: bashSchema,
     structuredOutputSchema: shellStructuredOutputSchema,
     outputLimits: { retain: "tail" },
@@ -609,6 +637,10 @@ export function createFleetBashTool(opts: {
       if (command && jobId) throw new Error("Provide either command or jobId, not both.");
       if (!command && !jobId) throw new Error("Provide command to start a shell command, or jobId to check/wait/kill a yielded job.");
 
+      const existingJob = jobId ? opts.jobs.get(convId, jobId) : undefined;
+      if (jobId && !existingJob) throw new Error(`Unknown or expired bash jobId: ${args.jobId}`);
+      const blockingWait = existingJob ? existingJob.blockingWait : isBlockingNoMistakesCommand(command);
+
       const agent = await api.agent(context).catch(() => undefined);
       const provider = agent?.model?.provider;
       const execCtx = opts.resolveContext(convId, api);
@@ -617,20 +649,19 @@ export function createFleetBashTool(opts: {
         explicitWait: args.wait,
         provider,
         remainingLeaseMs: execCtx.remainingLeaseMs,
+        blockingWait,
         config: opts.policy,
       });
 
       let job: ShellJob;
-      if (jobId) {
-        const found = opts.jobs.get(convId, jobId);
-        if (!found) throw new Error(`Unknown or expired bash jobId: ${args.jobId}`);
-        job = found;
+      if (existingJob) {
+        job = existingJob;
         job.onProgress = execCtx.onProgress;
         if (args.kill) await job.kill();
         else if (args.timeout !== undefined) job.updateHardDeadline(args.timeout);
       } else {
         if (args.kill) throw new Error("kill requires jobId.");
-        job = opts.jobs.start(convId, command, execCtx, plan.hardTimeoutSeconds);
+        job = opts.jobs.start(convId, command, execCtx, plan.hardTimeoutSeconds, blockingWait);
       }
 
       const result = await job.waitForSlice(jobId ? { ...plan, idleYieldSeconds: null } : plan, api, context.abortSignal);

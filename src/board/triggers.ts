@@ -153,6 +153,25 @@ export class TriggerStore {
     this.changed();
     return { id, op };
   }
+  private isSelfMergedOutput(stdout: string): boolean {
+    const lines = stdout.trim().split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return false;
+    const pattern = lines.length > 1 ? /^([0-9a-f]{40})(?:\s+\S+)?$/iu : /^([0-9a-f]{7,40})(?:\s+\S+)?$/iu;
+    const candidates: string[] = [];
+    for (const line of lines) {
+      const match = line.match(pattern);
+      if (!match) return false;
+      candidates.push(match[1]!.toLowerCase());
+    }
+    const landed = (this.db
+      .query("SELECT json_extract(payload_json, '$.commit') AS sha FROM events WHERE type = 'merge.landed' AND json_extract(payload_json, '$.commit') IS NOT NULL ORDER BY seq DESC LIMIT 200")
+      .all() as Array<{ sha: string }>)
+      .map((r) => r.sha.trim().toLowerCase())
+      .filter((sha) => /^[0-9a-f]{7,40}$/u.test(sha));
+    if (!landed.length) return false;
+    const matchesLanded = (sha: string) => landed.some((c) => c === sha || c.startsWith(sha) || sha.startsWith(c));
+    return candidates.every(matchesLanded);
+  }
   private finish(
     t: Trigger,
     now: number,
@@ -166,14 +185,16 @@ export class TriggerStore {
         .get(t.id, t.version, now);
       if (!row) return;
       const hash = r?.exitCode === 0 ? createHash("sha256").update(r.stdout).digest("hex") : t.hash;
-      const fire = !r || (r.exitCode === 0 && (t.spec.mode === "success" || (t.hash !== null && hash !== t.hash)));
+      const changed = Boolean(r && r.exitCode === 0 && t.spec.mode === "changed" && t.hash !== null && hash !== t.hash);
+      const selfMerge = changed && this.isSelfMergedOutput(r!.stdout);
+      const fire = !r || (r.exitCode === 0 && (t.spec.mode === "success" || (changed && !selfMerge)));
 
       const errors = r && r.exitCode !== 0 && r.exitCode !== 1 ? t.errors + 1 : 0;
       let state: Trigger["state"] =
         fire && (!t.spec.repeat || t.fires + 1 >= (t.spec.maxFires ?? Infinity) || t.spec.when.startsWith("at:"))
           ? "fired"
           : "active";
-      let result: string = errors ? `exit ${r?.exitCode}` : r?.exitCode === 1 ? "not ready" : "unchanged";
+      let result: string = errors ? `exit ${r?.exitCode}` : r?.exitCode === 1 ? "not ready" : selfMerge ? "self-merge" : "unchanged";
       if (fire) {
         try {
           result = this.db.transaction(() => this.action(t, event?.data))();

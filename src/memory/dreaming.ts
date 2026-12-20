@@ -8,7 +8,7 @@ import type { DecisionLayer } from "../decisions/decide.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 
-export const PROACTIVE_INTERVAL_MS = 60 * 60_000, NIGHTLY_DREAM_HOUR = 3, DREAM_EVERY_N_TURNS = 8, DREAM_EVERY_N_CARDS = 5;
+export const PROACTIVE_INTERVAL_MS = 2 * 60 * 60_000, NIGHTLY_DREAM_HOUR = 3, DREAM_EVERY_N_TURNS = 8, DREAM_EVERY_N_CARDS = 5, INITIATIVE_CLUSTER_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const promptPath = (file: string) => resolve(import.meta.dirname, "../../prompts", file);
 const localDateKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
@@ -148,11 +148,14 @@ export class DreamingService {
     return this.saveProactiveCheckpoint(kind, res?.text || `# Heartbeat | ${startedAt.toISOString()}\n\n## Summary\n- Stayed quiet (fallback run).\n`, false, "", startedAt);
   }
 
-  async clusterInitiatives() {
-    const mateId = "firstmate", mateCards = this.opts.cards.list({ mate: mateId });
+  async clusterInitiatives(now = Date.now()) {
+    const mateId = "firstmate", cutoff = now - INITIATIVE_CLUSTER_WINDOW_MS;
+    const mateCards = this.opts.cards.list({ mate: mateId }).filter((c) => (c.state !== "done" && c.state !== "canceled") || Math.max(c.updatedAt, c.createdAt) >= cutoff);
     let created = 0, assigned = 0;
     if (mateCards.length) {
-      const existing = this.opts.cards.listInitiatives(mateId), known = new Set(existing.map((i) => i.id)), snapshot = new Map(mateCards.map((c) => [c.id, c])), claimed = new Set<string>();
+      const referenced = new Set(mateCards.map((c) => c.initiativeId).filter((id): id is string => Boolean(id)));
+      const existing = this.opts.cards.listInitiatives(mateId).filter((i) => referenced.has(i.id) || i.updatedAt >= cutoff);
+      const known = new Set(existing.map((i) => i.id)), snapshot = new Map(mateCards.map((c) => [c.id, c])), claimed = new Set<string>();
       const movable = (id: string) => { const orig = snapshot.get(id), cur = this.opts.cards.get(id); return orig && cur && cur.initiativeSource !== "manual" && orig.initiativeId === cur.initiativeId && !claimed.has(id); };
       const record = (cardId: string, initiativeId: string) => { claimed.add(cardId); assigned++; this.opts.bus.publish("initiative.decision", { cardId, initiativeId, method: "llm", confidence: null }); };
       try {

@@ -1,4 +1,5 @@
 import { chatCopyText } from "../src/harness/chatTranscript.ts";
+import { DEFAULT_ANTHROPIC_CACHE_YIELD_SECONDS, DEFAULT_OTHER_CACHE_YIELD_SECONDS, resolveBashPolicy } from "../src/harness/bashTool.ts";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -38,6 +39,11 @@ export async function verifyBashPolicy(root: string): Promise<void> {
   );
   chmodSync(join(binDir, "ssh"), 0o755);
   const prevPath = process.env["PATH"] ?? "";
+  writeFileSync(
+    join(binDir, "no-mistakes"),
+    `#!/bin/sh\ncase "$*" in\n  *"slow-blocking-test"*) sleep 1.6; echo "outcome: ready"; exit 0 ;;\nesac\nPATH=${JSON.stringify(prevPath)} exec no-mistakes "$@"\n`,
+  );
+  chmodSync(join(binDir, "no-mistakes"), 0o755);
   process.env["PATH"] = `${binDir}:${prevPath}`;
 
   const gitFixture = createGitFixture();
@@ -53,12 +59,14 @@ export async function verifyBashPolicy(root: string): Promise<void> {
   const observations = {
     idleYieldResult: "",
     idleFinalResult: "",
+    explicitShortTimeoutResult: "",
     cacheYieldResult: "",
     manualKillResult: "",
     hardKillResult: "",
     stdinPromptResult: "",
     leaseYieldResult: "",
     leaseFinalResult: "",
+    noMistakesBlockingResult: "",
     sshYieldResult: "",
     sshFinalResult: "",
     codemodeResult: "",
@@ -99,6 +107,16 @@ export async function verifyBashPolicy(root: string): Promise<void> {
           }
           observations.idleFinalResult = ctx.lastToolResult;
           return fauxAssistantMessage("IDLE_RESUME_OK");
+        }
+
+        if (userText.includes("SCENARIO_EXPLICIT_SHORT_TIMEOUT")) {
+          if (round === 0) {
+            return fauxAssistantMessage([
+              fauxToolCall("bash", { command: "echo short-start; sleep 0.5; echo short-done", timeout: 0.85 }),
+            ], { stopReason: "toolUse" });
+          }
+          observations.explicitShortTimeoutResult = ctx.lastToolResult;
+          return fauxAssistantMessage("EXPLICIT_SHORT_TIMEOUT_OK");
         }
 
         if (userText.includes("SCENARIO_CACHE_YIELD_KILL")) {
@@ -173,6 +191,21 @@ export async function verifyBashPolicy(root: string): Promise<void> {
           return fauxAssistantMessage("Done.");
         }
 
+        if (userText.includes("WORKER_NO_MISTAKES_BLOCKING")) {
+          if (round === 0) {
+            return fauxAssistantMessage([
+              fauxToolCall("bash", { command: "no-mistakes axi run --wait 60m --intent slow-blocking-test", timeout: 10 }),
+            ], { stopReason: "toolUse" });
+          }
+          if (round === 1) {
+            observations.noMistakesBlockingResult = ctx.lastToolResult;
+            return fauxAssistantMessage([
+              fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Blocking no-mistakes completed in one call"' }),
+            ], { stopReason: "toolUse" });
+          }
+          return fauxAssistantMessage("Done.");
+        }
+
         if (userText.includes("WORKER_SSH_YIELD")) {
           if (round === 0) {
             return fauxAssistantMessage([
@@ -211,6 +244,18 @@ export async function verifyBashPolicy(root: string): Promise<void> {
     assert(observations.idleYieldResult.includes("started"), `Expected initial output before idle yield, got: ${observations.idleYieldResult}`);
     assert(observations.idleFinalResult.includes("completed-after-idle"), `Expected final output after resume, got: ${observations.idleFinalResult}`);
 
+    const openaiPolicy = resolveBashPolicy({ provider: "openai-codex", explicitTimeout: 600 });
+    assert.equal(openaiPolicy.waitSliceSeconds, DEFAULT_OTHER_CACHE_YIELD_SECONDS);
+    assert(DEFAULT_OTHER_CACHE_YIELD_SECONDS >= 1_800, `Non-Anthropic cache yield must be raised, got: ${DEFAULT_OTHER_CACHE_YIELD_SECONDS}`);
+    assert.equal(openaiPolicy.idleYieldSeconds, null, "Explicit timeout must disable idle yield");
+    const anthropicPolicy = resolveBashPolicy({ provider: "anthropic", explicitTimeout: 600 });
+    assert.equal(anthropicPolicy.waitSliceSeconds, DEFAULT_ANTHROPIC_CACHE_YIELD_SECONDS);
+
+    const shortTimeoutReply = await runtime.sendChatMessage("firstmate", "SCENARIO_EXPLICIT_SHORT_TIMEOUT");
+    assert.equal(chatCopyText(shortTimeoutReply), "EXPLICIT_SHORT_TIMEOUT_OK", `Explicit short timeout failed: ${shortTimeoutReply.text}`);
+    assert(observations.explicitShortTimeoutResult.includes("short-done"), `Expected completion without idle yield, got: ${observations.explicitShortTimeoutResult}`);
+    assert(!observations.explicitShortTimeoutResult.includes("jobId="), `Explicit timeout <= default must not idle-yield: ${observations.explicitShortTimeoutResult}`);
+
     const cacheReply = await runtime.sendChatMessage("firstmate", "SCENARIO_CACHE_YIELD_KILL");
     assert.equal(chatCopyText(cacheReply), "CACHE_KILL_OK", `Cache yield/kill failed: ${cacheReply.text}`);
     assert(observations.cacheYieldResult.includes("prompt-cache window"), `Expected prompt-cache yield (skipping idle yield for explicit long timeout), got: ${observations.cacheYieldResult}`);
@@ -243,6 +288,13 @@ export async function verifyBashPolicy(root: string): Promise<void> {
     assert(observations.leaseYieldResult.includes("worker lease budget window"), `Expected lease-budget yield, got: ${observations.leaseYieldResult}`);
     assert(observations.leaseYieldResult.includes("clamped to worker lease"), `Expected clamped-to-lease telemetry, got: ${observations.leaseYieldResult}`);
     assert(observations.leaseFinalResult.includes("lease-done"), `Expected lease-clamped job to resume to completion, got: ${observations.leaseFinalResult}`);
+
+    runtime.router.applyTiers({ default: { chain: ["anthropic/claude-sonnet-5-5:medium"] }, deep: { chain: ["anthropic/claude-sonnet-5-5:medium"] } });
+    const nmCard = runtime.cards.create({ title: "Worker blocking no-mistakes", body: "WORKER_NO_MISTAKES_BLOCKING", mate: "firstmate", project: "bash-repo", state: "queued" });
+    await waitFor(() => runtime.cards.get(nmCard.id)?.state === "held", "blocking no-mistakes worker card held");
+    assert(observations.noMistakesBlockingResult.includes("outcome: ready"), `Expected blocking no-mistakes outcome in single call, got: ${observations.noMistakesBlockingResult}`);
+    assert(!observations.noMistakesBlockingResult.includes("jobId="), `Blocking no-mistakes must not yield to poll loops: ${observations.noMistakesBlockingResult}`);
+    assert.equal(runtime.cards.get(nmCard.id)?.attempts, 1, "Blocking no-mistakes must renew lease and finish in attempt 1");
 
     runtime.configStore.upsertHost({ id: "peer", label: "Peer", sshTarget: "peer.test", fleetHome: remoteHome, enabled: true, tags: ["ssh"], maxConcurrentWorkers: 4, heavyCommandSlots: 2 });
     const boot = await runtime.bootstrapHostById("peer");
