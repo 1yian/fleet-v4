@@ -109,9 +109,17 @@ export type OpenUiControl =
   | { readonly kind: "button"; readonly id: string; readonly label: string; readonly variant: string; readonly message: string; readonly url?: string }
   | { readonly kind: "handoff"; readonly id: string; readonly label: string; readonly mediaKind: "video" | "image" | "secret" | "card"; readonly detail?: string };
 
+export interface AnnotatableBlock {
+  readonly id: string;
+  readonly targetLabel: string;
+  readonly selector: string;
+  readonly quote: string;
+}
+
 export interface ParsedOpenUi {
   readonly root: ElementNode | null;
   readonly controls: readonly OpenUiControl[];
+  readonly blocks: readonly AnnotatableBlock[];
   readonly defaults: Record<string, unknown>;
   readonly fallbackText: string;
   readonly hasMedia: boolean;
@@ -168,7 +176,21 @@ function parseButtonAction(raw: unknown, fallbackLabel: string): { message: stri
 export function parseOpenUiBody(body: string | undefined, state: Record<string, unknown> = {}): ParsedOpenUi {
   const trimmed = (body ?? "").trim();
   if (!trimmed || !looksLikeOpenUi(trimmed)) {
-    return { root: null, controls: [], defaults: {}, fallbackText: displayCardRefs(trimmed), hasMedia: false };
+    const plain = displayCardRefs(trimmed);
+    const blocks: AnnotatableBlock[] = plain
+      ? plain
+          .split(/\n{2,}/u)
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .slice(0, 20)
+          .map((p, i) => ({
+            id: `blk_${i}`,
+            targetLabel: p.slice(0, 48).replace(/\s+/gu, " "),
+            selector: `section:${i}`,
+            quote: p.slice(0, 140).replace(/\s+/gu, " "),
+          }))
+      : [];
+    return { root: null, controls: [], blocks, defaults: {}, fallbackText: plain, hasMedia: false };
   }
 
   try {
@@ -195,12 +217,58 @@ export function parseOpenUiBody(body: string | undefined, state: Record<string, 
     }
 
     if (!root) {
-      return { root: null, controls: [], defaults: declaredState, fallbackText: displayCardRefs(trimmed), hasMedia: false };
+      return { root: null, controls: [], blocks: [], defaults: declaredState, fallbackText: displayCardRefs(trimmed), hasMedia: false };
     }
 
     const controls: OpenUiControl[] = [];
+    const blocks: AnnotatableBlock[] = [];
     const defaults: Record<string, unknown> = { ...declaredState };
     let hasMedia = false;
+
+    const firstHeadingText = (node: unknown): string => {
+      if (!node || typeof node !== "object") return "";
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const found = firstHeadingText(item);
+          if (found) return found;
+        }
+        return "";
+      }
+      if ((node as ElementNode).type !== "element") return "";
+      const el = node as ElementNode;
+      const pr = (el.props ?? {}) as Record<string, unknown>;
+      if (el.typeName === "Title" && typeof pr["text"] === "string") return displayCardRefs(pr["text"]);
+      if (el.typeName === "Text" && typeof pr["text"] === "string") return displayCardRefs(pr["text"]);
+      if (el.typeName === "Markdown" && typeof pr["text"] === "string") return displayCardRefs(pr["text"]);
+      if (el.typeName === "Badge" && typeof pr["text"] === "string") return displayCardRefs(pr["text"]);
+      if (pr["children"]) return firstHeadingText(pr["children"]);
+      return "";
+    };
+
+    const collectQuote = (node: unknown): string => {
+      if (!node || typeof node !== "object") return "";
+      if (Array.isArray(node)) return node.map(collectQuote).filter(Boolean).join(" ");
+      if ((node as ElementNode).type !== "element") return "";
+      const el = node as ElementNode;
+      const pr = (el.props ?? {}) as Record<string, unknown>;
+      const bits: string[] = [];
+      for (const k of ["title", "text", "label", "caption", "description"]) {
+        if (typeof pr[k] === "string" && pr[k].trim()) bits.push(displayCardRefs(pr[k].trim()));
+      }
+      if (pr["children"]) bits.push(collectQuote(pr["children"]));
+      if (pr["items"]) bits.push(collectQuote(pr["items"]));
+      return bits.filter(Boolean).join(" ").replace(/\s+/gu, " ").trim().slice(0, 140);
+    };
+
+    const addBlock = (targetLabel: string, selector: string, quote: string) => {
+      const cleanLabel = targetLabel.replace(/\s+/gu, " ").trim().slice(0, 64) || `Block ${blocks.length + 1}`;
+      blocks.push({
+        id: `blk_${blocks.length}`,
+        targetLabel: cleanLabel,
+        selector,
+        quote: quote.replace(/\s+/gu, " ").trim().slice(0, 140),
+      });
+    };
 
     const visit = (node: unknown): void => {
       if (!node || typeof node !== "object") return;
@@ -211,6 +279,27 @@ export function parseOpenUiBody(body: string | undefined, state: Record<string, 
       if ((node as ElementNode).type !== "element") return;
       const el = node as ElementNode;
       const props = (el.props ?? {}) as Record<string, unknown>;
+
+      if (el.typeName === "Card") {
+        const heading = firstHeadingText(props["children"]) || `Card ${blocks.length + 1}`;
+        addBlock(heading, `card:${blocks.length}`, collectQuote(props["children"]));
+      } else if (el.typeName === "ListItem") {
+        const title = typeof props["title"] === "string" ? displayCardRefs(props["title"]) : `Item ${blocks.length + 1}`;
+        const desc = typeof props["description"] === "string" ? displayCardRefs(props["description"]) : "";
+        addBlock(title, `list-item:${blocks.length}`, desc ? `${title} - ${desc}` : title);
+      } else if (el.typeName === "Video") {
+        const cap = typeof props["caption"] === "string" ? props["caption"] : String(props["src"] ?? "Video");
+        addBlock(`Video: ${cap}`, `video:${blocks.length}`, cap);
+      } else if (el.typeName === "Image") {
+        const alt = typeof props["alt"] === "string" && props["alt"] ? props["alt"] : String(props["src"] ?? "Image");
+        addBlock(`Image: ${alt}`, `image:${blocks.length}`, alt);
+      } else if (el.typeName === "RadioGroup") {
+        const lbl = typeof props["label"] === "string" ? props["label"] : "Decision options";
+        addBlock(lbl, `radio:${blocks.length}`, normalizeOptions(props["options"]).map((o) => o.label).join(" / "));
+      } else if (el.typeName === "Diff") {
+        const fn = typeof props["filename"] === "string" ? props["filename"] : "Diff";
+        addBlock(`Diff: ${fn}`, `diff:${blocks.length}`, fn);
+      }
 
       if (el.typeName === "RadioGroup") {
         const name = reactiveTarget(props["value"]) ?? `$radio_${controls.length}`;
@@ -335,9 +424,9 @@ export function parseOpenUiBody(body: string | undefined, state: Record<string, 
     };
 
     visit(root);
-    return { root, controls, defaults, fallbackText: displayCardRefs(trimmed), hasMedia };
+    return { root, controls, blocks, defaults, fallbackText: displayCardRefs(trimmed), hasMedia };
   } catch {
-    return { root: null, controls: [], defaults: {}, fallbackText: displayCardRefs(trimmed), hasMedia: false };
+    return { root: null, controls: [], blocks: [], defaults: {}, fallbackText: displayCardRefs(trimmed), hasMedia: false };
   }
 }
 

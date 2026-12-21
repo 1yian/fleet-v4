@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Card, Entry, FleetPulse, Initiative, LiveBusEvent } from "../board/types.ts";
+import type { Card, Entry, FleetPulse, Initiative, LiveBusEvent, VisualAnnotation } from "../board/types.ts";
 import { resolveFleetHome } from "../config/home.ts";
 import type { CardSnapshot, ChatMessage, DecisionCard, LiveStreamState } from "./types.ts";
 
@@ -114,10 +114,24 @@ export class FleetClient {
     return this.request<{ ok: boolean }>("/api/chats/firstmate/stop", { method: "POST" });
   }
 
-  resolveCard(cardId: string, payload: { promptId?: string; reply: string; uiState?: Record<string, unknown>; context?: unknown }): Promise<{ card?: Card }> {
+  resolveCard(
+    cardId: string,
+    payload: {
+      promptId?: string;
+      reply: string;
+      uiState?: Record<string, unknown>;
+      context?: unknown;
+      annotations?: readonly VisualAnnotation[];
+      mode?: "iterate" | "resolve";
+    },
+  ): Promise<{ card?: Card }> {
     return this.request<{ card?: Card }>(`/api/cards/${encodeURIComponent(cardId)}/resolve`, {
       method: "POST",
-      body: JSON.stringify({ ...payload, mode: "resolve", clientId: newClientId() }),
+      body: JSON.stringify({
+        ...payload,
+        mode: payload.mode ?? (payload.annotations?.length ? "iterate" : "resolve"),
+        clientId: newClientId(),
+      }),
     });
   }
 

@@ -221,17 +221,18 @@ export function HelpDialog(props: {
   });
 
   const rows: ReadonlyArray<readonly [string, string]> = [
-    ["ctrl+p / ctrl+k", "Open command palette"],
-    ["1 / 2 / 3", "Switch between Chat, Inbox, and Board"],
+    ["ctrl+p / ctrl+k", "Open command & card palette"],
+    ["ctrl+i", "Open next Inbox decision card"],
+    ["esc", "Return from card page to First Mate chat"],
     ["ctrl+b", "Toggle right Fleet sidebar"],
     ["ctrl+t", "Switch color theme"],
-    ["j / k or ↑ / ↓", "Navigate cards or options"],
-    ["tab / shift+tab", "Cycle OpenUI controls in Inbox"],
-    ["space / enter", "Select option or submit decision"],
+    ["a", "Toggle Annotate mode on Inbox card"],
+    ["↑ / ↓ + enter", "Target block and pin note (in Annotate)"],
+    ["ctrl+s", "Send pinned annotations together"],
+    ["tab / shift+tab", "Cycle OpenUI controls in Inbox card"],
     ["o", "Open current card in Web UI"],
     ["s", "Snooze current Inbox decision card"],
-    ["r", "Toggle quick reply input in Inbox"],
-    ["d", "Toggle Overview / Diff in Board"],
+    ["d", "Toggle Overview / Diff on worker card"],
     ["mouse drag", "Select text and auto-copy (OSC 52)"],
     ["ctrl+c / ctrl+q", "Quit Fleet TUI"],
   ];

@@ -2,6 +2,11 @@ import type { CardAttachment, CardState, CardUiPayload, WorkerStatus } from "../
 
 export type TuiView = "chat" | "inbox" | "board";
 
+export type MainPage =
+  | { readonly kind: "chat" }
+  | { readonly kind: "inbox"; readonly cardId: string }
+  | { readonly kind: "worker"; readonly cardId: string };
+
 export interface CardSnapshot {
   readonly id: string;
   readonly title: string;

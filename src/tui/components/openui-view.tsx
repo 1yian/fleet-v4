@@ -2,7 +2,8 @@ import { TextAttributes, type SyntaxStyle } from "@opentui/core";
 import type { ElementNode } from "@openuidev/lang-core";
 import type React from "react";
 import { displayCardRefs } from "../../board/cardIds.ts";
-import type { OpenUiControl, ParsedOpenUi } from "../openui-parse.ts";
+import type { VisualAnnotation } from "../../board/types.ts";
+import type { AnnotatableBlock, OpenUiControl, ParsedOpenUi } from "../openui-parse.ts";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
 
@@ -18,6 +19,10 @@ export interface OpenUiViewProps {
   readonly focusedControlIndex?: number;
   readonly editingInputName?: string | null;
   readonly surfaceBg?: string;
+  readonly annotateMode?: boolean;
+  readonly activeBlockIndex?: number;
+  readonly annotations?: readonly VisualAnnotation[];
+  readonly onSelectBlock?: (index: number, openEditor: boolean) => void;
   readonly onFocusControl?: (index: number) => void;
   readonly onChangeField?: (name: string, value: unknown) => void;
   readonly onStartEditInput?: (name: string) => void;
@@ -32,6 +37,46 @@ export function OpenUiView(props: OpenUiViewProps) {
   const formState = props.formState ?? {};
   const focusedIndex = props.focusedControlIndex ?? -1;
   const baseBg = props.surfaceBg ?? theme.background;
+  const annotateMode = Boolean(props.annotateMode);
+  const activeBlockIndex = props.activeBlockIndex ?? -1;
+  const annotations = props.annotations ?? [];
+
+  const pinsForBlock = (block: AnnotatableBlock | undefined) => {
+    if (!block) return [] as Array<{ readonly num: number; readonly pin: VisualAnnotation }>;
+    const out: Array<{ readonly num: number; readonly pin: VisualAnnotation }> = [];
+    for (let i = 0; i < annotations.length; i += 1) {
+      const pin = annotations[i];
+      if (pin && pin.selector === block.selector) out.push({ num: i + 1, pin });
+    }
+    return out;
+  };
+
+  const renderPinNotes = (pins: ReadonlyArray<{ readonly num: number; readonly pin: VisualAnnotation }>, key: string) => {
+    if (pins.length === 0) return null;
+    return (
+      <box key={`${key}-pins`} flexDirection="column" gap={0} marginTop={0}>
+        {pins.map(({ num, pin }) => (
+          <box
+            key={`${key}-pin-${pin.id}`}
+            flexDirection="row"
+            gap={1}
+            backgroundColor={theme.backgroundElement}
+            paddingLeft={1}
+            paddingRight={1}
+          >
+            <box backgroundColor={theme.primary} paddingLeft={1} paddingRight={1} flexShrink={0}>
+              <text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
+                {num}
+              </text>
+            </box>
+            <text fg={theme.text} wrapMode="word" flexGrow={1}>
+              {pin.comment}
+            </text>
+          </box>
+        ))}
+      </box>
+    );
+  };
 
   if (!parsed.root) {
     if (!parsed.fallbackText) {
@@ -49,9 +94,15 @@ export function OpenUiView(props: OpenUiViewProps) {
   }
 
   let controlCursor = 0;
+  let blockCursor = 0;
   const nextControlIndex = (): number => {
     const idx = controlCursor;
     controlCursor += 1;
+    return idx;
+  };
+  const nextBlockIndex = (): number => {
+    const idx = blockCursor;
+    blockCursor += 1;
     return idx;
   };
 
@@ -64,13 +115,68 @@ export function OpenUiView(props: OpenUiViewProps) {
     return theme.textMuted;
   };
 
-  const renderControl = (ctrl: OpenUiControl, idx: number, key: string): React.ReactNode => {
-    const isFocused = focusedIndex === idx;
+  const wrapAnnotatable = (
+    blockIdx: number,
+    key: string,
+    inner: React.ReactNode,
+    fillBg?: string,
+    padX = 0,
+    padY = 0,
+  ): React.ReactNode => {
+    const block = parsed.blocks[blockIdx];
+    const pins = pinsForBlock(block);
+    const targeted = annotateMode && activeBlockIndex === blockIdx;
+    const borderColor = targeted ? theme.primary : pins.length > 0 ? theme.warning : undefined;
+    const bg = targeted ? theme.backgroundElement : fillBg;
+
+    if (!annotateMode && pins.length === 0 && !fillBg) {
+      return inner;
+    }
+
+    return (
+      <box
+        key={key}
+        width="100%"
+        border={borderColor ? ["left"] : undefined}
+        borderColor={borderColor}
+        customBorderChars={borderColor ? SplitBorderChars : undefined}
+        backgroundColor={bg}
+        paddingLeft={borderColor ? Math.max(1, padX) : padX}
+        paddingRight={padX}
+        paddingTop={padY}
+        paddingBottom={padY}
+        flexDirection="column"
+        gap={1}
+        onMouseOver={() => {
+          if (annotateMode) props.onSelectBlock?.(blockIdx, false);
+        }}
+        onMouseUp={(e: { stopPropagation(): void }) => {
+          if (!annotateMode) return;
+          e.stopPropagation();
+          props.onSelectBlock?.(blockIdx, true);
+        }}
+      >
+        {targeted ? (
+          <box flexDirection="row" justifyContent="space-between">
+            <text fg={theme.primary} attributes={TextAttributes.BOLD}>
+              ● {block?.targetLabel ?? "Block"}
+            </text>
+            <text fg={theme.primary}>enter pin note</text>
+          </box>
+        ) : null}
+        {inner}
+        {renderPinNotes(pins, key)}
+      </box>
+    );
+  };
+
+  const renderControl = (ctrl: OpenUiControl, idx: number, key: string, blockIdx?: number): React.ReactNode => {
+    const isFocused = !annotateMode && focusedIndex === idx;
 
     if (ctrl.kind === "radio" || ctrl.kind === "select") {
       const current = String(formState[ctrl.name] ?? "");
-      return (
-        <box key={key} flexDirection="column" gap={0}>
+      const body = (
+        <box flexDirection="column" gap={0}>
           {ctrl.label ? (
             <text fg={isFocused ? theme.primary : theme.textMuted} attributes={TextAttributes.BOLD}>
               {ctrl.label}
@@ -90,6 +196,10 @@ export function OpenUiView(props: OpenUiViewProps) {
                 paddingRight={2}
                 flexDirection="column"
                 onMouseUp={() => {
+                  if (annotateMode && blockIdx !== undefined) {
+                    props.onSelectBlock?.(blockIdx, true);
+                    return;
+                  }
                   props.onFocusControl?.(idx);
                   props.onChangeField?.(ctrl.name, item.value);
                 }}
@@ -114,6 +224,7 @@ export function OpenUiView(props: OpenUiViewProps) {
           })}
         </box>
       );
+      return blockIdx !== undefined ? wrapAnnotatable(blockIdx, key, body) : <box key={key}>{body}</box>;
     }
 
     if (ctrl.kind === "checkbox") {
@@ -128,6 +239,7 @@ export function OpenUiView(props: OpenUiViewProps) {
           paddingLeft={2}
           paddingRight={2}
           onMouseUp={() => {
+            if (annotateMode) return;
             props.onFocusControl?.(idx);
             props.onChangeField?.(ctrl.name, !checked);
           }}
@@ -142,7 +254,7 @@ export function OpenUiView(props: OpenUiViewProps) {
 
     if (ctrl.kind === "input") {
       const value = String(formState[ctrl.name] ?? "");
-      const editing = props.editingInputName === ctrl.name;
+      const editing = !annotateMode && props.editingInputName === ctrl.name;
       return (
         <box key={key} flexDirection="column">
           {ctrl.label ? (
@@ -158,6 +270,7 @@ export function OpenUiView(props: OpenUiViewProps) {
             paddingLeft={2}
             paddingRight={2}
             onMouseUp={() => {
+              if (annotateMode) return;
               props.onFocusControl?.(idx);
               props.onStartEditInput?.(ctrl.name);
             }}
@@ -198,6 +311,7 @@ export function OpenUiView(props: OpenUiViewProps) {
           paddingLeft={2}
           paddingRight={2}
           onMouseUp={() => {
+            if (annotateMode) return;
             props.onFocusControl?.(idx);
             props.onSubmitButton?.(ctrl.label, ctrl.message);
           }}
@@ -226,9 +340,8 @@ export function OpenUiView(props: OpenUiViewProps) {
             ? theme.primary
             : theme.textMuted;
 
-    return (
+    const row = (
       <box
-        key={key}
         border={["left"]}
         borderColor={isFocused ? theme.primary : accent}
         customBorderChars={SplitBorderChars}
@@ -239,6 +352,10 @@ export function OpenUiView(props: OpenUiViewProps) {
         justifyContent="space-between"
         gap={2}
         onMouseUp={() => {
+          if (annotateMode && blockIdx !== undefined) {
+            props.onSelectBlock?.(blockIdx, true);
+            return;
+          }
           props.onFocusControl?.(idx);
           if (ctrl.mediaKind === "card" && ctrl.detail) props.onJumpCard?.(ctrl.detail);
           else props.onOpenWeb?.();
@@ -253,10 +370,12 @@ export function OpenUiView(props: OpenUiViewProps) {
           </text>
         </box>
         <text fg={isFocused ? theme.primary : theme.textMuted} flexShrink={0}>
-          {ctrl.mediaKind === "card" ? "enter open" : "o open in web"}
+          {annotateMode ? "click to pin" : ctrl.mediaKind === "card" ? "enter open" : "o open in web"}
         </text>
       </box>
     );
+
+    return blockIdx !== undefined ? wrapAnnotatable(blockIdx, key, row) : <box key={key}>{row}</box>;
   };
 
   const renderNode = (raw: unknown, key: string, parentBg: string): React.ReactNode => {
@@ -306,20 +425,14 @@ export function OpenUiView(props: OpenUiViewProps) {
       }
 
       case "Card": {
-        return (
-          <box
-            key={key}
-            width="100%"
-            backgroundColor={theme.backgroundPanel}
-            paddingLeft={2}
-            paddingRight={2}
-            paddingTop={1}
-            paddingBottom={1}
-            flexDirection="column"
-            gap={1}
-          >
-            {renderNode(p["children"], `${key}-card`, theme.backgroundPanel)}
-          </box>
+        const bIdx = nextBlockIndex();
+        return wrapAnnotatable(
+          bIdx,
+          key,
+          <>{renderNode(p["children"], `${key}-card`, theme.backgroundPanel)}</>,
+          theme.backgroundPanel,
+          2,
+          1,
         );
       }
 
@@ -453,10 +566,13 @@ export function OpenUiView(props: OpenUiViewProps) {
       }
 
       case "Diff": {
+        const bIdx = nextBlockIndex();
         const hunks = String(p["hunks"] ?? "");
         if (!hunks.trim()) return null;
-        return (
-          <box key={key} flexDirection="column" width="100%">
+        return wrapAnnotatable(
+          bIdx,
+          key,
+          <box flexDirection="column" width="100%">
             {typeof p["filename"] === "string" ? (
               <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
                 {p["filename"]}
@@ -477,7 +593,7 @@ export function OpenUiView(props: OpenUiViewProps) {
               removedLineNumberBg={theme.diffRemovedLineNumberBg}
               showLineNumbers
             />
-          </box>
+          </box>,
         );
       }
 
@@ -491,16 +607,19 @@ export function OpenUiView(props: OpenUiViewProps) {
       }
 
       case "ListItem": {
+        const bIdx = nextBlockIndex();
         const title = displayCardRefs(String(p["title"] ?? ""));
         const desc = typeof p["description"] === "string" ? displayCardRefs(p["description"]) : "";
-        return (
-          <box key={key} flexDirection="column" paddingLeft={1}>
+        return wrapAnnotatable(
+          bIdx,
+          key,
+          <box flexDirection="column" paddingLeft={1}>
             <text fg={theme.text} wrapMode="word">
               <span fg={theme.primary}>•</span> <span fg={theme.text}>{title}</span>
               {desc ? <span fg={theme.textMuted}>  {desc}</span> : null}
             </text>
             {p["children"] ? renderNode(p["children"], `${key}-lic`, parentBg) : null}
-          </box>
+          </box>,
         );
       }
 
@@ -532,22 +651,33 @@ export function OpenUiView(props: OpenUiViewProps) {
         );
       }
 
-      case "RadioGroup":
+      case "RadioGroup": {
+        const bIdx = nextBlockIndex();
+        const idx = nextControlIndex();
+        const ctrl = parsed.controls[idx];
+        return ctrl ? renderControl(ctrl, idx, key, bIdx) : null;
+      }
+
+      case "Video":
+      case "Image": {
+        const bIdx = nextBlockIndex();
+        const idx = nextControlIndex();
+        const ctrl = parsed.controls[idx];
+        return ctrl ? renderControl(ctrl, idx, key, bIdx) : null;
+      }
+
       case "Select":
       case "SegmentedControl":
       case "Checkbox":
       case "Input":
       case "TextArea":
       case "Button":
-      case "Video":
-      case "Image":
       case "SecretInput":
       case "SecretLink":
       case "CardEmbed": {
         const idx = nextControlIndex();
         const ctrl = parsed.controls[idx];
-        if (!ctrl) return null;
-        return renderControl(ctrl, idx, key);
+        return ctrl ? renderControl(ctrl, idx, key) : null;
       }
 
       default: {
