@@ -12,7 +12,7 @@ import { InboxCardPage } from "./components/inbox-card-page.tsx";
 import { Sidebar } from "./components/sidebar.tsx";
 import { ToastOverlay, type ToastState } from "./components/toast.tsx";
 import { WorkerCardPage } from "./components/worker-card-page.tsx";
-import { THEME_LIST, THEMES, ThinRuleChars, createSyntaxStyle, type ThemeId } from "./theme.ts";
+import { THEME_LIST, THEMES, ThinRuleChars, createSyntaxStyle, loadTheme, saveTheme, type ThemeId } from "./theme.ts";
 import type { CardSnapshot, ChatMessage, DecisionCard, LiveStreamState, MainPage } from "./types.ts";
 import { cardNumber, copyToClipboard, openExternalUrl, truncateText } from "./utils.ts";
 
@@ -27,7 +27,7 @@ export interface FleetTuiProps {
 type ModalState =
   | { readonly kind: "none" }
   | { readonly kind: "palette" }
-  | { readonly kind: "theme" }
+  | { readonly kind: "theme"; readonly preview?: ThemeId }
   | { readonly kind: "help" }
   | { readonly kind: "snooze"; readonly card: DecisionCard };
 
@@ -38,7 +38,9 @@ export function FleetTuiApp(props: FleetTuiProps) {
 
   const { afk, change, error, input, sync } = useCaptainPresence(client.apiUrl, props.preview);
   usePaste(input);
-  const [themeId, setThemeId] = useState<ThemeId>("opencode");
+  const [modal, setModal] = useState<ModalState>({ kind: "none" });
+  const [selectedTheme, setSelectedTheme] = useState(loadTheme);
+  const themeId = modal.kind === "theme" && modal.preview ? modal.preview : selectedTheme;
   const theme = THEMES[themeId];
   const syntaxStyle = useMemo(() => createSyntaxStyle(theme, renderer.nativeScene), [themeId, renderer]);
 
@@ -48,7 +50,6 @@ export function FleetTuiApp(props: FleetTuiProps) {
   const [cards, setCards] = useState<CardSnapshot[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [stream, setStream] = useState<LiveStreamState | null>(null);
-  const [modal, setModal] = useState<ModalState>({ kind: "none" });
   const [cardEditing, setCardEditing] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -470,11 +471,16 @@ export function FleetTuiApp(props: FleetTuiProps) {
         category: "Themes",
         title: t.name,
         current: t.id === themeId,
-        onHighlight: () => setThemeId(t.id),
+        onHighlight: () => setModal({ kind: "theme", preview: t.id }),
         onSelect: () => {
-          setThemeId(t.id);
+          setSelectedTheme(t.id);
           setModal({ kind: "none" });
-          showToast(`Theme switched to ${t.name}`, "info");
+          try {
+            saveTheme(t.id);
+            showToast(`Theme switched to ${t.name}`, "info");
+          } catch {
+            showToast(`Could not save ${t.name}. Applied for this session only.`, "warning");
+          }
         },
       })),
     [themeId, showToast],

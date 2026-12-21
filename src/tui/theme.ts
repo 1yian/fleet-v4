@@ -1,6 +1,27 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { resolveFleetHome } from "../config/home.ts";
 import { SyntaxStyle, type BorderCharacters, type NativeResourceOwner, type ThemeTokenStyle } from "@opentui/core";
 
 export type ThemeId = "opencode" | "tokyonight" | "catppuccin" | "gruvbox";
+
+const themePath = join(resolveFleetHome(), "tui-theme");
+
+export function loadTheme(): ThemeId {
+  try {
+    const id = readFileSync(themePath, "utf8").trim();
+    return THEME_LIST.find(theme => theme.id === id)?.id ?? "opencode";
+  } catch {
+    return "opencode";
+  }
+}
+
+export function saveTheme(id: ThemeId) {
+  mkdirSync(resolveFleetHome(), { recursive: true });
+  const temp = `${themePath}.${process.pid}`;
+  writeFileSync(temp, id);
+  renameSync(temp, themePath);
+}
 
 export interface FleetTheme {
   readonly id: ThemeId;

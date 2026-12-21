@@ -32,7 +32,7 @@ const url = `http://127.0.0.1:${server.port}`;
 const opened = join(home, "opened");
 for (const cmd of ["open", "xdg-open"]) writeFileSync(join(home, cmd), `#!/bin/sh\nprintf %s "$1" > "${opened}"\n`, { mode: 0o755 });
 
-async function session(args: string[], run: (see: (text: string, keys?: string) => Promise<void>) => Promise<void>) {
+async function session(args: string[], run: (see: (text: string, keys?: string) => Promise<void>, background: () => number | undefined) => Promise<void>) {
   const rows = 42, cols = 144;
   const display = new Terminal({ rows, cols, allowProposedApi: true });
   const screen = () => Array.from({ length: rows }, (_, i) => display.buffer.active.getLine(i)?.translateToString(true).trimEnd()).join("\n");
@@ -55,7 +55,7 @@ async function session(args: string[], run: (see: (text: string, keys?: string) 
     });
   };
   try {
-    await run(see);
+    await run(see, () => display.buffer.active.getLine(0)?.getCell(0)?.getBgColor());
     proc.terminal!.write("\x11");
     assert.equal(await proc.exited, 0);
   } finally {
@@ -74,15 +74,26 @@ try {
     cardUi: { uiState: {}, openui: `$format = "csv"
 root = Col([Card([Title("Report export"), Text("Export the current report, including filters.")]), RadioGroup($format, [{label: "CSV file", value: "csv"}, {label: "JSON file", value: "json"}], "Format"), Button("Confirm", @ToAssistant("Save this format"))])` },
   });
-  await session(["--preview"], async see => {
+  await session([], async (see, background) => {
+    await see(card.title);
+    assert.equal(background(), 0x0a0a0a);
+    await see("Search themes", "\x14");
+    await see("Theme switched to Tokyo Night", "tokyo\r");
+    assert.equal(background(), 0x1a1b26);
+  });
+  await session(["--preview"], async (see, background) => {
     await see(card.title);
     await see("Workers");
+    assert.equal(background(), 0x1a1b26);
     await see("/theme", "/");
     await see("/web");
     await see("/annotate");
     await see("/inbox");
     await see("Search themes", "th\r");
+    await see("● Tokyo Night");
+    await see("● Gruvbox Dark", "\x1b[A");
     await see("!Search themes", "\x1b");
+    assert.equal(background(), 0x1a1b26);
     await see("Open the next decision", "/in");
     await see("needs your decision", "\t\r");
     await see("Report export");
@@ -148,7 +159,7 @@ root = Col([Card([Title("Report export"), Text("Export the current report, inclu
   const decision = runtime.cards.listEntries(card.id).find(e => e.kind === "decision");
   assert.match(decision?.text ?? "", /Save this format\nFormat: JSON file/u);
   assert.equal(runtime.cards.get(card.id)?.holder, "firstmate");
-  console.log("PASS: Real Fleet PTY with preview, slash commands, card links, live chat streaming, sidebar updates, annotations and decisions.");
+  console.log("PASS: Real Fleet PTY with theme persistence across quit and relaunch, preview, slash commands, card links, live chat streaming, sidebar updates, annotations and decisions.");
 } finally {
   release.resolve();
   await page?.close();
