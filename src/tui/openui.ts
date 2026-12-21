@@ -175,8 +175,7 @@ function parseButtonAction(raw: unknown): { message: string; url?: string } {
 }
 
 export function looksLikeOpenUi(text: string): boolean {
-  const trimmed = text.trim();
-  return /^\s*(?:root|\$\w+)\s*=/u.test(trimmed);
+  return /^\s*(?:root|\$\w+)\s*=/u.test(text.trim());
 }
 
 const REACTIVE_VALUE_COMPONENTS = new Set(["RadioGroup", "Input", "TextArea", "Select", "SegmentedControl", "Slider", "DatePicker"]);
@@ -330,8 +329,8 @@ function plainText(node: unknown): string {
   if (Array.isArray(node)) return node.map(plainText).filter(Boolean).join(" ");
   if (!isEl(node)) return "";
   const p = node.props as Record<string, unknown>;
-  if (node.typeName === "Link") return `${String(p["text"] ?? p["url"] ?? "")}`;
-  if (node.typeName === "Badge") return `[${String(p["text"] ?? "")}]`;
+  if (node.typeName === "Link") return String(p["text"] ?? p["url"] ?? "");
+  if (node.typeName === "Badge") return String(p["text"] ?? "");
   if (typeof p["text"] === "string") return displayCardRefs(p["text"]);
   if (typeof p["label"] === "string") return displayCardRefs(p["label"]);
   if (p["children"]) return plainText(p["children"]);
@@ -344,22 +343,22 @@ function renderInlineEl(node: ElementNode): string {
     case "Badge":
       return badge(displayCardRefs(String(p["text"] ?? "")), typeof p["color"] === "string" ? p["color"] : undefined);
     case "Caption":
-      return `${PALETTE.fgMuted}${displayCardRefs(String(p["text"] ?? ""))}${RESET}`;
+      return `${PALETTE.textMuted}${displayCardRefs(String(p["text"] ?? ""))}${RESET}`;
     case "Label":
-      return `${BOLD}${PALETTE.fgSecondary}${displayCardRefs(String(p["text"] ?? ""))}${RESET}`;
+      return `${PALETTE.textSecondary}${displayCardRefs(String(p["text"] ?? ""))}${RESET}`;
     case "Text": {
-      const color = p["color"] === "muted" ? PALETTE.fgMuted : p["color"] === "secondary" ? PALETTE.fgSecondary : PALETTE.fgText;
+      const color = p["color"] === "muted" ? PALETTE.textMuted : p["color"] === "secondary" ? PALETTE.textSecondary : PALETTE.textPrimary;
       return renderInlineMarkdown(displayCardRefs(String(p["text"] ?? "")), color);
     }
     case "Title":
-      return `${BOLD}${PALETTE.fgWhite}${displayCardRefs(String(p["text"] ?? ""))}${RESET}`;
+      return `${BOLD}${PALETTE.textPrimary}${displayCardRefs(String(p["text"] ?? ""))}${RESET}`;
     case "Link": {
       const label = displayCardRefs(String(p["text"] ?? p["url"] ?? "Link"));
       const url = String(p["url"] ?? "");
-      return url ? oscLink(url, `${UNDERLINE}${PALETTE.fgAccent}${label}${RESET}`) : `${PALETTE.fgAccent}${label}${RESET}`;
+      return url ? oscLink(url, `${UNDERLINE}${PALETTE.accent}${label}${RESET}`) : `${PALETTE.accent}${label}${RESET}`;
     }
     default:
-      return `${PALETTE.fgText}${plainText(node)}${RESET}`;
+      return `${PALETTE.textPrimary}${plainText(node)}${RESET}`;
   }
 }
 
@@ -369,7 +368,7 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
 
   if (!evaluated.root) {
     return {
-      lines: evaluated.error ? [`${PALETTE.fgDanger}OpenUI parse error: ${evaluated.error}${RESET}`] : [],
+      lines: evaluated.error ? [`${PALETTE.statusError}OpenUI parse error: ${evaluated.error}${RESET}`] : [],
       controlLineOffsets,
     };
   }
@@ -380,13 +379,12 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
   const renderNode = (node: unknown, width: number, baseOffset: number): string[] => {
     const w = Math.max(16, width);
     if (typeof node === "string" || typeof node === "number") {
-      return wrapRichText(displayCardRefs(String(node)), w, PALETTE.fgText);
+      return wrapRichText(displayCardRefs(String(node)), w, PALETTE.textPrimary);
     }
     if (Array.isArray(node)) {
       const out: string[] = [];
       for (const child of node) {
-        const sub = renderNode(child, w, baseOffset + out.length);
-        out.push(...sub);
+        out.push(...renderNode(child, w, baseOffset + out.length));
       }
       return out;
     }
@@ -421,6 +419,17 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
 
       case "Card": {
         const children = Array.isArray(p["children"]) ? p["children"] : [];
+        const hasForm = children.some((c) => isEl(c) && (c.typeName === "Form" || c.typeName === "RadioGroup"));
+        if (hasForm) {
+          const body: string[] = [];
+          children.forEach((child, idx) => {
+            const sub = renderNode(child, w, baseOffset + body.length);
+            if (!sub.length) return;
+            if (body.length && idx > 0 && body[body.length - 1] !== "") body.push("");
+            body.push(...sub);
+          });
+          return body;
+        }
         const innerW = Math.max(12, w - 4);
         const body: string[] = [];
         children.forEach((child, idx) => {
@@ -429,12 +438,12 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
           if (body.length && idx > 0 && body[body.length - 1] !== "") body.push("");
           body.push(...sub);
         });
-        const cardBg = p["variant"] === "soft" ? PALETTE.bgSurface : PALETTE.bgCanvas;
-        const out: string[] = [`${PALETTE.fgBorder}╭${"─".repeat(Math.max(2, w - 2))}╮${RESET}`];
+        const surfaceBg = PALETTE.bgSurface;
+        const out: string[] = [fillLine("", w, surfaceBg)];
         for (const line of body) {
-          out.push(`${PALETTE.fgBorder}│${RESET}${fillLine(` ${line} `, w - 2, cardBg)}${PALETTE.fgBorder}│${RESET}`);
+          out.push(fillLine(`  ${line}`, w, surfaceBg));
         }
-        out.push(`${PALETTE.fgBorder}╰${"─".repeat(Math.max(2, w - 2))}╯${RESET}`);
+        out.push(fillLine("", w, surfaceBg));
         return out;
       }
 
@@ -453,13 +462,13 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
           }
           if (lw > 18) {
             return [
-              `${BOLD}${PALETTE.fgSecondary}${leftEls.map(plainText).join(" ")}${RESET}`,
-              ...wrapRichText(rightPlain, Math.max(12, w - 2), PALETTE.fgText).map((wl) => `  ${wl}`),
+              `${PALETTE.textSecondary}${leftEls.map(plainText).join(" ")}${RESET}`,
+              ...wrapRichText(rightPlain, Math.max(12, w - 2), PALETTE.textPrimary).map((wl) => `  ${wl}`),
             ];
           }
-          const keyW = Math.min(Math.max(lw, 14), Math.floor(w * 0.3));
+          const keyW = Math.min(Math.max(lw, 14), Math.floor(w * 0.28));
           const valW = Math.max(12, w - keyW - 2);
-          const wrapped = wrapRichText(rightPlain, valW, PALETTE.fgText);
+          const wrapped = wrapRichText(rightPlain, valW, PALETTE.textPrimary);
           return wrapped.map((wl, i) =>
             i === 0 ? `${padRight(leftStr, keyW)}  ${wl}` : `${" ".repeat(keyW + 2)}${wl}`,
           );
@@ -486,7 +495,7 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
       }
 
       case "Divider":
-        return [`${PALETTE.fgBorder}${"─".repeat(w)}${RESET}`];
+        return [`${PALETTE.borderHairline}${"─".repeat(w)}${RESET}`];
 
       case "Spacer":
         return [""];
@@ -494,21 +503,21 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
       case "Title": {
         const txt = displayCardRefs(String(p["text"] ?? ""));
         const sz = String(p["size"] ?? "md");
-        const color = sz === "xl" || sz === "lg" ? `${BOLD}${PALETTE.fgWhite}` : `${BOLD}${PALETTE.fgAccentSoft}`;
+        const color = sz === "xl" || sz === "lg" ? `${BOLD}${PALETTE.textPrimary}` : `${BOLD}${PALETTE.textSecondary}`;
         return wrapPlain(txt, w).map((l) => `${color}${l}${RESET}`);
       }
 
       case "Text": {
         const txt = displayCardRefs(String(p["text"] ?? ""));
-        const color = p["color"] === "muted" ? PALETTE.fgMuted : p["color"] === "secondary" ? PALETTE.fgSecondary : PALETTE.fgText;
+        const color = p["color"] === "muted" ? PALETTE.textMuted : p["color"] === "secondary" ? PALETTE.textSecondary : PALETTE.textPrimary;
         return wrapRichText(txt, w, color);
       }
 
       case "Caption":
-        return wrapPlain(displayCardRefs(String(p["text"] ?? "")), w).map((l) => `${PALETTE.fgMuted}${l}${RESET}`);
+        return wrapPlain(displayCardRefs(String(p["text"] ?? "")), w).map((l) => `${PALETTE.textMuted}${l}${RESET}`);
 
       case "Label":
-        return wrapPlain(displayCardRefs(String(p["text"] ?? "")), w).map((l) => `${BOLD}${PALETTE.fgSecondary}${l}${RESET}`);
+        return wrapPlain(displayCardRefs(String(p["text"] ?? "")), w).map((l) => `${PALETTE.textSecondary}${l}${RESET}`);
 
       case "Badge":
         return [badge(displayCardRefs(String(p["text"] ?? "")), typeof p["color"] === "string" ? p["color"] : undefined)];
@@ -516,19 +525,19 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
       case "Link": {
         const label = displayCardRefs(String(p["text"] ?? p["url"] ?? "Link"));
         const url = String(p["url"] ?? "");
-        const rendered = url ? oscLink(url, `${UNDERLINE}${PALETTE.fgAccent}${label}${RESET}`) : `${PALETTE.fgAccent}${label}${RESET}`;
+        const rendered = url ? oscLink(url, `${UNDERLINE}${PALETTE.accent}${label}${RESET}`) : `${PALETTE.accent}${label}${RESET}`;
         return [rendered];
       }
 
       case "Markdown":
-        return renderMarkdownBlock(displayCardRefs(String(p["text"] ?? "")), w, PALETTE.fgText);
+        return renderMarkdownBlock(displayCardRefs(String(p["text"] ?? "")), w, PALETTE.textPrimary);
 
       case "Quote": {
-        const lines = wrapRichText(displayCardRefs(String(p["text"] ?? "")), w - 3, PALETTE.fgSecondary).map(
-          (l) => `${PALETTE.fgAccent}▎${RESET} ${ITALIC}${l}${RESET}`,
+        const lines = wrapRichText(displayCardRefs(String(p["text"] ?? "")), w - 3, PALETTE.textSecondary).map(
+          (l) => `${PALETTE.borderStrong}▎${RESET} ${ITALIC}${l}${RESET}`,
         );
         if (typeof p["cite"] === "string" && p["cite"]) {
-          lines.push(`${PALETTE.fgMuted}  - ${p["cite"]}${RESET}`);
+          lines.push(`${PALETTE.textMuted}  - ${p["cite"]}${RESET}`);
         }
         return lines;
       }
@@ -544,22 +553,22 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
         const out: string[] = [];
         items.forEach((item, idx) => {
           if (!isEl(item)) {
-            out.push(...wrapRichText(`• ${plainText(item)}`, w, PALETTE.fgText));
+            out.push(...wrapRichText(`- ${plainText(item)}`, w, PALETTE.textPrimary));
             return;
           }
           const ip = item.props as Record<string, unknown>;
-          const bullet = markerMode === "none" ? "" : markerMode === "number" ? `${idx + 1}. ` : "• ";
+          const bullet = markerMode === "none" ? "" : markerMode === "number" ? `${idx + 1}. ` : "- ";
           const title = typeof ip["title"] === "string" ? displayCardRefs(ip["title"]) : "";
           const desc = typeof ip["description"] === "string" ? displayCardRefs(ip["description"]) : "";
           const indent = bullet ? " ".repeat(visWidth(bullet)) : "";
           if (title) {
             const firstLines = wrapPlain(title, Math.max(10, w - visWidth(bullet)));
             firstLines.forEach((fl, li) => {
-              out.push(li === 0 ? `${PALETTE.fgAccent}${bullet}${RESET}${BOLD}${PALETTE.fgWhite}${fl}${RESET}` : `${indent}${BOLD}${PALETTE.fgWhite}${fl}${RESET}`);
+              out.push(li === 0 ? `${PALETTE.textMuted}${bullet}${RESET}${BOLD}${PALETTE.textPrimary}${fl}${RESET}` : `${indent}${BOLD}${PALETTE.textPrimary}${fl}${RESET}`);
             });
           }
           if (desc) {
-            const descLines = wrapRichText(desc, Math.max(10, w - indent.length), PALETTE.fgSecondary);
+            const descLines = wrapRichText(desc, Math.max(10, w - indent.length), PALETTE.textSecondary);
             descLines.forEach((dl) => out.push(`${indent}${dl}`));
           }
           if (idx < items.length - 1) out.push("");
@@ -579,38 +588,31 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
       case "Image": {
         const isVideo = node.typeName === "Video";
         const caption = String(p["caption"] ?? p["alt"] ?? p["src"] ?? (isVideo ? "Recording" : "Image"));
-        const icon = isVideo ? "▶ VIDEO" : "▣ IMAGE";
-        const left = `${PALETTE.bgBadgePurple}${PALETTE.fgPurple} ${icon} ${RESET} ${BOLD}${PALETTE.fgText}${caption}${RESET}`;
-        const right = `${PALETTE.fgAccent}[o] Open in Web UI${RESET}`;
-        return [
-          `${PALETTE.fgBorderStrong}┌${"─".repeat(Math.max(2, w - 2))}┐${RESET}`,
-          `${PALETTE.fgBorderStrong}│${RESET}${fillLine(` ${joinColumns(left, right, Math.max(10, w - 4))} `, w - 2, PALETTE.bgElevated)}${PALETTE.fgBorderStrong}│${RESET}`,
-          `${PALETTE.fgBorderStrong}└${"─".repeat(Math.max(2, w - 2))}┘${RESET}`,
-        ];
+        const tag = isVideo ? "Video" : "Image";
+        const left = `${PALETTE.borderStrong}▎${RESET} ${PALETTE.textMuted}${tag}${RESET}  ${PALETTE.textPrimary}${caption}${RESET}`;
+        const right = `${PALETTE.textMuted}o  open in web${RESET} `;
+        return [joinColumns(left, right, w, PALETTE.bgElevated)];
       }
 
       case "Diff": {
         const filename = String(p["filename"] ?? "diff");
         const hunks = String(p["hunks"] ?? "").split("\n").slice(0, 36);
-        const out: string[] = [
-          `${PALETTE.fgBorder}╭─ ${BOLD}${PALETTE.fgAccentSoft}${filename}${RESET} ${PALETTE.fgBorder}${"─".repeat(Math.max(1, w - visWidth(filename) - 5))}╮${RESET}`,
-        ];
+        const out: string[] = [`${PALETTE.textSecondary}${filename}${RESET}`];
         for (const hl of hunks) {
           const lineBg = hl.startsWith("+") && !hl.startsWith("+++")
             ? PALETTE.bgDiffAdd
             : hl.startsWith("-") && !hl.startsWith("---")
               ? PALETTE.bgDiffDel
-              : PALETTE.bgCanvas;
+              : PALETTE.bgSurface;
           const lineFg = hl.startsWith("+") && !hl.startsWith("+++")
-            ? PALETTE.fgOk
+            ? PALETTE.statusOk
             : hl.startsWith("-") && !hl.startsWith("---")
-              ? PALETTE.fgDanger
+              ? PALETTE.statusError
               : hl.startsWith("@@")
-                ? PALETTE.fgAccent
-                : PALETTE.fgSecondary;
-          out.push(`${PALETTE.fgBorder}│${RESET}${fillLine(` ${lineFg}${hl}${RESET}`, w - 2, lineBg)}${PALETTE.fgBorder}│${RESET}`);
+                ? PALETTE.accent
+                : PALETTE.textSecondary;
+          out.push(fillLine(` ${lineFg}${hl}${RESET}`, w, lineBg));
         }
-        out.push(`${PALETTE.fgBorder}╰${"─".repeat(Math.max(2, w - 2))}╯${RESET}`);
         return out;
       }
 
@@ -619,26 +621,21 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
         const info = opts.cardLookup?.(cid);
         const label = cardLabel(cid);
         const title = info ? displayCardRefs(info.title) : `Card ${label}`;
-        const status = info ? badge(info.status, info.status === "Waiting on captain" ? "warning" : info.status === "Running" ? "info" : "neutral") : "";
-        const left = `${PALETTE.fgAccent}◆ ${BOLD}${label}${RESET} ${PALETTE.fgText}${title}${RESET}`;
-        return [
-          `${PALETTE.fgBorderFocus}╭${"─".repeat(Math.max(2, w - 2))}╮${RESET}`,
-          `${PALETTE.fgBorderFocus}│${RESET}${fillLine(` ${joinColumns(left, status, Math.max(10, w - 4))} `, w - 2, PALETTE.bgSurface)}${PALETTE.fgBorderFocus}│${RESET}`,
-          `${PALETTE.fgBorderFocus}╰${"─".repeat(Math.max(2, w - 2))}╯${RESET}`,
-        ];
+        const needsAttention = info?.status === "Needs you";
+        const barColor = needsAttention ? PALETTE.statusNeedsYou : PALETTE.borderStrong;
+        const statusColor = needsAttention ? PALETTE.statusNeedsYou : PALETTE.textMuted;
+        const statusText = info ? `${statusColor}${info.status}${RESET} ` : "";
+        const left = `${barColor}▎${RESET} ${PALETTE.textMuted}${label}${RESET}  ${PALETTE.textPrimary}${title}${RESET}`;
+        return [joinColumns(left, statusText, w, PALETTE.bgSurface)];
       }
 
       case "SecretInput":
       case "SecretLink": {
         const label = String(p["label"] ?? p["name"] ?? "Secret");
         const scope = String(p["scope"] ?? "");
-        const left = `${PALETTE.fgWarn}🔒 ${BOLD}${label}${RESET} ${PALETTE.fgMuted}(${scope})${RESET}`;
-        const right = `${PALETTE.fgAccent}[o] Secure entry in Web UI${RESET}`;
-        return [
-          `${PALETTE.fgWarn}┌${"─".repeat(Math.max(2, w - 2))}┐${RESET}`,
-          `${PALETTE.fgWarn}│${RESET}${fillLine(` ${joinColumns(left, right, Math.max(10, w - 4))} `, w - 2, PALETTE.bgElevated)}${PALETTE.fgWarn}│${RESET}`,
-          `${PALETTE.fgWarn}└${"─".repeat(Math.max(2, w - 2))}┘${RESET}`,
-        ];
+        const left = `${PALETTE.statusNeedsYou}▎${RESET} ${PALETTE.statusNeedsYou}Secret${RESET}  ${PALETTE.textPrimary}${label}${RESET} ${PALETTE.textMuted}${scope}${RESET}`;
+        const right = `${PALETTE.textMuted}o  enter in web${RESET} `;
+        return [joinColumns(left, right, w, PALETTE.bgElevated)];
       }
 
       case "RadioGroup": {
@@ -650,27 +647,25 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
         const label = typeof p["label"] === "string" ? p["label"] : "Select option";
         const options = normalizeOptions(p["options"]);
         const out: string[] = [];
-        const focusTag = focused ? ` ${PALETTE.bgBadgeInfo}${PALETTE.fgAccentSoft} ↑/↓ pick · Tab next ${RESET}` : "";
-        out.push(`${focused ? `${BOLD}${PALETTE.fgAccent}` : `${BOLD}${PALETTE.fgText}`}${label}${RESET}${focusTag}`);
-        const innerW = Math.max(12, w - 4);
-        options.forEach((opt) => {
+        out.push(`${focused ? `${BOLD}${PALETTE.textPrimary}` : `${BOLD}${PALETTE.textSecondary}`}${label}${RESET}`);
+        const innerW = Math.max(12, w - 5);
+        options.forEach((opt, optIdx) => {
           const isSelected = opt.value === selectedVal;
-          const borderColor = focused && isSelected ? PALETTE.fgBorderFocus : isSelected ? PALETTE.fgAccent : PALETTE.fgBorder;
-          const rowBg = isSelected ? PALETTE.bgSelected : PALETTE.bgSurface;
-          const radioGlyph = isSelected ? `${PALETTE.fgAccent}◉${RESET}` : `${PALETTE.fgMuted}○${RESET}`;
-          const titleLines = wrapPlain(displayCardRefs(opt.label), Math.max(10, innerW - 3));
-          out.push(`${borderColor}╭${"─".repeat(Math.max(2, w - 2))}╮${RESET}`);
+          const rowBg = isSelected ? (focused ? PALETTE.bgSelected : PALETTE.bgElevated) : PALETTE.bgSurface;
+          const bar = isSelected ? (focused ? `${PALETTE.accent}▎${RESET}` : `${PALETTE.borderFocus}▎${RESET}`) : `${PALETTE.borderHairline}│${RESET}`;
+          const dot = isSelected ? `${focused ? PALETTE.accent : PALETTE.textPrimary}●${RESET}` : `${PALETTE.textSubtle}○${RESET}`;
+          const titleLines = wrapPlain(displayCardRefs(opt.label), innerW);
           titleLines.forEach((tl, ti) => {
-            const prefix = ti === 0 ? `${radioGlyph} ` : "  ";
-            const styled = isSelected ? `${BOLD}${PALETTE.fgWhite}${tl}${RESET}` : `${PALETTE.fgText}${tl}${RESET}`;
-            out.push(`${borderColor}│${RESET}${fillLine(` ${prefix}${styled}`, w - 2, rowBg)}${borderColor}│${RESET}`);
+            const prefix = ti === 0 ? `${bar} ${dot} ` : `${bar}   `;
+            const styled = isSelected ? `${BOLD}${PALETTE.textPrimary}${tl}${RESET}` : `${PALETTE.textSecondary}${tl}${RESET}`;
+            out.push(fillLine(`${prefix}${styled}`, w, rowBg));
           });
           if (opt.description) {
-            for (const dl of wrapRichText(displayCardRefs(opt.description), Math.max(10, innerW - 3), PALETTE.fgSecondary)) {
-              out.push(`${borderColor}│${RESET}${fillLine(`   ${dl}`, w - 2, rowBg)}${borderColor}│${RESET}`);
+            for (const dl of wrapRichText(displayCardRefs(opt.description), innerW, isSelected ? PALETTE.textSecondary : PALETTE.textMuted)) {
+              out.push(fillLine(`${bar}   ${dl}`, w, rowBg));
             }
           }
-          out.push(`${borderColor}╰${"─".repeat(Math.max(2, w - 2))}╯${RESET}`);
+          if (optIdx < options.length - 1) out.push("");
         });
         return out;
       }
@@ -685,27 +680,22 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
         const curVal = String(state[key] ?? "");
         const label = typeof p["label"] === "string" ? p["label"] : "Input";
         const placeholder = typeof p["placeholder"] === "string" ? p["placeholder"] : "";
-        const bc = editing ? PALETTE.fgOk : focused ? PALETTE.fgBorderFocus : PALETTE.fgBorder;
-        const hint = editing
-          ? ` ${PALETTE.bgBadgeOk}${PALETTE.fgOk} TYPING · Esc done ${RESET}`
-          : focused
-            ? ` ${PALETTE.bgBadgeInfo}${PALETTE.fgAccentSoft} Enter to type · Tab next ${RESET}`
-            : "";
+        const barColor = editing ? PALETTE.statusOk : focused ? PALETTE.accent : PALETTE.borderStrong;
         const out: string[] = [
-          `${focused ? `${BOLD}${PALETTE.fgAccent}` : `${BOLD}${PALETTE.fgSecondary}`}${label}${RESET}${hint}`,
-          `${bc}╭${"─".repeat(Math.max(2, w - 2))}╮${RESET}`,
+          `${focused ? `${BOLD}${PALETTE.textPrimary}` : PALETTE.textSecondary}${label}${RESET}`,
         ];
         const innerW = Math.max(10, w - 4);
         if (curVal) {
-          const shown = editing ? `${curVal}█` : curVal;
+          const shown = editing ? `${curVal}▍` : curVal;
           for (const line of wrapPlain(shown, innerW)) {
-            out.push(`${bc}│${RESET}${fillLine(` ${PALETTE.fgWhite}${line}${RESET}`, w - 2, PALETTE.bgInput)}${bc}│${RESET}`);
+            out.push(fillLine(`${barColor}▎${RESET} ${PALETTE.textPrimary}${line}${RESET}`, w, PALETTE.bgInput));
           }
         } else {
-          const ph = editing ? `${PALETTE.fgWhite}█${RESET} ${DIM}${PALETTE.fgMuted}${placeholder}${RESET}` : `${DIM}${PALETTE.fgMuted}${placeholder || "Empty"}${RESET}`;
-          out.push(`${bc}│${RESET}${fillLine(` ${truncateAnsi(ph, innerW)}`, w - 2, PALETTE.bgInput)}${bc}│${RESET}`);
+          const ph = editing
+            ? `${PALETTE.textPrimary}▍${RESET} ${DIM}${PALETTE.textMuted}${placeholder}${RESET}`
+            : `${DIM}${PALETTE.textMuted}${placeholder || "Type a note..."}${RESET}`;
+          out.push(fillLine(`${barColor}▎${RESET} ${truncateAnsi(ph, innerW)}`, w, PALETTE.bgInput));
         }
-        out.push(`${bc}╰${"─".repeat(Math.max(2, w - 2))}╯${RESET}`);
         return out;
       }
 
@@ -716,9 +706,9 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
         const key = reactiveTarget(p["checked"]) ?? `$check_${myIdx}`;
         const checked = Boolean(state[key]);
         const label = typeof p["label"] === "string" ? p["label"] : "Toggle";
-        const box = checked ? `${PALETTE.fgOk}[✓]${RESET}` : `${PALETTE.fgMuted}[ ]${RESET}`;
-        const bar = focused ? `${PALETTE.fgAccent}▎ ${RESET}` : "  ";
-        return [`${bar}${box} ${focused ? `${BOLD}${PALETTE.fgWhite}` : PALETTE.fgText}${label}${RESET}`];
+        const box = checked ? `${PALETTE.statusOk}[✓]${RESET}` : `${PALETTE.textMuted}[ ]${RESET}`;
+        const bar = focused ? `${PALETTE.accent}▎ ${RESET}` : "  ";
+        return [`${bar}${box} ${focused ? `${BOLD}${PALETTE.textPrimary}` : PALETTE.textSecondary}${label}${RESET}`];
       }
 
       case "Select":
@@ -732,12 +722,12 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
         const label = typeof p["label"] === "string" ? p["label"] : "";
         const pills = options.map((opt) =>
           opt.value === selectedVal
-            ? `${PALETTE.bgButtonPrimary}${BOLD}${PALETTE.fgDark} ${opt.label} ${RESET}`
-            : `${PALETTE.bgBadgeNeutral}${PALETTE.fgSecondary} ${opt.label} ${RESET}`,
+            ? `${PALETTE.bgButtonPrimary}${BOLD}${PALETTE.textInverse} ${opt.label} ${RESET}`
+            : `${PALETTE.bgBadgeNeutral}${PALETTE.textSecondary} ${opt.label} ${RESET}`,
         );
         const out: string[] = [];
-        if (label) out.push(`${focused ? `${BOLD}${PALETTE.fgAccent}` : `${BOLD}${PALETTE.fgSecondary}`}${label}${RESET}`);
-        out.push(`${focused ? `${PALETTE.fgAccent}▎ ${RESET}` : ""}${pills.join(" ")}`);
+        if (label) out.push(`${focused ? `${BOLD}${PALETTE.textPrimary}` : PALETTE.textSecondary}${label}${RESET}`);
+        out.push(`${focused ? `${PALETTE.accent}▎ ${RESET}` : ""}${pills.join(" ")}`);
         return out;
       }
 
@@ -750,15 +740,14 @@ export function renderOpenUiToLines(evaluated: EvaluatedOpenUi, opts: RenderOpen
         const btnBg = isPrimary
           ? focused ? PALETTE.bgButtonPrimaryFocus : PALETTE.bgButtonPrimary
           : focused ? PALETTE.bgSelected : PALETTE.bgButtonSecondary;
-        const btnFg = isPrimary ? `${BOLD}${PALETTE.fgDark}` : `${BOLD}${PALETTE.fgText}`;
-        const glyph = focused ? "▶ " : "";
-        const hint = focused ? `  ${PALETTE.fgAccent}↵ Enter to submit${RESET}` : "";
-        return [`${btnBg}${btnFg}  ${glyph}${label}  ${RESET}${hint}`];
+        const btnFg = isPrimary ? `${BOLD}${PALETTE.textInverse}` : `${BOLD}${PALETTE.textPrimary}`;
+        const indicator = focused ? `${PALETTE.accent}▎${RESET} ` : "";
+        return [`${indicator}${btnBg}${btnFg}  ${label}  ${RESET}`];
       }
 
       default: {
         const txt = plainText(node);
-        return txt ? wrapRichText(txt, w, PALETTE.fgSecondary) : [];
+        return txt ? wrapRichText(txt, w, PALETTE.textSecondary) : [];
       }
     }
   };

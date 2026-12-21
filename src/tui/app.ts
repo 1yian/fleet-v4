@@ -9,8 +9,7 @@ import {
   RESET,
   SPINNER_FRAMES,
   UNDERLINE,
-  badge,
-  drawBox,
+  drawModalBox,
   fillLine,
   formatClock,
   joinColumns,
@@ -69,23 +68,23 @@ const SNOOZE_PRESETS: ReadonlyArray<{ readonly label: string; readonly durationM
   { label: "Park (no timer)", durationMs: () => null, reason: "Parked indefinitely" },
 ];
 
-function cardStatusLabel(card: CardSnapshot): { readonly text: string; readonly tone: string; readonly glyph: string } {
-  if (card.state === "done") return { text: "Done", tone: "success", glyph: "✓" };
-  if (card.state === "canceled") return { text: "Canceled", tone: "neutral", glyph: "×" };
+function cardStatusMeta(card: CardSnapshot): { readonly text: string; readonly color: string; readonly glyph: string } {
+  if (card.state === "done") return { text: "Done", color: PALETTE.textMuted, glyph: "✓" };
+  if (card.state === "canceled") return { text: "Canceled", color: PALETTE.textSubtle, glyph: "-" };
   if (card.state === "running") {
     return card.workerStatus === "in-review"
-      ? { text: "In review", tone: "purple", glyph: "◎" }
-      : { text: "Running", tone: "info", glyph: "●" };
+      ? { text: "In review", color: PALETTE.textSecondary, glyph: "●" }
+      : { text: "Running", color: PALETTE.textPrimary, glyph: "●" };
   }
-  if (card.state === "watching") return { text: "Watching", tone: "purple", glyph: "◉" };
-  if (card.state === "queued") return { text: "Queued", tone: "neutral", glyph: "◌" };
-  if (card.state === "waiting") return { text: "Waiting", tone: "neutral", glyph: "◷" };
+  if (card.state === "watching") return { text: "Watching", color: PALETTE.textSecondary, glyph: "○" };
+  if (card.state === "queued") return { text: "Queued", color: PALETTE.textMuted, glyph: "○" };
+  if (card.state === "waiting") return { text: "Waiting", color: PALETTE.textMuted, glyph: "○" };
   if (card.holder === "captain") {
-    if (card.snoozeUntil !== null && card.snoozeUntil > Date.now()) return { text: "Snoozed", tone: "neutral", glyph: "☾" };
-    return { text: "Needs you", tone: "warning", glyph: "◆" };
+    if (card.snoozeUntil !== null && card.snoozeUntil > Date.now()) return { text: "Snoozed", color: PALETTE.textMuted, glyph: "○" };
+    return { text: "Needs you", color: PALETTE.statusNeedsYou, glyph: "●" };
   }
-  if (card.workerStatus === "ready-to-merge") return { text: "Ready to merge", tone: "success", glyph: "⎇" };
-  return { text: "Held", tone: "warning", glyph: "◈" };
+  if (card.workerStatus === "ready-to-merge") return { text: "Ready", color: PALETTE.statusOk, glyph: "●" };
+  return { text: "Held", color: PALETTE.textSecondary, glyph: "○" };
 }
 
 function upsertById<T extends { readonly id: string; readonly updatedAt: number }>(rows: readonly T[], item: T): T[] {
@@ -102,6 +101,25 @@ function formatDuration(ms?: number): string {
   if (!ms || ms < 100) return "<0.1s";
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function cleanToolSummary(raw: string): string {
+  return raw
+    .replace(/^\$\s*/u, "")
+    .replace(/\s+--(?:openui|body|summary|needs|evidence)\b.*$/u, "")
+    .trim()
+    .slice(0, 44);
+}
+
+function truncateWords(text: string, limit: number): string {
+  const clean = text.trim();
+  if (clean.length <= limit) return clean;
+  const cut = clean.slice(0, limit).replace(/\s+\S*$/u, "").trim();
+  return `${cut || clean.slice(0, limit).trim()}…`;
+}
+
+function keyHint(key: string, label: string): string {
+  return `${PALETTE.textSecondary}${key}${RESET} ${PALETTE.textMuted}${label}${RESET}`;
 }
 
 export class FleetTui {
@@ -154,16 +172,15 @@ export class FleetTui {
   private paletteIdx = 0;
   private snoozeIdx = 0;
 
+  private pendingCardId: string | null = null;
+  private resolveExit?: () => void;
+
   constructor(opts: TuiOptions) {
     this.client = new FleetClient(opts.apiUrl, opts.webUrl);
     this.preview = opts.preview;
     if (opts.initialView) this.view = opts.initialView;
-    if (opts.initialCardId) {
-      this.pendingCardId = opts.initialCardId;
-    }
+    if (opts.initialCardId) this.pendingCardId = opts.initialCardId;
   }
-
-  private pendingCardId: string | null = null;
 
   async start(): Promise<void> {
     this.running = true;
@@ -214,8 +231,6 @@ export class FleetTui {
     this.cleanup();
   }
 
-  private resolveExit?: () => void;
-
   stop(): void {
     if (!this.running) return;
     this.running = false;
@@ -238,7 +253,7 @@ export class FleetTui {
     process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l");
   }
 
-  private showToast(text: string, tone: "info" | "ok" | "warn" | "danger" = "info", durationMs = 3800): void {
+  private showToast(text: string, tone: "info" | "ok" | "warn" | "danger" = "info", durationMs = 3600): void {
     this.toast = { text, tone };
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
@@ -262,7 +277,6 @@ export class FleetTui {
       } else if (this.view === "board") {
         this.ensureSelectedBoardDetail();
       }
-      this.showToast(`Connected to ${this.client.apiUrl} (${this.openCards().length} open, ${this.inboxCards().length} inbox)`, "ok", 2800);
     } catch (err) {
       this.connected = false;
       this.showToast(`Connection failed: ${err instanceof Error ? err.message : String(err)}`, "danger", 6000);
@@ -273,7 +287,7 @@ export class FleetTui {
   private handleSse(evt: FleetSseEvent): void {
     if (evt.kind === "status") {
       this.connected = evt.connected;
-      if (!evt.connected && evt.error) this.showToast(`SSE reconnecting: ${evt.error}`, "warn", 3000);
+      if (!evt.connected && evt.error) this.showToast(`Reconnecting: ${evt.error}`, "warn", 3000);
       if (this.running) this.render();
       return;
     }
@@ -357,7 +371,7 @@ export class FleetTui {
   private cardLookup = (id: string) => {
     const found = this.cards.find((c) => c.id === id);
     if (!found) return undefined;
-    return { title: found.title, status: cardStatusLabel(found).text };
+    return { title: found.title, status: cardStatusMeta(found).text };
   };
 
   private getEvaluatedOpenUi(card: DecisionCard): { readonly evaluated: EvaluatedOpenUi; readonly state: Record<string, unknown> } {
@@ -418,11 +432,11 @@ export class FleetTui {
   private openCardWebUi(cardId: string): void {
     const url = this.client.cardWebUrl(cardId);
     if (this.preview) {
-      this.showToast(`[PREVIEW] Web UI link: ${url}`, "info", 4500);
+      this.showToast(`Preview: open ${url}`, "info", 4200);
       return;
     }
     const res = openInBrowser(url);
-    this.showToast(res.ok ? `Opened ${cardLabel(cardId)} in Web UI (${url})` : `Open in browser: ${url}`, res.ok ? "ok" : "info", 4500);
+    this.showToast(res.ok ? `Opened ${cardLabel(cardId)} in browser` : `Open: ${url}`, res.ok ? "ok" : "info", 4200);
   }
 
   private handleKey(key: KeyEvent): void {
@@ -481,22 +495,22 @@ export class FleetTui {
 
   private paletteItems(): Array<{ readonly label: string; readonly hint: string; readonly run: () => void }> {
     const items: Array<{ readonly label: string; readonly hint: string; readonly run: () => void }> = [
-      { label: "Switch to Chat (First Mate)", hint: "View 1", run: () => { this.view = "chat"; this.chatFocus = "composer"; } },
-      { label: `Switch to Inbox (${this.inboxCards().length} waiting)`, hint: "View 2", run: () => { this.view = "inbox"; this.inboxFocus = "card"; } },
-      { label: `Switch to Board (${this.openCards().length} open)`, hint: "View 3", run: () => { this.view = "board"; this.ensureSelectedBoardDetail(); } },
-      { label: this.showSidebar ? "Hide Live Sidebar" : "Show Live Sidebar", hint: "Ctrl+B", run: () => { this.showSidebar = !this.showSidebar; } },
-      { label: "Refresh Fleet State", hint: "Ctrl+R", run: () => { void this.loadInitialData(); } },
-      { label: "Keyboard Shortcuts", hint: "?", run: () => { this.overlay = "help"; } },
+      { label: "Chat", hint: "1", run: () => { this.view = "chat"; this.chatFocus = "composer"; } },
+      { label: `Inbox (${this.inboxCards().length})`, hint: "2", run: () => { this.view = "inbox"; this.inboxFocus = "card"; } },
+      { label: `Board (${this.openCards().length})`, hint: "3", run: () => { this.view = "board"; this.ensureSelectedBoardDetail(); } },
+      { label: this.showSidebar ? "Hide sidebar" : "Show sidebar", hint: "Ctrl+B", run: () => { this.showSidebar = !this.showSidebar; } },
+      { label: "Refresh", hint: "Ctrl+R", run: () => { void this.loadInitialData(); } },
+      { label: "Shortcuts", hint: "?", run: () => { this.overlay = "help"; } },
     ];
     for (const card of this.openCards()) {
-      const st = cardStatusLabel(card);
+      const st = cardStatusMeta(card);
       items.push({
-        label: `Inspect ${cardLabel(card.id)} · ${displayCardRefs(card.title)}`,
+        label: `${cardLabel(card.id)}  ${displayCardRefs(card.title)}`,
         hint: st.text,
         run: () => this.jumpToCard(card.id),
       });
       items.push({
-        label: `Open ${cardLabel(card.id)} in Web UI`,
+        label: `Open ${cardLabel(card.id)} in web`,
         hint: "o",
         run: () => this.openCardWebUi(card.id),
       });
@@ -525,7 +539,7 @@ export class FleetTui {
         if (card && preset) {
           const dur = preset.durationMs();
           if (this.preview) {
-            this.showToast(`[PREVIEW] Would snooze ${cardLabel(card.id)}: ${preset.label}`, "warn", 4000);
+            this.showToast(`Preview: snooze ${cardLabel(card.id)} (${preset.label})`, "warn", 3800);
           } else {
             void this.client
               .snoozeCard(card.id, dur === null ? null : Date.now() + dur, preset.reason)
@@ -610,9 +624,9 @@ export class FleetTui {
         if (this.preview) {
           if (this.previewStreamTimer) clearInterval(this.previewStreamTimer);
           this.stream = { mateId: "firstmate", busy: false, partialText: "", activeTools: [] };
-          this.showToast("[PREVIEW] Stopped simulated stream", "warn");
+          this.showToast("Stopped preview stream", "warn");
         } else {
-          void this.client.stopChat().then(() => this.showToast("Stopped First Mate turn", "warn"));
+          void this.client.stopChat().then(() => this.showToast("Stopped turn", "warn"));
         }
       } else {
         this.chatFocus = "transcript";
@@ -641,7 +655,6 @@ export class FleetTui {
           .sendChat(text)
           .then(({ message }) => {
             this.messages = upsertMessage(this.messages, message);
-            this.showToast("Sent to First Mate", "ok", 2000);
             if (this.running) this.render();
           })
           .catch((e) => this.showToast(`Send failed: ${e instanceof Error ? e.message : String(e)}`, "danger"));
@@ -660,12 +673,11 @@ export class FleetTui {
       { id: `preview-u-${now}`, mateId: "firstmate", role: "user", text: userText, ts: now },
     ];
     const inboxCount = this.inboxCards().length;
-    const replyFull = `root = Col([Markdown("**[Preview dry-run]** Live SSE streaming is wired to \`/api/events\` and \`POST /api/chats/firstmate/messages\`.\\n\\n- You currently have **${this.openCards().length} open cards** and **${inboxCount} Inbox decisions** waiting.\\n- Run \`fleet tui --live\` to send real messages to First Mate, or press \`2\` to step through live Inbox cards with keyboard controls.")])`;
+    const replyFull = `root = Col([Markdown("Preview dry-run over live Fleet state.\\n\\n- **${this.openCards().length} open cards** and **${inboxCount} decisions** waiting in Inbox.\\n- Run \`fleet tui --live\` to send messages directly to First Mate, or press \`2\` to review Inbox cards.")])`;
     const chunks = [
-      "root = Col([Markdown(\"**[Preview dry-run]** Live SSE streaming is wired to `/api/events`",
-      " and `POST /api/chats/firstmate/messages`.\n\n- You currently have **",
-      `${this.openCards().length} open cards** and **${inboxCount} Inbox decisions** waiting.\n- `,
-      "Run `fleet tui --live` to send real messages to First Mate, or press `2` to step through live Inbox cards with keyboard controls.\")])",
+      "root = Col([Markdown(\"Preview dry-run over live Fleet state.\n\n- **",
+      `${this.openCards().length} open cards** and **${inboxCount} decisions** waiting in Inbox.\n- `,
+      "Run `fleet tui --live` to send messages directly to First Mate, or press `2` to review Inbox cards.\")])",
     ];
     if (this.previewStreamTimer) clearInterval(this.previewStreamTimer);
     let step = 0;
@@ -677,7 +689,7 @@ export class FleetTui {
       startedAt: now,
       model: "google-vertex/gemini-4-neon",
       activeTools: [
-        { id: "p-1", name: "bash", summary: "$ fleet card list --open", status: "running", input: "", output: "", startedAt: now },
+        { id: "p-1", name: "bash", summary: "fleet card list --open", status: "running", input: "", output: "", startedAt: now },
       ],
     };
     this.previewStreamTimer = setInterval(() => {
@@ -706,8 +718,8 @@ export class FleetTui {
             text: replyFull,
             ts: Date.now(),
             durationMs: Date.now() - now,
-            model: "preview/dry-run",
-            tools: [{ id: "p-1", name: "bash", summary: "$ fleet card list --open", status: "done", input: "", output: "", startedAt: now, durationMs: 180 }],
+            model: "preview",
+            tools: [{ id: "p-1", name: "bash", summary: "fleet card list --open", status: "done", input: "", output: "", startedAt: now, durationMs: 180 }],
           },
         ];
       }
@@ -883,8 +895,9 @@ export class FleetTui {
   }
 
   private scrollToControl(card: DecisionCard): void {
-    const listW = this.cols >= 100 ? Math.min(40, Math.max(28, Math.floor(this.cols * 0.29))) : 0;
-    const cardInnerW = Math.max(24, this.cols - listW - 4);
+    const listW = this.cols >= 100 ? Math.min(38, Math.max(28, Math.floor(this.cols * 0.27))) : 0;
+    const cardW = this.cols - (listW > 0 ? listW + 1 : 0);
+    const cardInnerW = Math.max(24, cardW - 6);
     const { evaluated, state } = this.getEvaluatedOpenUi(card);
     const rendered = renderOpenUiToLines(evaluated, {
       width: cardInnerW,
@@ -896,8 +909,8 @@ export class FleetTui {
     });
     const lineIdx = rendered.controlLineOffsets[this.inboxControlIdx];
     if (lineIdx !== undefined) {
-      const viewH = Math.max(8, this.rows - 8);
-      this.inboxScroll = Math.max(0, lineIdx - Math.floor(viewH * 0.35));
+      const viewH = Math.max(8, this.rows - 7);
+      this.inboxScroll = Math.max(0, lineIdx - Math.floor(viewH * 0.32));
     }
   }
 
@@ -909,15 +922,15 @@ export class FleetTui {
     const summaryPairs = Object.entries(state)
       .filter(([, v]) => v !== "" && v !== undefined && v !== null)
       .map(([k, v]) => `${k.replace(/^\$/u, "")}=${JSON.stringify(v)}`)
-      .join(", ");
+      .join("  ");
     if (this.preview) {
-      this.showToast(`[PREVIEW] Would submit ${cardLabel(card.id)} "${button.label}" (${summaryPairs || "no fields"})`, "ok", 5000);
+      this.showToast(`Preview: submit ${cardLabel(card.id)} (${summaryPairs || button.label})`, "ok", 4600);
       return;
     }
     void this.client
       .resolveCard(card.id, { promptId: card.cardUi?.promptId, reply: button.message || button.label, uiState: state })
       .then(() => {
-        this.showToast(`Submitted ${cardLabel(card.id)}: ${button.label}`, "ok", 3500);
+        this.showToast(`Submitted ${cardLabel(card.id)}`, "ok", 3500);
         void this.refreshBootstrapSilent();
       })
       .catch((e) => this.showToast(`Submit failed: ${e instanceof Error ? e.message : String(e)}`, "danger", 5000));
@@ -962,119 +975,120 @@ export class FleetTui {
   private renderTopBar(): string {
     const inboxN = this.inboxCards().length;
     const openN = this.openCards().length;
-    const tab = (num: string, label: string, active: boolean, alert = false) =>
-      active
-        ? `${PALETTE.bgSelected}${BOLD}${PALETTE.fgAccent} ${num} ${label} ${RESET}`
-        : alert
-          ? `${PALETTE.bgBadgeWarn}${PALETTE.fgWarn} ${num} ${label} ${RESET}`
-          : `${PALETTE.fgMuted} ${num} ${label} ${RESET}`;
+    const tab = (num: string, label: string, count: number | null, active: boolean, needsAttention = false) => {
+      const countStr = count !== null && count > 0
+        ? ` ${needsAttention ? PALETTE.statusNeedsYou : active ? PALETTE.textSecondary : PALETTE.textMuted}${count}${RESET}`
+        : "";
+      if (active) {
+        return `${PALETTE.bgSelected} ${PALETTE.textMuted}${num} ${BOLD}${PALETTE.textPrimary}${label}${RESET}${PALETTE.bgSelected}${countStr} ${RESET}`;
+      }
+      return ` ${PALETTE.textSubtle}${num} ${PALETTE.textSecondary}${label}${countStr} `;
+    };
 
     const left = [
-      ` ${BOLD}${PALETTE.fgAccent}◈ FLEET${RESET}`,
+      `  ${BOLD}${PALETTE.textPrimary}Fleet${RESET}   `,
+      tab("1", "Chat", null, this.view === "chat"),
       " ",
-      tab("1", "Chat", this.view === "chat"),
+      tab("2", "Inbox", inboxN, this.view === "inbox", inboxN > 0),
       " ",
-      tab("2", `Inbox (${inboxN})`, this.view === "inbox", inboxN > 0 && this.view !== "inbox"),
-      " ",
-      tab("3", `Board (${openN})`, this.view === "board"),
+      tab("3", "Board", openN, this.view === "board"),
     ].join("");
 
     const spin = SPINNER_FRAMES[this.spinnerIdx]!;
-    const pulseParts: string[] = [];
-    if (this.pulse.working > 0) pulseParts.push(`${PALETTE.fgAccent}${spin} ${this.pulse.working} working${RESET}`);
-    if (inboxN > 0) pulseParts.push(`${PALETTE.fgWarn}◆ ${inboxN} inbox${RESET}`);
-    pulseParts.push(`${PALETTE.fgMuted}✓ ${this.pulse.done}${RESET}`);
+    const statusParts: string[] = [];
+    if (this.pulse.working > 0) statusParts.push(`${PALETTE.textSecondary}${spin} ${this.pulse.working} working${RESET}`);
+    if (inboxN > 0) statusParts.push(`${PALETTE.statusNeedsYou}● ${inboxN} inbox${RESET}`);
+    if (!this.connected) {
+      statusParts.push(`${PALETTE.statusError}Offline${RESET}`);
+    } else if (this.preview) {
+      statusParts.push(`${PALETTE.textMuted}Preview${RESET}`);
+    } else {
+      statusParts.push(`${PALETTE.statusOk}● Live${RESET}`);
+    }
 
-    const modeBadge = !this.connected
-      ? `${PALETTE.bgBadgeDanger}${PALETTE.fgDanger} ◌ OFFLINE ${RESET}`
-      : this.preview
-        ? `${PALETTE.bgBadgeWarn}${PALETTE.fgWarn} ● PREVIEW ${RESET}`
-        : `${PALETTE.bgBadgeOk}${PALETTE.fgOk} ● LIVE ${RESET}`;
-
-    const right = `${pulseParts.join(` ${PALETTE.fgDim}│${RESET} `)}  ${modeBadge} `;
+    const right = `${statusParts.join("   ")}  `;
     return joinColumns(left, right, this.cols, PALETTE.bgHeader);
   }
 
+  private renderHairline(): string {
+    return `${PALETTE.bgCanvas}${PALETTE.borderHairline}${"─".repeat(this.cols)}${RESET}`;
+  }
+
   private renderFooter(): string {
-    let hints = "";
+    let hints: string[] = [];
     if (this.view === "chat") {
       hints = this.chatFocus === "composer"
-        ? "Enter Send · Tab Sidebar · PgUp/Dn Scroll · Ctrl+B Toggle Sidebar · Ctrl+K Palette · 1/2/3 Views"
+        ? [keyHint("Enter", "send"), keyHint("Tab", "board"), keyHint("^B", "sidebar"), keyHint("^K", "commands"), keyHint("?", "keys")]
         : this.chatFocus === "sidebar"
-          ? "↑/↓ Card · Enter Open · o Web UI · Tab Transcript · Esc Composer · 1/2/3 Views"
-          : "↑/↓ Scroll · G Bottom · i Composer · Tab Focus · 1/2/3 Views · ? Help";
+          ? [keyHint("↑↓", "select"), keyHint("Enter", "open"), keyHint("o", "web"), keyHint("Esc", "chat")]
+          : [keyHint("↑↓", "scroll"), keyHint("G", "bottom"), keyHint("i", "type"), keyHint("^K", "commands")];
     } else if (this.view === "inbox") {
       hints = this.inboxEditing
-        ? "Type text · Esc Finish typing · Tab Next control"
-        : "Tab Controls · ↑/↓ Pick · Enter Act/Edit · [/] Prev/Next Card · o Open in Web UI · s Snooze · Ctrl+K Palette";
+        ? [keyHint("Esc", "done"), keyHint("Tab", "next field")]
+        : [keyHint("Tab", "next"), keyHint("↑↓", "choose"), keyHint("Enter", "confirm"), keyHint("[ ]", "card"), keyHint("o", "web"), keyHint("s", "snooze")];
     } else {
-      hints = "↑/↓ Card · / Filter · Enter Open Inbox Card · o Open in Web UI · PgUp/Dn Scroll Details · 1/2/3 Views";
+      hints = [keyHint("↑↓", "select"), keyHint("/", "filter"), keyHint("Enter", "decide"), keyHint("o", "web"), keyHint("^K", "commands")];
     }
 
-    const left = ` ${PALETTE.fgSecondary}${hints}${RESET}`;
-    let right = `${PALETTE.fgMuted}${this.client.apiUrl} ${RESET}`;
+    const left = `  ${hints.join("   ")}`;
+    let right = "";
     if (this.toast) {
       const toneFg =
         this.toast.tone === "ok"
-          ? PALETTE.fgOk
+          ? PALETTE.statusOk
           : this.toast.tone === "warn"
-            ? PALETTE.fgWarn
+            ? PALETTE.statusNeedsYou
             : this.toast.tone === "danger"
-              ? PALETTE.fgDanger
-              : PALETTE.fgAccentSoft;
-      right = `${toneFg}${this.toast.text}${RESET} `;
+              ? PALETTE.statusError
+              : PALETTE.textSecondary;
+      right = `${toneFg}${this.toast.text}${RESET}  `;
     }
     return joinColumns(left, right, this.cols, PALETTE.bgFooter);
   }
 
   private renderChatBody(bodyHeight: number): string[] {
     const hasSidebar = this.showSidebar && this.cols >= 96;
-    const sidebarW = hasSidebar ? Math.min(44, Math.max(32, Math.floor(this.cols * 0.3))) : 0;
-    const mainW = this.cols - sidebarW;
-    const composerH = 5;
+    const sidebarW = hasSidebar ? Math.min(40, Math.max(30, Math.floor(this.cols * 0.28))) : 0;
+    const mainW = this.cols - (hasSidebar ? sidebarW + 1 : 0);
+    const composerH = 4;
     const transcriptH = Math.max(6, bodyHeight - composerH);
 
-    const chatInnerW = Math.max(20, mainW - 4);
+    const chatInnerW = Math.max(20, mainW - 6);
     const transcriptLines: string[] = [];
 
     for (const msg of this.messages) {
-      if (msg.role === "system") {
-        const firstLine = (msg.text || "").split("\n")[0]?.trim() ?? "";
-        const compact = displayCardRefs(firstLine.replace(/^-\s*/u, ""));
-        transcriptLines.push(`${PALETTE.fgDim}  ⚡ ${truncateAnsi(compact, Math.max(12, chatInnerW - 5))}${RESET}`);
-        transcriptLines.push("");
-        continue;
-      }
+      if (msg.role === "system") continue;
 
       if (msg.role === "user") {
-        const head = `${PALETTE.bgBadgeInfo}${BOLD}${PALETTE.fgAccentSoft} YOU ${RESET} ${PALETTE.fgMuted}${formatClock(msg.ts)}${RESET}`;
-        transcriptLines.push(head);
+        transcriptLines.push(`${BOLD}${PALETTE.textPrimary}You${RESET}  ${PALETTE.textMuted}${formatClock(msg.ts)}${RESET}`);
         const userBody = wrapPlain(displayCardRefs(msg.text || ""), Math.max(12, chatInnerW - 2));
         for (const ul of userBody) {
-          transcriptLines.push(`${PALETTE.fgAccent}▎${RESET} ${PALETTE.fgWhite}${ul}${RESET}`);
+          transcriptLines.push(`${PALETTE.borderStrong}▎${RESET} ${PALETTE.textPrimary}${ul}${RESET}`);
         }
         transcriptLines.push("");
         continue;
       }
 
-      const modelTag = msg.model ? ` ${PALETTE.fgDim}${msg.model.split("/").pop()}${RESET}` : "";
-      const durTag = msg.durationMs ? ` ${PALETTE.fgMuted}${formatDuration(msg.durationMs)}${RESET}` : "";
-      transcriptLines.push(`${BOLD}${PALETTE.fgAccent}◈ FIRST MATE${RESET}${modelTag}${durTag} ${PALETTE.fgMuted}${formatClock(msg.ts)}${RESET}`);
+      const metaParts = [
+        msg.durationMs ? formatDuration(msg.durationMs) : "",
+        formatClock(msg.ts),
+      ].filter(Boolean);
+      transcriptLines.push(`${BOLD}${PALETTE.textSecondary}First Mate${RESET}  ${PALETTE.textMuted}${metaParts.join("  ")}${RESET}`);
 
       if (msg.tools?.length) {
-        const summaries = msg.tools.slice(0, 3).map((t) => t.summary || t.name).join(" · ");
-        const more = msg.tools.length > 3 ? ` +${msg.tools.length - 3}` : "";
-        transcriptLines.push(`${PALETTE.fgMuted}  ▸ ${msg.tools.length} tool${msg.tools.length === 1 ? "" : "s"}: ${truncateAnsi(`${summaries}${more}`, Math.max(10, chatInnerW - 14))}${RESET}`);
+        const names = msg.tools.slice(0, 2).map((t) => cleanToolSummary(t.summary || t.name)).filter(Boolean).join(", ");
+        const extra = msg.tools.length > 2 ? ` +${msg.tools.length - 2}` : "";
+        transcriptLines.push(`${PALETTE.textMuted}${truncateAnsi(`${msg.tools.length} tool${msg.tools.length === 1 ? "" : "s"}  ${names}${extra}`, chatInnerW)}${RESET}`);
       }
 
       const rawText = msg.ui?.openui ?? msg.text ?? "";
       if (looksLikeOpenUi(rawText)) {
         const ev = evaluateOpenUiProgram(rawText, msg.ui?.uiState ?? {});
-        const rendered = renderOpenUiToLines(ev, { width: Math.max(14, chatInnerW - 2), state: ev.declaredState, interactive: false, cardLookup: this.cardLookup });
-        for (const rl of rendered.lines) transcriptLines.push(`  ${rl}`);
+        const rendered = renderOpenUiToLines(ev, { width: chatInnerW, state: ev.declaredState, interactive: false, cardLookup: this.cardLookup });
+        for (const rl of rendered.lines) transcriptLines.push(rl);
       } else {
-        for (const ml of renderMarkdownBlock(displayCardRefs(rawText), Math.max(14, chatInnerW - 2), PALETTE.fgText)) {
-          transcriptLines.push(`  ${ml}`);
+        for (const ml of renderMarkdownBlock(displayCardRefs(rawText), chatInnerW, PALETTE.textPrimary)) {
+          transcriptLines.push(ml);
         }
       }
       transcriptLines.push("");
@@ -1083,12 +1097,12 @@ export class FleetTui {
     if (this.stream.busy) {
       const spin = SPINNER_FRAMES[this.spinnerIdx]!;
       const elapsed = this.stream.startedAt ? `${((Date.now() - this.stream.startedAt) / 1000).toFixed(1)}s` : "";
-      transcriptLines.push(`${PALETTE.fgAccent}${spin} ${BOLD}FIRST MATE${RESET} ${PALETTE.bgBadgeInfo}${PALETTE.fgAccentSoft} STREAMING ${elapsed} ${RESET}`);
+      transcriptLines.push(`${PALETTE.accent}${spin}${RESET} ${BOLD}${PALETTE.textPrimary}First Mate${RESET}  ${PALETTE.textMuted}${elapsed}${RESET}`);
       if (this.stream.thinkingActive) {
-        transcriptLines.push(`  ${DIM}${PALETTE.fgSecondary}Thinking...${RESET}`);
+        transcriptLines.push(`${PALETTE.textMuted}Thinking...${RESET}`);
       }
       for (const tool of this.stream.activeTools) {
-        transcriptLines.push(`  ${PALETTE.fgWarn}${spin}${RESET} ${PALETTE.fgSecondary}${truncateAnsi(tool.summary || tool.name, Math.max(10, chatInnerW - 6))}${RESET}`);
+        transcriptLines.push(`${PALETTE.textMuted}${spin} ${truncateAnsi(cleanToolSummary(tool.summary || tool.name), Math.max(10, chatInnerW - 4))}${RESET}`);
       }
       if (this.stream.partialText) {
         const cleaned = this.stream.partialText
@@ -1096,77 +1110,64 @@ export class FleetTui {
           .replace(/"\)\]\)$/u, "")
           .replaceAll("\\n", "\n")
           .replaceAll('\\"', '"');
-        const rendered = renderMarkdownBlock(displayCardRefs(cleaned), Math.max(14, chatInnerW - 2), PALETTE.fgText);
+        const rendered = renderMarkdownBlock(displayCardRefs(cleaned), chatInnerW, PALETTE.textPrimary);
         rendered.forEach((rl, idx) => {
-          const tail = idx === rendered.length - 1 ? `${PALETTE.fgAccent}▍${RESET}` : "";
-          transcriptLines.push(`  ${rl}${tail}`);
+          const tail = idx === rendered.length - 1 ? `${PALETTE.accent}▍${RESET}` : "";
+          transcriptLines.push(`${rl}${tail}`);
         });
       }
       transcriptLines.push("");
     }
 
-    const viewH = Math.max(1, transcriptH - 2);
+    const viewH = Math.max(1, transcriptH);
     const maxScroll = Math.max(0, transcriptLines.length - viewH);
     this.chatScrollOffset = Math.min(this.chatScrollOffset, maxScroll);
     const endIdx = Math.max(0, transcriptLines.length - this.chatScrollOffset);
     const startIdx = Math.max(0, endIdx - viewH);
-    const visibleChat = transcriptLines.slice(startIdx, endIdx).map((l) => ` ${l}`);
+    const visibleChat = transcriptLines.slice(startIdx, endIdx);
 
-    const scrollTag = this.chatScrollOffset > 0
-      ? `${PALETTE.fgWarn}↑ ${this.chatScrollOffset} lines${RESET}`
-      : this.stream.busy
-        ? `${PALETTE.fgAccent}${SPINNER_FRAMES[this.spinnerIdx]} live${RESET}`
-        : `${PALETTE.fgMuted}${this.messages.length} msgs${RESET}`;
-
-    const chatBox = drawBox({
-      width: mainW,
-      height: transcriptH,
-      title: `${BOLD}${PALETTE.fgText}First Mate${RESET}`,
-      rightTitle: scrollTag,
-      focused: this.chatFocus === "transcript",
-      lines: visibleChat,
+    const chatRows = Array.from({ length: transcriptH }, (_, idx) => {
+      const content = visibleChat[idx] ?? "";
+      return fillLine(`  ${content}`, mainW, PALETTE.bgCanvas);
     });
 
-    const composerInnerW = Math.max(12, mainW - 4);
-    const composerLines: string[] = [];
+    const composerFocused = this.chatFocus === "composer";
+    const ruleColor = composerFocused ? PALETTE.borderFocus : PALETTE.borderHairline;
+    const composerBar = composerFocused ? `${PALETTE.accent}▎${RESET}` : `${PALETTE.borderStrong}│${RESET}`;
+    const composerInnerW = Math.max(12, mainW - 6);
+    const composerRows: string[] = [
+      `${PALETTE.bgCanvas}${ruleColor}${"─".repeat(mainW)}${RESET}`,
+    ];
+
     if (!this.composerText) {
-      const placeholder = this.preview
-        ? "Type to test streaming (preview dry-run) · Enter send · 2 Inbox · Ctrl+K Palette"
-        : "Message First Mate... (Enter send · Shift+Enter newline · 2 Inbox · Ctrl+K Palette)";
-      const cursor = this.chatFocus === "composer" ? `${PALETTE.fgAccent}█${RESET} ` : "";
-      composerLines.push(` ${cursor}${DIM}${PALETTE.fgMuted}${truncateAnsi(placeholder, Math.max(10, composerInnerW - 2))}${RESET}`);
+      const cursor = composerFocused ? `${PALETTE.textPrimary}▍${RESET}` : "";
+      const ph = `${DIM}${PALETTE.textMuted}Message First Mate...${RESET}`;
+      composerRows.push(fillLine(`  ${composerBar} ${cursor}${ph}`, mainW, PALETTE.bgInput));
+      composerRows.push(fillLine(`  ${composerBar}`, mainW, PALETTE.bgInput));
     } else {
-      const wrapped = wrapPlain(this.composerText, Math.max(10, composerInnerW - 2));
-      const shown = wrapped.slice(-3);
-      shown.forEach((line, idx) => {
-        const cursor = this.chatFocus === "composer" && idx === shown.length - 1 ? `${PALETTE.fgAccent}█${RESET}` : "";
-        composerLines.push(` ${PALETTE.fgWhite}${line}${cursor}${RESET}`);
-      });
+      const wrapped = wrapPlain(this.composerText, composerInnerW);
+      const shown = wrapped.slice(-2);
+      for (let i = 0; i < 2; i++) {
+        const line = shown[i] ?? "";
+        const cursor = composerFocused && i === shown.length - 1 ? `${PALETTE.textPrimary}▍${RESET}` : "";
+        composerRows.push(fillLine(`  ${composerBar} ${PALETTE.textPrimary}${line}${cursor}${RESET}`, mainW, PALETTE.bgInput));
+      }
     }
+    composerRows.push(fillLine("", mainW, PALETTE.bgInput));
 
-    const composerBox = drawBox({
-      width: mainW,
-      height: composerH,
-      title: this.chatFocus === "composer" ? `${BOLD}${PALETTE.fgAccent}❯ Prompt${RESET}` : `${PALETTE.fgMuted}❯ Prompt${RESET}`,
-      rightTitle: this.preview ? `${PALETTE.fgWarn}PREVIEW${RESET}` : `${PALETTE.fgOk}LIVE${RESET}`,
-      focused: this.chatFocus === "composer",
-      lines: composerLines,
-      fillBg: PALETTE.bgInput,
-    });
-
-    const leftPane = [...chatBox, ...composerBox];
+    const leftPane = [...chatRows, ...composerRows.slice(0, composerH)];
     if (!hasSidebar) return leftPane;
 
     const sidebarPane = this.renderSidebar(sidebarW, bodyHeight);
-    return leftPane.map((line, i) => `${line}${sidebarPane[i] ?? ""}`);
+    const divider = `${PALETTE.bgCanvas}${PALETTE.borderHairline}│${RESET}`;
+    return leftPane.map((line, i) => `${line}${divider}${sidebarPane[i] ?? fillLine("", sidebarW, PALETTE.bgCanvas)}`);
   }
 
   private renderSidebar(width: number, height: number): string[] {
-    const innerW = Math.max(12, width - 2);
     const list = this.sidebarCards();
     this.sidebarIdx = Math.min(this.sidebarIdx, Math.max(0, list.length - 1));
     const focused = this.chatFocus === "sidebar";
-    const lines: string[] = [];
+    const lines: string[] = [""];
 
     const needs = this.inboxCards();
     const needsIds = new Set(needs.map((c) => c.id));
@@ -1175,126 +1176,88 @@ export class FleetTui {
     const recentDone = this.cards.filter((c) => c.state === "done").slice(0, 5);
 
     let globalIdx = 0;
-    const pushSection = (heading: string, headingFg: string, items: CardSnapshot[]) => {
+    const pushSection = (heading: string, items: CardSnapshot[]) => {
       if (!items.length) return;
-      if (lines.length) lines.push("");
-      lines.push(` ${BOLD}${headingFg}${heading} (${items.length})${RESET}`);
+      if (lines.length > 1) lines.push("");
+      lines.push(fillLine(`  ${PALETTE.textMuted}${heading}  ${items.length}${RESET}`, width, PALETTE.bgCanvas));
       for (const card of items) {
         const idx = globalIdx++;
         const selected = focused && idx === this.sidebarIdx;
-        const st = cardStatusLabel(card);
+        const st = cardStatusMeta(card);
         const glyph = card.state === "running" ? SPINNER_FRAMES[this.spinnerIdx]! : st.glyph;
-        const gColor =
-          st.tone === "warning"
-            ? PALETTE.fgWarn
-            : st.tone === "info"
-              ? PALETTE.fgAccent
-              : st.tone === "purple"
-                ? PALETTE.fgPurple
-                : st.tone === "success"
-                  ? PALETTE.fgOk
-                  : PALETTE.fgMuted;
-        const bar = selected ? `${PALETTE.fgAccent}▎${RESET}` : " ";
-        const proj = card.project ? `${PALETTE.fgMuted}${card.project}${RESET}` : "";
-        const host = card.host ? `${PALETTE.fgDim}@${card.host}${RESET}` : "";
-        const metaRight = `${proj}${host}`;
-        const topLeft = `${bar}${gColor}${glyph}${RESET} ${BOLD}${PALETTE.fgAccentSoft}${cardLabel(card.id)}${RESET}`;
+        const bar = selected ? `${PALETTE.accent}▎${RESET}` : " ";
         const rowBg = selected ? PALETTE.bgSelected : PALETTE.bgCanvas;
-        lines.push(joinColumns(topLeft, `${metaRight} `, innerW, rowBg));
-        const titleColor = selected ? PALETTE.fgWhite : card.state === "done" ? PALETTE.fgMuted : PALETTE.fgText;
-        lines.push(fillLine(`${bar}  ${titleColor}${truncateAnsi(displayCardRefs(card.title), Math.max(8, innerW - 4))}${RESET}`, innerW, rowBg));
+        const metaRight = card.project ? `${PALETTE.textSubtle}${card.project}${RESET}  ` : "  ";
+        const topLeft = `${bar} ${st.color}${glyph}${RESET} ${PALETTE.textMuted}${cardLabel(card.id)}${RESET}`;
+        lines.push(joinColumns(topLeft, metaRight, width, rowBg));
+        const titleColor = selected ? PALETTE.textPrimary : card.state === "done" ? PALETTE.textMuted : PALETTE.textSecondary;
+        lines.push(fillLine(`${bar}   ${titleColor}${truncateAnsi(displayCardRefs(card.title), Math.max(8, width - 6))}${RESET}`, width, rowBg));
       }
     };
 
-    pushSection("◆ NEEDS YOU", PALETTE.fgWarn, needs);
-    pushSection("● RUNNING", PALETTE.fgAccent, running);
-    pushSection("◎ OPEN", PALETTE.fgPurple, otherOpen);
-    pushSection("✓ RECENT DONE", PALETTE.fgMuted, recentDone);
+    pushSection("Needs you", needs);
+    pushSection("Running", running);
+    pushSection("Watching", otherOpen);
+    pushSection("Recent", recentDone);
 
-    if (!lines.length) {
-      lines.push("", ` ${PALETTE.fgMuted}No open cards${RESET}`);
+    if (lines.length <= 1) {
+      lines.push(fillLine(`  ${PALETTE.textMuted}No open cards${RESET}`, width, PALETTE.bgCanvas));
     }
 
-    return drawBox({
-      width,
-      height,
-      title: `${BOLD}${PALETTE.fgText}Live Board${RESET}`,
-      rightTitle: focused ? `${PALETTE.fgAccent}Enter · o web${RESET}` : `${PALETTE.fgMuted}Tab${RESET}`,
-      focused,
-      lines: lines.slice(0, Math.max(0, height - 2)),
-    });
+    return Array.from({ length: height }, (_, i) => lines[i] ?? fillLine("", width, PALETTE.bgCanvas));
   }
 
   private renderInboxBody(bodyHeight: number): string[] {
     const inbox = this.inboxCards();
     if (!inbox.length) {
-      const emptyLines = [
+      const empty = [
         "",
         "",
-        `  ${PALETTE.fgOk}✓${RESET} ${BOLD}${PALETTE.fgWhite}Inbox zero - nothing waiting on you.${RESET}`,
-        `  ${PALETTE.fgMuted}Press 1 to chat with First Mate or 3 to inspect open worker cards.${RESET}`,
+        `  ${PALETTE.statusOk}✓${RESET}  ${BOLD}${PALETTE.textPrimary}Inbox clear${RESET}`,
+        `     ${PALETTE.textMuted}Press 1 to chat with First Mate or 3 for the board.${RESET}`,
       ];
-      return drawBox({
-        width: this.cols,
-        height: bodyHeight,
-        title: `${BOLD}${PALETTE.fgText}Inbox${RESET}`,
-        focused: true,
-        lines: emptyLines,
-      });
+      return Array.from({ length: bodyHeight }, (_, i) => fillLine(empty[i] ?? "", this.cols, PALETTE.bgCanvas));
     }
 
     this.inboxIdx = Math.min(this.inboxIdx, inbox.length - 1);
     const activeCard = inbox[this.inboxIdx]!;
     const showList = this.cols >= 100;
-    const listW = showList ? Math.min(40, Math.max(28, Math.floor(this.cols * 0.29))) : 0;
-    const cardW = this.cols - listW;
+    const listW = showList ? Math.min(38, Math.max(28, Math.floor(this.cols * 0.27))) : 0;
+    const cardW = this.cols - (showList ? listW + 1 : 0);
 
-    const listLines: string[] = [];
+    const listRows: string[] = [];
     if (showList) {
-      const innerW = listW - 2;
+      listRows.push(fillLine("", listW, PALETTE.bgCanvas));
       inbox.forEach((card, idx) => {
         const selected = idx === this.inboxIdx;
         const rowBg = selected ? PALETTE.bgSelected : PALETTE.bgCanvas;
-        const bar = selected ? `${PALETTE.fgAccent}▎${RESET}` : " ";
+        const bar = selected ? `${PALETTE.accent}▎${RESET}` : " ";
         const { evaluated } = this.getEvaluatedOpenUi(card);
-        const mediaTag = evaluated.videoCount > 0
-          ? `${PALETTE.fgPurple}▶${evaluated.videoCount}${RESET}`
-          : evaluated.hasSecret
-            ? `${PALETTE.fgWarn}🔒${RESET}`
-            : card.attachments.length > 0
-              ? `${PALETTE.fgMuted}📎${card.attachments.length}${RESET}`
-              : "";
-        const left = `${bar}${PALETTE.fgWarn}●${RESET} ${BOLD}${PALETTE.fgAccentSoft}${cardLabel(card.id)}${RESET} ${PALETTE.fgMuted}${card.project ?? ""}${RESET}`;
-        listLines.push(joinColumns(left, `${mediaTag} `, innerW, rowBg));
-        const wrappedTitle = wrapPlain(displayCardRefs(card.title), Math.max(10, innerW - 4)).slice(0, 2);
+        const rightMeta = evaluated.videoCount > 0
+          ? `${PALETTE.textMuted}${evaluated.videoCount}v  ${relativeTime(card.updatedAt)}${RESET}  `
+          : `${PALETTE.textMuted}${relativeTime(card.updatedAt)}${RESET}  `;
+        const topLeft = `${bar} ${PALETTE.statusNeedsYou}●${RESET} ${PALETTE.textMuted}${cardLabel(card.id)}${RESET} ${PALETTE.textSubtle}${card.project ?? ""}${RESET}`;
+        listRows.push(joinColumns(topLeft, rightMeta, listW, rowBg));
+        const allTitleLines = wrapPlain(displayCardRefs(card.title), Math.max(10, listW - 6));
+        const wrappedTitle = allTitleLines.length > 2
+          ? [allTitleLines[0]!, truncateAnsi(`${allTitleLines[1]!} ${allTitleLines[2]!}`, Math.max(10, listW - 6))]
+          : allTitleLines;
         for (const tl of wrappedTitle) {
-          listLines.push(fillLine(`${bar}  ${selected ? `${BOLD}${PALETTE.fgWhite}` : PALETTE.fgText}${tl}${RESET}`, innerW, rowBg));
+          listRows.push(fillLine(`${bar}   ${selected ? `${BOLD}${PALETTE.textPrimary}` : PALETTE.textSecondary}${tl}${RESET}`, listW, rowBg));
         }
-        listLines.push(fillLine(`${bar}  ${PALETTE.fgDim}${relativeTime(card.updatedAt)} · ${evaluated.controls.length} controls${RESET}`, innerW, rowBg));
-        if (idx < inbox.length - 1) listLines.push(`${PALETTE.fgBorder}${"─".repeat(innerW)}${RESET}`);
+        listRows.push(fillLine("", listW, PALETTE.bgCanvas));
       });
     }
 
-    const listBox = showList
-      ? drawBox({
-          width: listW,
-          height: bodyHeight,
-          title: `${BOLD}${PALETTE.fgWarn}Needs You (${inbox.length})${RESET}`,
-          rightTitle: `${PALETTE.fgMuted}[/]${RESET}`,
-          focused: this.inboxFocus === "list",
-          lines: listLines.slice(0, Math.max(0, bodyHeight - 2)),
-        })
-      : [];
-
     const { evaluated, state } = this.getEvaluatedOpenUi(activeCard);
-    const cardInnerW = Math.max(20, cardW - 5);
-    const metaParts = [
-      badge(cardLabel(activeCard.id), "info"),
-      activeCard.project ? badge(activeCard.project, "neutral") : "",
-      activeCard.prUrl ? oscLink(activeCard.prUrl, `${UNDERLINE}${PALETTE.fgAccent}PR ↗${RESET}`) : "",
-      evaluated.videoCount > 0 ? badge(`▶ ${evaluated.videoCount} video${evaluated.videoCount === 1 ? "" : "s"} · press 'o'`, "purple") : "",
-      evaluated.hasSecret ? badge("🔒 secret · press 'o'", "warning") : "",
-    ].filter(Boolean);
+    const cardInnerW = Math.max(24, cardW - 6);
+
+    const metaLeft = [
+      `${PALETTE.textMuted}${cardLabel(activeCard.id)}${RESET}`,
+      activeCard.project ? `${PALETTE.textMuted}${activeCard.project}${RESET}` : "",
+      activeCard.prUrl ? oscLink(activeCard.prUrl, `${UNDERLINE}${PALETTE.accent}PR${RESET}`) : "",
+    ].filter(Boolean).join("   ");
+    const metaRight = `${PALETTE.textMuted}o  open in web${RESET}`;
 
     const rendered = renderOpenUiToLines(evaluated, {
       width: cardInnerW,
@@ -1306,232 +1269,215 @@ export class FleetTui {
     });
 
     const contentLines: string[] = [
-      metaParts.join(" "),
-      `${PALETTE.fgBorder}${"─".repeat(cardInnerW)}${RESET}`,
+      "",
+      joinColumns(metaLeft, metaRight, cardInnerW),
+      "",
       ...rendered.lines,
+      "",
     ];
 
-    const viewH = Math.max(1, bodyHeight - 2);
+    const viewH = Math.max(1, bodyHeight);
     const maxScroll = Math.max(0, contentLines.length - viewH);
     this.inboxScroll = Math.min(this.inboxScroll, maxScroll);
     const visible = contentLines.slice(this.inboxScroll, this.inboxScroll + viewH);
 
-    const thumbSize = maxScroll === 0 ? viewH : Math.max(1, Math.round((viewH / contentLines.length) * viewH));
+    const thumbSize = maxScroll === 0 ? viewH : Math.max(2, Math.round((viewH / contentLines.length) * viewH));
     const thumbPos = maxScroll === 0 ? 0 : Math.round((this.inboxScroll / maxScroll) * (viewH - thumbSize));
-    const withScrollbar = Array.from({ length: viewH }, (_, row) => {
-      const line = padRight(` ${visible[row] ?? ""}`, Math.max(1, cardW - 3));
-      const barCh = maxScroll === 0
-        ? " "
+
+    const cardRows = Array.from({ length: bodyHeight }, (_, row) => {
+      const content = padRight(`  ${visible[row] ?? ""}`, Math.max(1, cardW - 2), PALETTE.bgCanvas);
+      const track = maxScroll === 0
+        ? `${PALETTE.bgCanvas} ${RESET}`
         : row >= thumbPos && row < thumbPos + thumbSize
-          ? `${PALETTE.fgAccent}┃${RESET}`
-          : `${PALETTE.fgDim}│${RESET}`;
-      return `${line}${barCh}`;
+          ? `${PALETTE.bgCanvas}${PALETTE.borderFocus}│${RESET}`
+          : `${PALETTE.bgCanvas}${PALETTE.borderHairline}│${RESET}`;
+      return `${content}${track}${PALETTE.bgCanvas} ${RESET}`;
     });
 
-    const ctrlPos = evaluated.controls.length ? `${this.inboxControlIdx + 1}/${evaluated.controls.length} ctrls` : "read-only";
-    const pct = maxScroll === 0 ? "100%" : `${Math.round((this.inboxScroll / maxScroll) * 100)}%`;
-    const cardBox = drawBox({
-      width: cardW,
-      height: bodyHeight,
-      title: `${BOLD}${PALETTE.fgWhite}${cardLabel(activeCard.id)}${RESET} ${PALETTE.fgSecondary}${displayCardRefs(activeCard.title)}${RESET}`,
-      rightTitle: `${PALETTE.fgAccent}[o] Web${RESET} ${PALETTE.fgDim}·${RESET} ${PALETTE.fgMuted}${ctrlPos} · ${pct}${RESET}`,
-      focused: this.inboxFocus === "card",
-      lines: withScrollbar,
+    if (!showList) return cardRows;
+    const divider = `${PALETTE.bgCanvas}${PALETTE.borderHairline}│${RESET}`;
+    return Array.from({ length: bodyHeight }, (_, i) => {
+      const l = listRows[i] ?? fillLine("", listW, PALETTE.bgCanvas);
+      return `${l}${divider}${cardRows[i] ?? fillLine("", cardW, PALETTE.bgCanvas)}`;
     });
-
-    if (!showList) return cardBox;
-    return listBox.map((line, i) => `${line}${cardBox[i] ?? ""}`);
   }
 
   private renderBoardBody(bodyHeight: number): string[] {
     const list = this.boardCards();
     this.boardIdx = Math.min(this.boardIdx, Math.max(0, list.length - 1));
-    const leftW = Math.min(54, Math.max(36, Math.floor(this.cols * 0.43)));
-    const rightW = this.cols - leftW;
+    const leftW = Math.min(52, Math.max(36, Math.floor(this.cols * 0.41)));
+    const rightW = this.cols - leftW - 1;
 
-    const listInnerW = leftW - 2;
-    const leftLines: string[] = [];
+    const leftRows: string[] = [];
     if (this.boardFiltering || this.boardFilter) {
-      const cursor = this.boardFiltering ? `${PALETTE.fgAccent}█${RESET}` : "";
-      leftLines.push(fillLine(` ${PALETTE.fgAccent}/${RESET} ${PALETTE.fgWhite}${this.boardFilter}${cursor}${RESET}`, listInnerW, PALETTE.bgInput));
-      leftLines.push(`${PALETTE.fgBorder}${"─".repeat(listInnerW)}${RESET}`);
+      const cursor = this.boardFiltering ? `${PALETTE.textPrimary}▍${RESET}` : "";
+      leftRows.push(fillLine(`  ${PALETTE.textMuted}/${RESET} ${PALETTE.textPrimary}${this.boardFilter}${cursor}${RESET}`, leftW, PALETTE.bgInput));
+      leftRows.push(`${PALETTE.bgCanvas}${PALETTE.borderHairline}${"─".repeat(leftW)}${RESET}`);
+    } else {
+      leftRows.push(fillLine("", leftW, PALETTE.bgCanvas));
     }
 
-    const viewH = Math.max(1, bodyHeight - 2 - leftLines.length);
-    const itemsPerView = Math.max(1, Math.floor(viewH / 2));
+    const availRows = Math.max(2, bodyHeight - leftRows.length);
+    const itemsPerView = Math.max(1, Math.floor(availRows / 3));
     const listStart = Math.max(0, Math.min(this.boardIdx - Math.floor(itemsPerView / 2), Math.max(0, list.length - itemsPerView)));
     const shown = list.slice(listStart, listStart + itemsPerView);
 
     shown.forEach((card, offset) => {
       const idx = listStart + offset;
       const selected = idx === this.boardIdx;
-      const st = cardStatusLabel(card);
+      const st = cardStatusMeta(card);
       const rowBg = selected ? PALETTE.bgSelected : PALETTE.bgCanvas;
-      const bar = selected ? `${PALETTE.fgAccent}▎${RESET}` : " ";
+      const bar = selected ? `${PALETTE.accent}▎${RESET}` : " ";
       const glyph = card.state === "running" ? SPINNER_FRAMES[this.spinnerIdx]! : st.glyph;
-      const gColor =
-        st.tone === "warning"
-          ? PALETTE.fgWarn
-          : st.tone === "info"
-            ? PALETTE.fgAccent
-            : st.tone === "purple"
-              ? PALETTE.fgPurple
-              : st.tone === "success"
-                ? PALETTE.fgOk
-                : PALETTE.fgMuted;
-      const left = `${bar}${gColor}${glyph}${RESET} ${BOLD}${PALETTE.fgAccentSoft}${cardLabel(card.id)}${RESET} ${PALETTE.fgMuted}${card.project ?? "-"}${RESET}${card.host ? `${PALETTE.fgDim}@${card.host}${RESET}` : ""}`;
-      const right = `${badge(st.text, st.tone)} `;
-      leftLines.push(joinColumns(left, right, listInnerW, rowBg));
-      leftLines.push(fillLine(`${bar}  ${selected ? `${BOLD}${PALETTE.fgWhite}` : PALETTE.fgText}${truncateAnsi(displayCardRefs(card.title), Math.max(10, listInnerW - 4))}${RESET}`, listInnerW, rowBg));
-    });
-
-    const leftBox = drawBox({
-      width: leftW,
-      height: bodyHeight,
-      title: `${BOLD}${PALETTE.fgText}Cards (${list.length})${RESET}`,
-      rightTitle: `${PALETTE.fgMuted}/ filter${RESET}`,
-      focused: true,
-      lines: leftLines.slice(0, Math.max(0, bodyHeight - 2)),
+      const left = `${bar} ${st.color}${glyph}${RESET} ${PALETTE.textMuted}${cardLabel(card.id)}${RESET}  ${PALETTE.textSubtle}${card.project ?? ""}${card.host ? `  ${card.host}` : ""}${RESET}`;
+      const right = `${st.color}${st.text}${RESET}  `;
+      leftRows.push(joinColumns(left, right, leftW, rowBg));
+      const titleColor = selected ? `${BOLD}${PALETTE.textPrimary}` : card.state === "done" ? PALETTE.textMuted : PALETTE.textSecondary;
+      leftRows.push(fillLine(`${bar}   ${titleColor}${truncateAnsi(displayCardRefs(card.title), Math.max(10, leftW - 6))}${RESET}`, leftW, rowBg));
+      leftRows.push(fillLine("", leftW, PALETTE.bgCanvas));
     });
 
     const selected = list[this.boardIdx];
-    const rightInnerW = Math.max(16, rightW - 4);
-    const detailLines: string[] = [];
+    const rightInnerW = Math.max(16, rightW - 6);
+    const detailLines: string[] = [""];
 
     if (selected) {
-      const st = cardStatusLabel(selected);
+      const st = cardStatusMeta(selected);
       const cached = this.detailCache.get(selected.id);
       const fullCard = cached?.detail.card;
-      detailLines.push(`${BOLD}${PALETTE.fgWhite}${displayCardRefs(selected.title)}${RESET}`);
-      detailLines.push(
-        [
-          badge(cardLabel(selected.id), "info"),
-          badge(st.text, st.tone),
-          selected.project ? badge(selected.project, "neutral") : "",
-          selected.host ? badge(selected.host, "neutral") : "",
-          selected.prUrl ? oscLink(selected.prUrl, `${UNDERLINE}${PALETTE.fgAccent}PR ↗${RESET}`) : "",
-        ]
-          .filter(Boolean)
-          .join(" "),
-      );
-      if (fullCard?.branchName) {
-        detailLines.push(`${PALETTE.fgMuted}Branch:${RESET} ${PALETTE.fgAccentSoft}${fullCard.branchName}${RESET}  ${PALETTE.fgMuted}Updated:${RESET} ${PALETTE.fgSecondary}${relativeTime(fullCard.updatedAt)}${RESET}`);
+      const metaLeft = [
+        `${PALETTE.textMuted}${cardLabel(selected.id)}${RESET}`,
+        `${st.color}${st.text}${RESET}`,
+        selected.project ? `${PALETTE.textMuted}${selected.project}${RESET}` : "",
+        selected.host ? `${PALETTE.textMuted}${selected.host}${RESET}` : "",
+        selected.prUrl ? oscLink(selected.prUrl, `${UNDERLINE}${PALETTE.accent}PR${RESET}`) : "",
+      ].filter(Boolean).join("   ");
+      const metaRight = isDecisionCard(selected)
+        ? `${PALETTE.textMuted}Enter decide   o web${RESET}`
+        : `${PALETTE.textMuted}o  open in web${RESET}`;
+
+      detailLines.push(joinColumns(metaLeft, metaRight, rightInnerW));
+      detailLines.push("");
+      for (const tl of wrapPlain(displayCardRefs(selected.title), rightInnerW)) {
+        detailLines.push(`${BOLD}${PALETTE.textPrimary}${tl}${RESET}`);
       }
-      detailLines.push(`${PALETTE.fgBorder}${"─".repeat(rightInnerW)}${RESET}`);
+      if (fullCard?.branchName) {
+        detailLines.push(`${PALETTE.textMuted}${fullCard.branchName}   ${relativeTime(fullCard.updatedAt)}${RESET}`);
+      }
+      detailLines.push("");
 
       const bodyText = fullCard?.body ?? ("body" in selected ? selected.body : selected.preview ?? "");
       if (bodyText) {
-        detailLines.push(...renderMarkdownBlock(displayCardRefs(bodyText.slice(0, 1200)), rightInnerW, PALETTE.fgSecondary));
+        detailLines.push(...renderMarkdownBlock(displayCardRefs(bodyText.slice(0, 1200)), rightInnerW, PALETTE.textSecondary));
       }
 
       if (cached?.detail.entries.length) {
-        detailLines.push("", `${BOLD}${PALETTE.fgAccentSoft}Recent Activity (${cached.detail.entries.length})${RESET}`);
-        for (const entry of cached.detail.entries.slice(-6)) {
-          detailLines.push(`${PALETTE.fgAccent}•${RESET} ${BOLD}${PALETTE.fgText}${entry.by}${RESET} ${PALETTE.fgMuted}[${entry.kind}] ${relativeTime(entry.createdAt)}${RESET}`);
-          for (const el of wrapPlain(displayCardRefs(entry.text.slice(0, 260)), Math.max(10, rightInnerW - 2))) {
-            detailLines.push(`  ${PALETTE.fgSecondary}${el}${RESET}`);
+        const meaningful = cached.detail.entries.filter((e) => !e.by.startsWith("system:"));
+        const toShow = meaningful.length ? meaningful.slice(-5) : cached.detail.entries.slice(-3);
+        detailLines.push("", `${PALETTE.textMuted}Activity${RESET}`);
+        for (const entry of toShow) {
+          detailLines.push(`${PALETTE.textSecondary}${entry.by}${RESET}  ${PALETTE.textMuted}${entry.kind}  ${relativeTime(entry.createdAt)}${RESET}`);
+          for (const el of renderMarkdownBlock(displayCardRefs(truncateWords(entry.text, 280)), Math.max(10, rightInnerW - 2), PALETTE.textMuted)) {
+            detailLines.push(`  ${el}`);
           }
+          detailLines.push("");
         }
       } else if (this.loadingDetailId === selected.id) {
-        detailLines.push("", `${PALETTE.fgMuted}${SPINNER_FRAMES[this.spinnerIdx]} Loading card details & diff...${RESET}`);
+        detailLines.push("", `${PALETTE.textMuted}${SPINNER_FRAMES[this.spinnerIdx]} Loading...${RESET}`);
       }
 
       if (cached?.diff?.stat) {
-        detailLines.push("", `${BOLD}${PALETTE.fgAccentSoft}Worktree Diff${RESET}`);
+        detailLines.push(`${PALETTE.textMuted}Diff${RESET}`);
         for (const dl of cached.diff.stat.split("\n").slice(0, 10)) {
-          detailLines.push(`  ${PALETTE.fgSecondary}${truncateAnsi(dl, rightInnerW - 2)}${RESET}`);
+          detailLines.push(`  ${PALETTE.textSecondary}${truncateAnsi(dl, rightInnerW - 2)}${RESET}`);
         }
       }
     }
 
-    const detailViewH = Math.max(1, bodyHeight - 2);
+    const detailViewH = Math.max(1, bodyHeight);
     const maxDetailScroll = Math.max(0, detailLines.length - detailViewH);
     this.boardScroll = Math.min(this.boardScroll, maxDetailScroll);
-    const visibleDetail = detailLines.slice(this.boardScroll, this.boardScroll + detailViewH).map((l) => ` ${l}`);
+    const visibleDetail = detailLines.slice(this.boardScroll, this.boardScroll + detailViewH);
 
-    const rightBox = drawBox({
-      width: rightW,
-      height: bodyHeight,
-      title: selected ? `${BOLD}${PALETTE.fgAccentSoft}${cardLabel(selected.id)}${RESET} ${PALETTE.fgMuted}Inspector${RESET}` : `${PALETTE.fgMuted}Inspector${RESET}`,
-      rightTitle: selected ? `${PALETTE.fgAccent}[o] Web UI${RESET}${isDecisionCard(selected) ? ` ${PALETTE.fgWarn}[Enter] Decide${RESET}` : ""}` : "",
-      focused: false,
-      lines: visibleDetail,
+    const divider = `${PALETTE.bgCanvas}${PALETTE.borderHairline}│${RESET}`;
+    return Array.from({ length: bodyHeight }, (_, i) => {
+      const l = leftRows[i] ?? fillLine("", leftW, PALETTE.bgCanvas);
+      const r = fillLine(`  ${visibleDetail[i] ?? ""}`, rightW, PALETTE.bgCanvas);
+      return `${l}${divider}${r}`;
     });
-
-    return leftBox.map((line, i) => `${line}${rightBox[i] ?? ""}`);
   }
 
   private renderOverlay(baseLines: string[]): string[] {
     if (!this.overlay) return baseLines;
-    let modalW = Math.min(68, this.cols - 6);
+    let modalW = Math.min(64, this.cols - 6);
     let modalLines: string[] = [];
     let modalTitle = "";
 
     if (this.overlay === "palette") {
-      modalTitle = `${BOLD}${PALETTE.fgAccent}Command Palette${RESET}`;
+      modalTitle = `${BOLD}${PALETTE.textPrimary}Commands${RESET}`;
       const items = this.paletteItems();
       this.paletteIdx = Math.min(this.paletteIdx, Math.max(0, items.length - 1));
-      const innerW = modalW - 4;
-      modalLines.push(fillLine(` ${PALETTE.fgAccent}❯${RESET} ${PALETTE.fgWhite}${this.paletteQuery}${PALETTE.fgAccent}█${RESET}`, innerW + 2, PALETTE.bgInput));
-      modalLines.push(`${PALETTE.fgBorder}${"─".repeat(innerW + 2)}${RESET}`);
+      const innerW = modalW - 2;
+      modalLines.push(fillLine(`  ${PALETTE.textPrimary}${this.paletteQuery}${PALETTE.accent}▍${RESET}`, innerW, PALETTE.bgInput));
+      modalLines.push(`${PALETTE.borderHairline}${"─".repeat(innerW)}${RESET}`);
       items.forEach((item, idx) => {
         const sel = idx === this.paletteIdx;
         const rowBg = sel ? PALETTE.bgSelected : PALETTE.bgSurface;
-        const left = `${sel ? `${PALETTE.fgAccent}▎ ` : "  "}${sel ? `${BOLD}${PALETTE.fgWhite}` : PALETTE.fgText}${item.label}${RESET}`;
-        const right = `${PALETTE.fgMuted}${item.hint} ${RESET}`;
-        modalLines.push(joinColumns(left, right, innerW + 2, rowBg));
+        const bar = sel ? `${PALETTE.accent}▎${RESET}` : " ";
+        const left = `${bar} ${sel ? `${BOLD}${PALETTE.textPrimary}` : PALETTE.textSecondary}${item.label}${RESET}`;
+        const right = `${PALETTE.textMuted}${item.hint}  ${RESET}`;
+        modalLines.push(joinColumns(left, right, innerW, rowBg));
       });
-      if (!items.length) modalLines.push(`  ${PALETTE.fgMuted}No matches${RESET}`);
+      if (!items.length) modalLines.push(`  ${PALETTE.textMuted}No matches${RESET}`);
     } else if (this.overlay === "snooze") {
-      modalW = Math.min(46, this.cols - 6);
+      modalW = Math.min(42, this.cols - 6);
       const card = this.inboxCards()[this.inboxIdx];
-      modalTitle = `${BOLD}${PALETTE.fgWarn}Snooze ${card ? cardLabel(card.id) : ""}${RESET}`;
+      modalTitle = `${BOLD}${PALETTE.textPrimary}Snooze ${card ? cardLabel(card.id) : ""}${RESET}`;
       const innerW = modalW - 2;
-      modalLines.push(` ${PALETTE.fgMuted}Keeps card held; wakes no agent.${RESET}`, "");
+      modalLines.push(`  ${PALETTE.textMuted}Keeps card held, wakes no agent${RESET}`, "");
       SNOOZE_PRESETS.forEach((preset, idx) => {
         const sel = idx === this.snoozeIdx;
         const rowBg = sel ? PALETTE.bgSelected : PALETTE.bgSurface;
-        modalLines.push(fillLine(`${sel ? `${PALETTE.fgWarn}▎ ` : "  "}${sel ? `${BOLD}${PALETTE.fgWhite}` : PALETTE.fgText}${preset.label}${RESET}`, innerW, rowBg));
+        const bar = sel ? `${PALETTE.statusNeedsYou}▎${RESET}` : " ";
+        modalLines.push(fillLine(`${bar} ${sel ? `${BOLD}${PALETTE.textPrimary}` : PALETTE.textSecondary}${preset.label}${RESET}`, innerW, rowBg));
       });
     } else if (this.overlay === "help") {
-      modalW = Math.min(72, this.cols - 6);
-      modalTitle = `${BOLD}${PALETTE.fgAccent}Fleet TUI Keybindings${RESET}`;
+      modalW = Math.min(64, this.cols - 6);
+      modalTitle = `${BOLD}${PALETTE.textPrimary}Shortcuts${RESET}`;
       const shortcuts: Array<[string, string]> = [
-        ["1 / 2 / 3", "Switch Chat / Inbox / Board views"],
-        ["Ctrl+K", "Open Command Palette (jump to any card)"],
-        ["Ctrl+B", "Toggle Live Board Sidebar"],
-        ["Tab / Shift+Tab", "Cycle pane focus or Inbox form controls"],
-        ["↑ / ↓ or j / k", "Navigate lists or RadioGroup options"],
-        ["Enter", "Send chat · Edit field · Submit Inbox button"],
-        ["[ / ]", "Previous / Next Inbox card"],
-        ["o", "Open current card in Fleet Web UI (videos/diffs)"],
-        ["s", "Snooze current Inbox card"],
-        ["PgUp / PgDn", "Scroll transcript, card body, or inspector"],
-        ["Ctrl+R", "Force refresh from Fleet server"],
-        ["Ctrl+Q / q", "Quit Fleet TUI"],
+        ["1  2  3", "Switch Chat, Inbox, Board"],
+        ["Ctrl+K", "Command palette"],
+        ["Ctrl+B", "Toggle board sidebar"],
+        ["Tab", "Move focus or next form field"],
+        ["↑  ↓", "Move selection or radio option"],
+        ["Enter", "Send, edit field, or submit"],
+        ["[  ]", "Previous or next Inbox card"],
+        ["o", "Open current card in Web UI"],
+        ["s", "Snooze Inbox card"],
+        ["PgUp / PgDn", "Scroll active pane"],
+        ["Ctrl+R", "Refresh from server"],
+        ["Ctrl+Q", "Quit"],
       ];
       for (const [k, desc] of shortcuts) {
-        modalLines.push(` ${padRight(`${BOLD}${PALETTE.fgAccentSoft}${k}${RESET}`, 18)} ${PALETTE.fgText}${desc}${RESET}`);
+        modalLines.push(`  ${padRight(`${PALETTE.textPrimary}${k}${RESET}`, 16)} ${PALETTE.textSecondary}${desc}${RESET}`);
       }
-      modalLines.push("", ` ${PALETTE.fgMuted}Press Esc or Enter to close${RESET}`);
     }
 
     const modalH = Math.min(this.rows - 4, modalLines.length + 2);
-    const box = drawBox({
+    const box = drawModalBox({
       width: modalW,
       height: modalH,
       title: modalTitle,
-      rightTitle: `${PALETTE.fgMuted}Esc${RESET}`,
-      focused: true,
+      rightTitle: `${PALETTE.textMuted}Esc${RESET}`,
       lines: modalLines.slice(0, modalH - 2),
       fillBg: PALETTE.bgSurface,
     });
 
     const out = [...baseLines];
-    const startRow = Math.max(1, Math.floor((this.rows - modalH) / 2));
+    const startRow = Math.max(2, Math.floor((this.rows - modalH) / 2));
     const startCol = Math.max(0, Math.floor((this.cols - modalW) / 2));
     const endCol = startCol + modalW;
-    for (let i = 0; i < box.length && startRow + i < out.length - 1; i++) {
+    for (let i = 0; i < box.length && startRow + i < out.length - 2; i++) {
       const base = out[startRow + i] ?? "";
       const leftBg = `${DIM}${sliceAnsiCols(base, 0, startCol)}${RESET}`;
       const rightBg = `${DIM}${sliceAnsiCols(base, endCol, this.cols)}${RESET}`;
@@ -1541,8 +1487,9 @@ export class FleetTui {
   }
 
   render(): void {
-    const bodyHeight = Math.max(6, this.rows - 2);
+    const bodyHeight = Math.max(6, this.rows - 4);
     const top = this.renderTopBar();
+    const rule = this.renderHairline();
     const body =
       this.view === "chat"
         ? this.renderChatBody(bodyHeight)
@@ -1550,7 +1497,7 @@ export class FleetTui {
           ? this.renderInboxBody(bodyHeight)
           : this.renderBoardBody(bodyHeight);
     const footer = this.renderFooter();
-    const frame = this.renderOverlay([top, ...body.slice(0, bodyHeight), footer]);
+    const frame = this.renderOverlay([top, rule, ...body.slice(0, bodyHeight), rule, footer]);
 
     let buf = "\x1b[?2026h";
     for (let r = 0; r < frame.length; r++) {
