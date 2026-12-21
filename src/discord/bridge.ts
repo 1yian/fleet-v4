@@ -630,7 +630,7 @@ export class DiscordBridge {
     this.runtime.resolveCaptainCard(cardId, {
       promptId,
       reply,
-      uiState: { ...(card.cardUi?.uiState ?? {}), ...uiPatch },
+      uiState: { ...card.cardUi?.uiState, ...uiPatch },
       mode: "resolve",
     });
     await ephemeral(`Sent your reply for ${cardLabel(cardId)}.`);

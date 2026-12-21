@@ -326,7 +326,8 @@ try {
 
   const historyEq = await runtime.discord.execCli(["history", GENERAL_CH, "--limit=5"]);
   assert.equal(historyEq.ok, true, "execCli history should parse --limit=5 syntax");
-  assert(Array.isArray(historyEq.data?.["messages"]) && (historyEq.data?.["messages"] as unknown[]).length === 1);
+  const historyMessages = historyEq.data?.["messages"];
+  assert(Array.isArray(historyMessages) && historyMessages.length === 1);
   const sendRemoved = await runtime.discord.execCli(["send", GENERAL_CH, "--text", "nope"]);
   assert.equal(sendRemoved.ok, false, "fleet discord send must be removed");
 
