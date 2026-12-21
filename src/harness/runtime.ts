@@ -139,6 +139,7 @@ export class FleetRuntime {
   private readonly bashPolicy?: Partial<BashPolicyConfig>; private readonly mateBashPolicy?: Partial<BashPolicyConfig>; private readonly workerToolLeaseMs: number;
   private readonly slots: DependencySlots;
   private readonly shellJobs = new ShellJobManager();
+  private closeReviewBridge?: () => Promise<void>;
   private mateTokens = 0;
   private mateBaseTokens: number | null = null;
   private idleCompaction?: AbortController;
@@ -405,6 +406,10 @@ export class FleetRuntime {
       if (!home.sshTarget && this.configStore.isManagedRepo(repo)) await protectManagedCheckout(home, repo.path);
     }
     this.localBrowserError = ensureRoleShims(this.configStore.shimsDir);
+    if (this.configStore.get().reviewAcpHosts?.length) {
+      const { startReviewBridge } = await import("../runner/reviewBridge.ts");
+      this.closeReviewBridge = await startReviewBridge(this.configStore, this.router, this.scrub, this.shutdown.signal);
+    }
     const secretsDir = join(this.configStore.fleetHome, "secrets"), tokenPath = join(secretsDir, "axi.token");
     mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
     this.operatorToken = `flt_${randomBytes(18).toString("base64url")}`;
@@ -792,6 +797,7 @@ export class FleetRuntime {
     if (this.stopped) return;
     this.stopped = true;
     this.shutdown.abort();
+    await this.closeReviewBridge?.();
     this.idleCompaction?.abort();
     for (const entry of this.forkCompactions.values()) entry.controller.abort();
     await this.mateInstall?.close();

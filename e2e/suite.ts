@@ -8,6 +8,7 @@ import { installReviewFixture } from "../test-support/reviewFixture.ts";
 
 const scripts = [
   "e2e/review-install.ts",
+  "e2e/review-acp.ts",
   "e2e/repeat-decisions.ts",
   "e2e/bootstrap.ts",
   "e2e/open-intelligent-ui.ts",

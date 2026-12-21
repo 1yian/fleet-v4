@@ -27,8 +27,14 @@ async function main(): Promise<void> {
   if (args.length === 1 && (args[0] === "-v" || args[0] === "-V" || args[0] === "--version")) { console.log(FLEET_AXI_VERSION); return; }
   const cmd = args[0] ?? "up";
   if (AXI_COMMANDS.has(cmd)) { process.exitCode = await forwardAxiToDaemon(args); return; }
+  if (cmd === "review-acp") {
+    if (args.length !== 2 || args[1] !== "install") { console.error("Usage: fleet review-acp install"); process.exitCode = 1; return; }
+    try { await (await import("./runner/installReviewAcp.ts")).installReviewAcp(); console.log("Fleet v4 reviewer and fixer configured for acp:fleet."); }
+    catch (error) { console.error((error as Error).message); process.exitCode = 1; }
+    return;
+  }
   if (cmd === "tui") return (await import("./tui/index.ts")).runTui(args.slice(1));
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | tui | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | models | status | setup"); return; }
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | tui | review-acp install | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | models | status | setup"); return; }
   if (cmd === "lock") {
     const slots = args.indexOf("--slots"), maxSlots = Math.max(1, Number(slots >= 0 ? args[slots + 1] : 2) || 2), dashIdx = args.indexOf("--"), cmdParts = dashIdx >= 0 ? args.slice(dashIdx + 1) : args.slice(1);
     if (!cmdParts.length) { console.error("Usage: fleet lock --slots N -- <command>"); process.exit(1); }

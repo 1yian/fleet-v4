@@ -43,6 +43,8 @@ Put `no-mistakes` and a supported review agent on the worker PATH on each machin
 
 `fleet daemon install` starts the local reviewer if stopped and prepares existing managed checkouts, and fails if anything is missing. `fleet up` repeats that repair at startup and reports problems in Settings without blocking the rest of Fleet. SSH bootstrap and startup check the remote machine in its own environment, and new workers are placed only on machines that pass. Fleet registers new managed clones and rechecks the actual execution checkout and branch before handing work to a worker, including on resume. A conflicting `no-mistakes` remote in a managed checkout is replaced by the local gate. Personal checkouts are not initialized.
 
+For the Fleet repository only, the optional [Fleet ACP pilot](docs/model-routing.md#fleet-acp-pilot) runs the reviewer and fixer through the running Fleet daemon's model router without copying credentials into Pi.
+
 Use `fleet host probe <id>` to diagnose a machine, then `fleet host bootstrap <id>` to retry setup. A successful check verifies registration, the local gate and Git URLs, and AXI access without submitting a review. Workers still follow the review requirements in the task brief. On SSH workers, `python3` on the remote PATH enables the fast path for file reads and host probes but is not required.
 
 ## CLI Commands
