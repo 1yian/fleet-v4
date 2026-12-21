@@ -18,6 +18,7 @@ const scripts = [
   "e2e/pi-model-catalog.ts",
   "e2e/mate-extensions.ts",
   "e2e/card-header.ts",
+  "e2e/tui.ts",
   "e2e/chat-header.ts",
   "e2e/chat-wakes.ts",
   "e2e/mate-turns.ts",

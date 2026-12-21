@@ -178,7 +178,7 @@ export function validateOpenUi(code: string): string | null {
   return controls.filter((control) => control.type === "SecretInput").length > 1 ? "A card may contain one SecretInput. Create one card per secret." : null;
 }
 
-const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): ElementNode | null => {
+export const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): ElementNode | null => {
   const values = { ...parsed.stateDeclarations, ...state };
   const functions = Object.fromEntries(Object.entries(schema.functions ?? {}).flatMap(([name, spec]) => {
     const fn = fleetOpenUiLibrary.functions?.[name]?.fn;
