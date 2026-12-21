@@ -1780,6 +1780,28 @@ export class FleetRuntime {
         const trace = { startedAt, durationMs, activity: stream.finish(answer), tools: toolsList.length ? toolsList : undefined };
         const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts, model: selectionLabel, replyTo: this.liveInputs.get(mateId), ...trace };
         const msg = silentWake ? response : this.appendChatMessage(mateId, response);
+        if (acknowledgeCard && cardReply && role === "assistant") {
+          const liveCard = this.cards.get(cardReply.id);
+          if (liveCard) {
+            const rawAnswer = modelText.trim() ? (isOpenUiProgram(modelText) ? openUiText(modelText, {}, false) : modelText) : "";
+            const answerText = this.scrub(rawAnswer.trim());
+            if (liveCard.state === "held") {
+              if (answerText) {
+                this.cards.recordMateAnswer(liveCard.id, answerText, {
+                  questionEntryId: decisionEntryId,
+                  chatMessageId: msg.id,
+                  source: "chat",
+                  surfaceOnCard: isCaptainHeld(liveCard),
+                });
+              }
+              if (!isCaptainHeld(liveCard) && liveCard.cardUi?.qa?.length) {
+                this.cards.updateCardUi(liveCard.id, { qa: undefined });
+              }
+            } else if (liveCard.cardUi?.qa?.length) {
+              this.cards.updateCardUi(liveCard.id, { qa: undefined });
+            }
+          }
+        }
         recordWake(silentWake ? trace : undefined);
         if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, role === "assistant" ? chatCopyText(response, false) || cleanText : transcript, Boolean(wakeRequest));
         if (answerId !== undefined) {
@@ -2135,13 +2157,19 @@ export class FleetRuntime {
     { const err = (cleanOpenUi !== undefined ? validateOpenUi(cleanOpenUi) : null) ?? this.secretLinkError(cleanOpenUi ?? (isCaptainHeld(existing) ? existing.cardUi?.openui : undefined)); if (err) return fail(err); }
     const text = args.summary ?? args.body;
     const uiPatch = cleanOpenUi !== undefined || text !== undefined ? { ...(text === undefined ? {} : { summary: this.scrub(text.trim()) }), ...(cleanOpenUi === undefined ? {} : { openui: cleanOpenUi }), rowIcon: undefined } : undefined;
-    const updated = this.cards.updateCard(existing.id, {
+    let updated = this.cards.updateCard(existing.id, {
       ...(args.title !== undefined ? { title: this.scrub(args.title.trim()) } : {}),
       ...(args.body !== undefined ? { body: this.scrub(args.body), searchDescription: this.scrub(args.body).replaceAll(/\s+/gu, " ").trim().slice(0, 100) } : {}),
       ...(args.project !== undefined ? { project: args.project } : {}),
       ...(uiPatch ? { cardUi: uiPatch } : {}),
     })!;
-    if (updated.state === "held" && updated.holder === "captain") await this.attachRowIcon(updated);
+    if (args.reply?.trim()) {
+      updated = this.cards.recordMateAnswer(updated.id, this.scrub(args.reply.trim()), {
+        source: "explicit",
+        surfaceOnCard: isCaptainHeld(updated),
+      })?.card ?? updated;
+    }
+    if (uiPatch && isCaptainHeld(updated)) await this.attachRowIcon(updated);
     return { status: "updated", card: updated.id, holder: updated.holder, title: updated.title, message: `Updated card ${cardLabel(updated.id)} by First Mate.` };
   }
 
@@ -2272,6 +2300,7 @@ export class FleetRuntime {
       summary: explicitSummary ?? card.cardUi?.summary,
       openui: suppliedOpenUi ?? card.cardUi?.openui,
       secretSaved: suppliedOpenUi === undefined || sameSecretRequest(card.cardUi?.openui, suppliedOpenUi) ? card.cardUi?.secretSaved : undefined,
+      qa: card.cardUi?.qa,
       uiState: {},
     });
     const reviewTarget = this.repeatTarget(existing);
@@ -2291,7 +2320,13 @@ export class FleetRuntime {
     if (existing.state === "done" || existing.state === "canceled") return fail(`Card ${cardLabel(existing.id)} is already closed.`);
     if (existing.state !== "held" || (existing.holder !== "firstmate" && existing.holder !== "captain")) return fail("The card must be held by First Mate before asking the captain.");
     const cardUi = proposedUi(existing);
-    const card = this.cards.hold(existing.id, "captain", { cardUi, title, searchDescription, reason: bodyText, by: "firstmate" })!;
+    let card = this.cards.hold(existing.id, "captain", { cardUi, title, searchDescription, reason: bodyText, by: "firstmate" })!;
+    if (args.reply?.trim()) {
+      card = this.cards.recordMateAnswer(card.id, this.scrub(args.reply.trim()), {
+        source: "explicit",
+        surfaceOnCard: true,
+      })?.card ?? card;
+    }
     await this.attachRowIcon(card);
     return {
       status: "surfaced",

@@ -26,6 +26,7 @@ const scripts = [
   "e2e/chat-scroll.ts",
   "e2e/chat-optimistic.ts",
   "e2e/card-replies.ts",
+  "e2e/card-qa.ts",
   "e2e/inbox-redesign.ts",
   "e2e/chat-steer.ts",
   "e2e/chat-queue.ts",

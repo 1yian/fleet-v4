@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   CardPlanSnapshotSchema, CardUiPayloadSchema, EventBus, formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportIsTerminal,
-  type BoardEvent, type Card, type CardAttachment, type CardForkMeta, type CardPlanSnapshot, type CardState, type CardUiPayload,
+  type BoardEvent, type Card, type CardAttachment, type CardForkMeta, type CardPlanSnapshot, type CardQa, type CardState, type CardUiPayload,
   type DeployWatch, type Entry, type EntryKind, type FleetPulse, type InboxRowIcon, type Initiative, type RecordedReport, type SessionFork, type SessionForkStatus, type WakeLogRecord, type WorkerReport, type WorkerStatus,
 } from "./types.ts";
 
@@ -40,6 +40,21 @@ interface CreateCardInput {
 }
 
 const rowToEntry = (r: Row): Entry => ({ id: r.id as string, cardId: r.card_id as string, by: r.by as string, kind: r.kind as EntryKind, text: r.text as string, internal: Boolean(r.internal), meta: parseJson<Record<string, unknown> | null>(r.meta_json, null), createdAt: r.created_at as number });
+
+const formatQaQuestion = (entry: Entry): string => {
+  const raw = entry.meta?.annotations;
+  const annotations = Array.isArray(raw) ? raw.filter((item): item is { targetLabel?: unknown; comment?: unknown } => Boolean(item && typeof item === "object")) : [];
+  if (!annotations.length) return entry.text.trim();
+  const lines = annotations.flatMap((pin) => {
+    const comment = typeof pin.comment === "string" ? pin.comment.trim() : "";
+    if (!comment) return [];
+    const target = typeof pin.targetLabel === "string" && pin.targetLabel.trim() ? pin.targetLabel.trim() : "";
+    return [target ? `${target}: ${comment}` : comment];
+  });
+  const tail = entry.text.split("\n").filter((line) => !line.startsWith("Annotations (") && !line.startsWith("[Visual annotations on ") && !/^\d+\.\s+\[/u.test(line)).join("\n").trim();
+  if (tail) lines.push(tail);
+  return lines.join("\n").trim() || entry.text.trim();
+};
 
 const normalizeAttachments = (raw: unknown): CardAttachment[] =>
   Array.isArray(raw) ? raw.map((a: Partial<CardAttachment>) => ({ id: a?.id ?? "", name: a?.name ?? "", mimeType: typeof a?.mimeType === "string" && a.mimeType ? a.mimeType : "application/octet-stream", url: a?.url ?? "", size: typeof a?.size === "number" ? a.size : 0, createdAt: typeof a?.createdAt === "number" ? a.createdAt : 0 })) : [];
@@ -497,7 +512,7 @@ export class CardStore {
       const nextSearch = (opts.searchDescription ?? nextBody.slice(0, 140)).trim().slice(0, 140);
       const nextState: CardState = this.unmetNeeds(mergedNeeds).length ? "waiting" : nextProject ? "queued" : "held";
       const nextHolder = nextState === "waiting" || nextState === "queued" ? "worker" : "firstmate";
-      const cleanedUi = card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, promptId: undefined, uiState: {}, rowIcon: undefined }) : null;
+      const cleanedUi = card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, promptId: undefined, uiState: {}, rowIcon: undefined, qa: undefined }) : null;
       const cols: Record<string, string | number | null> = {
         title: nextTitle,
         search_description: nextSearch,
@@ -629,6 +644,64 @@ export class CardStore {
     })();
   }
 
+  recordMateAnswer(cardId: string, rawAnswer: string, opts?: {
+    readonly by?: string;
+    readonly question?: string;
+    readonly questionEntryId?: string;
+    readonly chatMessageId?: string;
+    readonly source?: "explicit" | "chat";
+    readonly surfaceOnCard?: boolean;
+  }): { readonly entry: Entry; readonly card: Card } | null {
+    return this.db.transaction(() => {
+      const card = this.get(cardId);
+      const answer = rawAnswer.trim();
+      if (!card || !answer) return null;
+      const by = opts?.by ?? "firstmate";
+      const source = opts?.source ?? "explicit";
+      const entries = this.listEntries(cardId, false);
+      if (opts?.chatMessageId) {
+        const existingByMsg = entries.find((e) => e.by === by && e.kind === "answer" && e.meta?.chatMessageId === opts.chatMessageId);
+        if (existingByMsg) return { entry: existingByMsg, card };
+      }
+      if (source === "chat" && opts?.questionEntryId) {
+        const questionIndex = entries.findIndex((e) => e.id === opts.questionEntryId);
+        const alreadyAnswered = entries.find((e, idx) => e.by === by && e.kind === "answer" && (e.meta?.inReplyTo === opts.questionEntryId || (questionIndex >= 0 && idx > questionIndex)));
+        if (alreadyAnswered) return { entry: alreadyAnswered, card };
+      }
+      let questionEntry: Entry | undefined;
+      if (opts?.questionEntryId) {
+        questionEntry = entries.find((e) => e.id === opts.questionEntryId && e.by === "captain");
+      } else {
+        const lastAnswerIndex = entries.findLastIndex((e) => e.by === by && e.kind === "answer");
+        const tail = lastAnswerIndex >= 0 ? entries.slice(lastAnswerIndex + 1) : entries;
+        questionEntry = tail.findLast((e) => e.by === "captain" && (e.kind === "decision" || e.kind === "reply" || e.kind === "answer"));
+      }
+      const question = opts?.question?.trim() || (questionEntry ? formatQaQuestion(questionEntry) : undefined);
+      const questionEntryId = opts?.questionEntryId ?? questionEntry?.id;
+      const meta: Record<string, unknown> = {
+        source,
+        ...(questionEntryId ? { inReplyTo: questionEntryId } : {}),
+        ...(opts?.chatMessageId ? { chatMessageId: opts.chatMessageId } : {}),
+      };
+      const entry = this.addEntry(cardId, { by, kind: "answer", text: answer, meta }, null);
+      const surface = opts?.surfaceOnCard ?? (card.state === "held" && card.holder === "captain");
+      let updated = this.get(cardId)!;
+      if (surface) {
+        const item: CardQa = {
+          id: entry.id,
+          ...(question ? { question } : {}),
+          ...(questionEntryId ? { questionEntryId } : {}),
+          answer,
+          createdAt: entry.createdAt,
+        };
+        const prevQa = updated.cardUi?.qa ?? [];
+        const qa = prevQa.some((existing) => existing.id === item.id) ? prevQa : [...prevQa, item];
+        updated = this.updateCardUi(cardId, { qa }) ?? updated;
+      }
+      return { entry, card: updated };
+    })();
+  }
+
   markCaptainDecisionProjected(entryId: string) {
     this.db.query("UPDATE entries SET pending_decision_delivery = NULL WHERE id = ?").run(entryId);
   }
@@ -754,7 +827,11 @@ export class CardStore {
         if (this.pendingBrowserHandoff(card)) throw Error("Finish or stop the browser handoff before returning this card.");
       }
       if (this.unmetNeeds(card.needs).length) throw new Error("Card still has unmet dependencies.");
-      const cleanedUi = captainHold && card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, promptId: undefined, uiState: {}, rowIcon: undefined }) : undefined;
+      const cleanedUi = captainHold && card.cardUi
+        ? CardUiPayloadSchema.parse({ ...card.cardUi, promptId: undefined, uiState: {}, rowIcon: undefined, qa: undefined })
+        : card.cardUi?.qa?.length
+          ? CardUiPayloadSchema.parse({ ...card.cardUi, qa: undefined })
+          : undefined;
       const latest = latestWorkerReport(this.listEntries(id), card.epoch)?.report.status;
       if (approve) {
         if (latest !== "ready-to-merge" && latest !== "regressed") throw Error("Only a reviewed merge or revert may be approved");

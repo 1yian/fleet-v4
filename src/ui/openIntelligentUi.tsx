@@ -191,7 +191,7 @@ export const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): E
   }
 };
 
-const uiText = (code: string, state: Record<string, unknown>, plan: boolean): string => {
+const uiText = (code: string, state: Record<string, unknown>, plan: boolean, includeEmbeds = true): string => {
   const parts: string[] = [];
   const collect = (value: unknown, literal = false) => {
     if (typeof value === "string" || typeof value === "number") {
@@ -201,7 +201,7 @@ const uiText = (code: string, state: Record<string, unknown>, plan: boolean): st
       value.forEach((item) => collect(item, literal));
     } else if (value && typeof value === "object" && (value as ElementNode).type === "element") {
       const { props, typeName } = value as ElementNode;
-      if (typeName === "CardEmbed") { parts.push(cardLabel(cardKey(String(props.id)))); return; }
+      if (typeName === "CardEmbed") { if (includeEmbeds) parts.push(cardLabel(cardKey(String(props.id)))); return; }
       if (plan && typeName === "Table") {
         const cellText = (cell: unknown) => { const start = parts.length; collect(cell); return parts.splice(start).join(" "); };
         for (const row of [props.columns, ...(Array.isArray(props.rows) ? props.rows : [])]) {
@@ -220,7 +220,7 @@ const uiText = (code: string, state: Record<string, unknown>, plan: boolean): st
   return parts.join("\n");
 };
 
-export const openUiText = (code: string, state: Record<string, unknown> = {}): string => uiText(code, state, false);
+export const openUiText = (code: string, state: Record<string, unknown> = {}, includeEmbeds = true): string => uiText(code, state, false, includeEmbeds);
 export const openUiPlanText = (code: string, state: Record<string, unknown>): string => uiText(code, state, true);
 
 export const generateFleetOpenUiPrompt = () => generateSystemPrompt({

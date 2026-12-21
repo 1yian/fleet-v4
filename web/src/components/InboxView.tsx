@@ -42,6 +42,12 @@ type InboxActions = Required<Pick<ComponentProps<typeof DecisionCardSurface>,
 >>;
 type Popover = "snooze" | "menu";
 const promptKey = (card: DecisionCard) => card.cardUi?.promptId ?? card.id;
+const plainAnswerPreview = (text: string) => displayCardRefs(text)
+  .replaceAll(/```[\s\S]*?```/gu, " ")
+  .replaceAll(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+  .replaceAll(/[*_`#>~]/gu, "")
+  .replaceAll(/\s+/gu, " ")
+  .trim();
 
 function TitleWithDot({ title, showDot }: { title: string; showDot: boolean }) {
   if (!showDot) return <>{title}</>;
@@ -97,6 +103,7 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
   const icon = snoozedTab ? undefined : card.cardUi?.rowIcon;
   const Glyph = icon && ROW_ICON_GLYPHS[icon];
   const summary = useMemo(() => cardPreview(card), [card]);
+  const latestQa = card.cardUi?.qa?.at(-1);
   const chipCount = card.attachments.length + (card.prUrl ? 1 : 0);
 
   const run = async (action: () => Promise<void>, failure: string) => {
@@ -232,6 +239,12 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
           </div>
           {summary && (
             <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">{summary}</p>
+          )}
+          {latestQa && (
+            <p data-inbox-reply-preview className="mt-1.5 mb-0 flex items-baseline gap-1.5 text-[12.5px] leading-[1.42]">
+              <span className="shrink-0 font-semibold text-[var(--inbox-accent)]">Replied:</span>
+              <span className="min-w-0 truncate text-[var(--text-secondary)]">{plainAnswerPreview(latestQa.answer)}</span>
+            </p>
           )}
           {chipCount > 0 && (
             <div className="mt-1.5">

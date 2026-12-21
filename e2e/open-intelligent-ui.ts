@@ -409,11 +409,11 @@ try {
     await page.mouse.wheel(0, -10_000);
     await jumpToLatest.waitFor();
     await openZone.click();
-    await modal.getByText("Choose a zone").waitFor();
+    await modal.getByText("Choose a zone", { exact: true }).waitFor();
     assert(await transcript.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight > 47), "The open card must leave the chat detached before submission");
     if (annotate) {
       await modal.getByRole("switch", { name: "Annotate" }).click();
-      await modal.getByText("Choose a zone").click();
+      await modal.getByText("Choose a zone", { exact: true }).click();
       await page.getByRole("textbox", { name: "Annotation comment" }).fill("Explain this zone");
       await page.getByRole("button", { name: "Add pin" }).click();
       await modal.getByRole("button", { name: "Send", exact: true }).click();

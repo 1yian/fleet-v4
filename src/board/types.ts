@@ -50,12 +50,22 @@ export const CardPlanSnapshotSchema = z.object({
 });
 export type CardPlanSnapshot = z.infer<typeof CardPlanSnapshotSchema>;
 
+export const CardQaSchema = z.object({
+  id: z.string().min(1),
+  question: z.string().optional(),
+  questionEntryId: z.string().optional(),
+  answer: z.string().min(1),
+  createdAt: z.number().int(),
+});
+export type CardQa = z.infer<typeof CardQaSchema>;
+
 export const CardUiPayloadSchema = z.object({
   promptId: z.string().optional(), summary: z.string().optional(),
   openui: z.string().optional(), secretSaved: z.boolean().optional(),
   rowIcon: z.enum(INBOX_ROW_ICONS).optional(),
   browserHandoff: z.enum(["requested", "returned"]).or(z.boolean().transform(active => active ? "requested" as const : undefined)).optional(),
   browserWorkerId: z.string().nullable().optional(),
+  qa: z.array(CardQaSchema).optional(),
   uiState: z.record(z.string(), z.unknown()).default({}),
 });
 export type CardUiPayload = z.infer<typeof CardUiPayloadSchema>;
