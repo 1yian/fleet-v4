@@ -1,5 +1,6 @@
 import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
-import { useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { cardPreview } from "../../../src/board/snapshot.ts";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Check,
   CheckCircle2,
@@ -95,7 +96,7 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
 
   const icon = snoozedTab ? undefined : card.cardUi?.rowIcon;
   const Glyph = icon && ROW_ICON_GLYPHS[icon];
-  const summary = card.cardUi?.summary?.trim() || card.body.trim();
+  const summary = useMemo(() => cardPreview(card), [card]);
   const chipCount = card.attachments.length + (card.prUrl ? 1 : 0);
 
   const run = async (action: () => Promise<void>, failure: string) => {
@@ -230,7 +231,7 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
             <span className="shrink-0 font-mono text-xs text-[var(--text-muted)]">{cardLabel(card.id)}</span>
           </div>
           {summary && (
-            <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">{displayCardRefs(summary)}</p>
+            <p className="mt-1 mb-0 text-[13.5px] leading-[1.48] text-[var(--text-secondary)] line-clamp-3 [overflow-wrap:anywhere]">{summary}</p>
           )}
           {chipCount > 0 && (
             <div className="mt-1.5">
