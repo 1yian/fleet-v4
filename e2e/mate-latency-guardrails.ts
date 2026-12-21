@@ -327,6 +327,17 @@ try {
   assert.equal(attachNamed.exitCode, 0, `attach with --name failed: ${attachNamed.stdout}`);
   assert(attachNamed.stdout.includes("custom-shot.png"), `Expected overridden name, got: ${attachNamed.stdout}`);
 
+  const relData = "custom.data";
+  writeFileSync(join(workDir, relData), "mime-override-payload");
+  const attachMime = await runFleetCli(fleetShim, ["card", "attach", draftNum, relData, "--mime", "text/plain; charset=utf-8"], cliEnv, workDir);
+  assert.equal(attachMime.exitCode, 0, `attach with --mime failed: ${attachMime.stdout}`);
+  const mimeUrl = attachMime.stdout.match(/(\/api\/attachments\/[^\s,]+)/u)?.[1];
+  assert(mimeUrl, `Expected attachment URL in --mime output: ${attachMime.stdout}`);
+  const resMime = await fetch(`${apiUrl}${mimeUrl}`);
+  assert.equal(resMime.status, 200);
+  assert.equal(await resMime.text(), "mime-override-payload");
+  assert(resMime.headers.get("content-type")?.includes("text/plain"), `Expected served --mime override, got: ${resMime.headers.get("content-type")}`);
+
   const secretTokenPath = join(home, "secrets", "axi.token");
   const secretAttach = await runFleetCli(fleetShim, ["card", "attach", draftNum, secretTokenPath], cliEnv, workDir);
   assert.equal(secretAttach.exitCode, 1, `Expected secret file attach to be blocked: ${secretAttach.stdout}`);

@@ -300,10 +300,12 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       }
     }],
     ["GET", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => {
-      const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2));
+      const cardId = dec(m, 1), name = dec(m, 2);
+      const full = resolve(runtime.configStore.attachmentsDir, cardId, name);
       if (!full.startsWith(runtime.configStore.attachmentsDir + sep) || !existsSync(full)) return new Response("Not found", { status: 404 });
       const file = Bun.file(full);
-      return new Response(file, { headers: { "Content-Type": file.type } });
+      const storedMime = runtime.cards.get(cardId)?.attachments.find((a) => a.url === `/api/attachments/${cardId}/${name}`)?.mimeType;
+      return new Response(file, { headers: { "Content-Type": storedMime || file.type } });
     }],
     ["GET", /^\/api\/charters\/([^/]+)$/u, ({ m }) => { const id = dec(m); return id !== "firstmate" && id !== "dreamer" ? notFound("Unknown charter") : json({ charter: runtime.configStore.getCharter(id) }); }],
     ["PUT", /^\/api\/charters\/([^/]+)$/u, async ({ req, m }) => { const id = dec(m); if (id !== "firstmate" && id !== "dreamer") return notFound("Unknown charter"); runtime.configStore.saveCharter(id, (await readJson<{ content?: string }>(req)).content ?? ""); runtime.bus.publish("config.updated", { kind: "charter", id }); return json({ ok: true, charter: runtime.configStore.getCharter(id) }); }],
