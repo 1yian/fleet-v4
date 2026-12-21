@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
-import type { Api, Credential, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Api, Credential, Model, Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createModels, getSupportedThinkingLevels, isModelType, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -22,6 +22,7 @@ export type ModelFamily = "anthropic" | "openai" | "xai" | "other";
 export interface Allowance { remaining: number | null; resetAt: number | null; plan: string | null; checkedAt: number; }
 export interface ModelSelection { readonly provider: string; readonly modelId: string; readonly thinkingLevel: ModelThinkingLevel; readonly tier: string; readonly family: ModelFamily; }
 export interface AccountStatus {
+  readonly project?: string;
   readonly id: string; readonly family: string; readonly name: string; readonly preferred: boolean; readonly paused: boolean;
   readonly status: string; readonly allowance: Allowance | null; readonly remainingPercent: number | null; readonly lastUsed: number | null;
   readonly authType: string; readonly healthy: boolean; readonly cooldownUntil: number | null;
@@ -113,6 +114,7 @@ async function readAllowance(base: string, credential: Credential | undefined): 
 export class ModelRouter {
   readonly accounts: AccountStore;
   readonly models: MutableModels;
+  private readonly scoped = new Map<string, MutableModels>();
   private readonly allowances = new Map<string, Allowance>();
   private readonly remaining = new Map<string, number>();
   private readonly rejected = new Map<string, { source: "refresh" | "request"; digest: string }>();
@@ -168,7 +170,6 @@ export class ModelRouter {
         getModels: () => chatModels,
         getAllModels: () => [...chatModels, ...(base.getAllModels?.() ?? []).filter((model) => !isModelType(model, "chat"))],
       };
-      this.providerTemplates.set(provider.id, provider);
       this.models.setProvider(this.observe(provider));
     }
     this.syncProviders();
@@ -228,14 +229,37 @@ export class ModelRouter {
   }
 
   syncProviders(subscriptions = this.subscriptions()) {
-    for (const id of [...this.accounts.ids(), ...subscriptions.keys()]) {
+    const register = (models: MutableModels, id: string) => {
       const base = this.providerTemplates.get(accountBase(id) ?? "");
-      if (!base || this.models.getProvider(id)) continue;
-      this.models.setProvider(this.observe({ ...base, id, name: id, getModels: () => base.getModels().map((m) => ({ ...m, provider: id })), getAllModels: () => (base.getAllModels?.() ?? base.getModels()).map((m) => ({ ...m, provider: id })) }));
+      if (!base || models.getProvider(id)) return;
+      models.setProvider(this.observe({ ...base, id, name: id, getModels: () => base.getModels().map((m) => ({ ...m, provider: id })), getAllModels: () => (base.getAllModels?.() ?? base.getModels()).map((m) => ({ ...m, provider: id })) }));
+    };
+    for (const id of [...this.accounts.ids(), ...subscriptions.keys()]) register(this.models, id);
+    for (const project of this.accounts.projects()) {
+      const models = this.scoped.get(project) ?? createModels({ credentials: this.accounts.forProject(project) });
+      this.scoped.set(project, models);
+      for (const id of this.accounts.ids(project)) register(models, id);
     }
   }
 
+  harnessModels(projectForSession: (id: string) => string | undefined): Models {
+    const catalog = (provider: string) => this.scoped.get(this.accounts.meta(provider).project ?? "");
+    const authorized = (provider: string, session?: string) => {
+      const owner = this.accounts.meta(provider);
+      if (!owner.project) return this.models;
+      if (!session || projectForSession(session) !== owner.project || owner.paused) throw new Error("Account unavailable for this conversation");
+      return this.scoped.get(owner.project)!;
+    };
+    const views: Pick<Models, "getModel" | "streamSimple" | "completeSimple"> = {
+      getModel: (provider, id) => this.models.getModel(provider, id) ?? catalog(provider)?.getModel(provider, id),
+      streamSimple: (model, ctx, opts) => authorized(model.provider, opts?.sessionId).streamSimple(model, ctx, opts),
+      completeSimple: (model, ctx, opts) => authorized(model.provider, opts?.sessionId).completeSimple(model, ctx, opts),
+    };
+    return Object.assign(Object.create(this.models), views);
+  }
+
   observe(base: Provider): Provider {
+    if (accountBase(base.id) === base.id) this.providerTemplates.set(base.id, base);
     const onResp = (id: string, status: number, headers: Record<string, string>, requestKey?: string) => {
       const used = headers["x-codex-primary-used-percent"];
       if (used && Number.isFinite(+used) && +used >= 0 && +used <= 100) this.remaining.set(id, 100 - Number(used));
@@ -256,7 +280,9 @@ export class ModelRouter {
   }
 
   async refreshAllowance(id: string) {
-    const result = await readAllowance(accountBase(id) ?? "", await this.accounts.read(id));
+    const project = this.accounts.meta(id).project;
+    const store = project ? this.accounts.forProject(project) : this.accounts;
+    const result = await readAllowance(accountBase(id) ?? "", await store.read(id));
     this.allowances.set(id, result);
     if (result.remaining !== null) this.remaining.set(id, result.remaining);
     if (result.remaining === 0) this.markCooldown(id, result.resetAt ? result.resetAt - Date.now() : 120_000);
@@ -285,7 +311,7 @@ export class ModelRouter {
     return { text: res.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("").trim(), selection };
   }
 
-  private expandEntry(spec: string, preview = false, piNative = false) {
+  private expandEntry(spec: string, preview = false, piNative = false, project?: string) {
     const { provider: providerKey, pin, model: modelId, effort } = parseTierSpec(spec, piNative ? "medium" : "low");
     if (!providerKey || !modelId) return [];
     const thinking = effort as ModelThinkingLevel;
@@ -305,29 +331,37 @@ export class ModelRouter {
       for (const id of this.accounts.ids()) if ((!group || providerKey === accountBase(providerKey)) && providers.includes(accountBase(id) ?? "") && !providers.includes(id)) providers.push(id);
     }
     if (providers.length > 1) providers.push(...providers.splice(0, (preview ? this.roundRobinIndex : this.roundRobinIndex++) % providers.length));
-    providers.sort((a, b) => Number(this.accounts.meta(b).preferred) - Number(this.accounts.meta(a).preferred));
+    if (project) {
+      const scoped = this.accounts.ids(project).filter(id => providers.some(p => accountBase(p) === accountBase(id)));
+      providers = [...new Set([...scoped, ...providers])];
+    }
+    const priority = (id: string) => { const meta = this.accounts.meta(id); return Number(meta.preferred) + (meta.project ? 2 : 0); };
+    providers.sort((a, b) => priority(b) - priority(a));
     return providers.map((provider) => ({ provider, modelId, thinking }));
   }
 
-  async resolve(tier: string, opts?: { readonly stickyKey?: string; readonly excludeFamily?: ModelFamily; readonly excludeModels?: ReadonlySet<string>; readonly override?: { readonly provider: string; readonly modelId: string; readonly thinkingLevel?: ModelThinkingLevel } }): Promise<ModelSelection | null> {
+  async resolve(tier: string, opts?: { readonly project?: string; readonly stickyKey?: string; readonly excludeFamily?: ModelFamily; readonly excludeModels?: ReadonlySet<string>; readonly override?: { readonly provider: string; readonly modelId: string; readonly thinkingLevel?: ModelThinkingLevel } }): Promise<ModelSelection | null> {
     const review = isReviewTier(tier);
     if (review) this.reloadPiTiers();
-    const statuses = await this.getAccountStatuses(), preferred = new Set(statuses.filter((a) => a.preferred).map((a) => a.id)), active = new Set(statuses.filter((a) => a.healthy).map((a) => a.id));
+    const project = Object.hasOwn(workerTierCriteria, tier) ? opts?.project : undefined;
+    const statuses = await this.getAccountStatuses({ project }), preferred = new Set(statuses.filter((a) => a.project || a.preferred).map((a) => a.id)), active = new Set(statuses.filter((a) => a.healthy).map((a) => a.id));
     if (!review && opts?.override && active.has(opts.override.provider)) {
       const found = this.models.getModel(opts.override.provider, opts.override.modelId);
       if (found) return { provider: found.provider, modelId: found.id, thinkingLevel: opts.override.thinkingLevel ?? "low", tier: "override", family: modelFamily(found.provider) };
     }
     const now = Date.now(), cached = !review && opts?.stickyKey ? this.stickyByKey.get(opts.stickyKey) : undefined;
     if (cached && cached.tier === tier && active.has(cached.provider) && ![...active].some((id) => accountBase(id) === accountBase(cached.provider) && id !== cached.provider && preferred.has(id)) && (this.cooldowns.get(cached.provider) ?? 0) <= now) return cached;
-    const chosen = this.choose(tier, (await this.models.getAvailable()).filter((m) => active.has(m.provider) && !opts?.excludeModels?.has(`${m.provider}/${m.id}`)), preferred, opts?.excludeFamily);
+    const scoped = project ? this.scoped.get(project) : undefined;
+    const available = [...(await scoped?.getAvailable() ?? []), ...await this.models.getAvailable()];
+    const chosen = this.choose(tier, available.filter((m) => active.has(m.provider) && !opts?.excludeModels?.has(`${m.provider}/${m.id}`)), preferred, opts?.excludeFamily, false, project);
     if (!review && chosen && opts?.stickyKey) this.stickyByKey.set(opts.stickyKey, chosen);
     return chosen;
   }
 
-  private choose(tier: string, available: readonly Model<Api>[], preferred: Set<string>, excludeFamily?: ModelFamily, preview = false): ModelSelection | null {
+  private choose(tier: string, available: readonly Model<Api>[], preferred: Set<string>, excludeFamily?: ModelFamily, preview = false, project?: string): ModelSelection | null {
     const piNative = isReviewTier(tier);
     const now = Date.now(), chain = piNative ? this.getTierChain(tier) : this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [], byKey = new Map(available.map((m) => [`${m.provider}/${m.id}`, m]));
-    for (const spec of chain) for (const c of this.expandEntry(spec, preview, piNative)) {
+    for (const spec of chain) for (const c of this.expandEntry(spec, preview, piNative, project)) {
       const fam = modelFamily(c.provider);
       if ((this.cooldowns.get(c.provider) ?? 0) > now || (excludeFamily && fam === excludeFamily)) continue;
       const exact = byKey.get(`${c.provider}/${c.modelId}`);
@@ -384,17 +418,22 @@ export class ModelRouter {
     };
   }
 
-  async getAccountStatuses(): Promise<AccountStatus[]> {
+  async getAccountStatuses(scope: "all" | { project?: string } = {}): Promise<AccountStatus[]> {
     const now = Date.now(), subscriptions = this.subscriptions(), statuses: AccountStatus[] = [];
     this.syncProviders(subscriptions);
-    for (const provider of this.models.getProviders()) {
-      const check = await this.models.checkAuth(provider.id), meta = this.accounts.meta(provider.id), credential = await this.accounts.read(provider.id), denial = this.rejected.get(provider.id);
+    const pools = new Map<string | undefined, MutableModels>([[undefined, this.models]]);
+    for (const [project, models] of this.scoped) if (scope === "all" || project === scope.project) pools.set(project, models);
+    for (const [project, models] of pools) for (const provider of models.getProviders()) {
+      const meta = this.accounts.meta(provider.id);
+      if (meta.project !== project) continue;
+      const store = project ? this.accounts.forProject(project) : this.accounts;
+      const check = await models.checkAuth(provider.id), credential = await store.read(provider.id), denial = this.rejected.get(provider.id);
       if (denial && credential) { const token = credential.type === "oauth" ? (denial.source === "refresh" ? credential.refresh : credential.access) : credential.key; if (token && tokenDigest(token) !== denial.digest) this.rejected.delete(provider.id); }
       const named = accountBase(provider.id) && accountBase(provider.id) !== provider.id;
       if (meta.detached || (!subscriptions.has(provider.id) && !credential && (!check || named))) continue;
       const cd = this.cooldowns.get(provider.id) ?? null, u = this.usage.get(provider.id);
       const status = meta.paused ? "Paused" : this.rejected.has(provider.id) || !check || (named && !credential) ? "Needs sign-in" : cd && cd > now ? (this.remaining.get(provider.id) === 0 ? "Out of allowance" : "Cooling down") : credential?.type === "oauth" && credential.expires <= now ? (provider.auth.oauth && credential.refresh ? "Refreshes on use" : "Needs sign-in") : "Connected";
-      statuses.push({ allowance: this.allowances.get(provider.id) ?? null, remainingPercent: this.remaining.get(provider.id) ?? null, name: meta.name === provider.id ? subscriptions.get(provider.id) || meta.name : meta.name, paused: meta.paused, preferred: meta.preferred, status, lastUsed: this.lastUsed.get(provider.id) ?? null, id: provider.id, family: modelFamily(provider.id), authType: check?.type ?? credential?.type ?? "unknown", healthy: status === "Connected" || status === "Refreshes on use", cooldownUntil: cd !== null && cd > now ? cd : null, requests: u?.requests ?? 0, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, cacheReadTokens: u?.cacheReadTokens ?? 0, costUsd: u?.costUsd ?? 0 });
+      statuses.push({ project, allowance: this.allowances.get(provider.id) ?? null, remainingPercent: this.remaining.get(provider.id) ?? null, name: meta.name === provider.id ? subscriptions.get(provider.id) || meta.name : meta.name, paused: meta.paused, preferred: meta.preferred, status, lastUsed: this.lastUsed.get(provider.id) ?? null, id: provider.id, family: modelFamily(provider.id), authType: check?.type ?? credential?.type ?? "unknown", healthy: status === "Connected" || status === "Refreshes on use", cooldownUntil: cd !== null && cd > now ? cd : null, requests: u?.requests ?? 0, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, cacheReadTokens: u?.cacheReadTokens ?? 0, costUsd: u?.costUsd ?? 0 });
     }
     return statuses;
   }

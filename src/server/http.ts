@@ -152,12 +152,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (next.chain || next.useTypeSafe !== undefined) tiers[tierId] = next; else delete tiers[tierId];
       runtime.configStore.update({ tiers }); runtime.router.applyTiers(tiers); return json({ ok: true });
     }],
-    ["GET", /^\/api\/accounts$/u, async () => json({ accounts: await runtime.router.getAccountStatuses(), agy: process.env.FLEET_ANTIGRAVITY === "1" ? !!Bun.which("agy") : null })],
+    ["GET", /^\/api\/accounts$/u, async () => json({ accounts: await runtime.router.getAccountStatuses("all"), agy: process.env.FLEET_ANTIGRAVITY === "1" ? !!Bun.which("agy") : null })],
     ["POST", /^\/api\/accounts\/login$/u, async ({ req }) => {
       try {
-        const { provider, account } = z.object({ provider: z.enum(["openai-codex", "anthropic", "xai"]), account: z.string().optional() }).parse(await req.json());
-        if (account && !(await runtime.router.getAccountStatuses()).some((a) => a.id === account)) return notFound();
-        const flow = signIn.start(provider, account);
+        const { provider, account, project } = z.object({ provider: z.enum(["openai-codex", "anthropic", "xai"]), account: z.string().min(1).optional(), project: z.string().min(1).optional() }).strict().parse(await req.json());
+        if (project && !runtime.configStore.getRepo(project)) return notFound("Unknown project");
+        if (account && !(await runtime.router.getAccountStatuses("all")).some((a) => a.id === account)) return notFound();
+        const flow = signIn.start(provider, account, project);
         return flow ? json(flow, 201) : json({ error: "Another sign-in is in progress. Finish or cancel it before starting a new one." }, 409);
       } catch { return json({ error: "Cannot start provider sign-in" }, 400); }
     }],
@@ -166,10 +167,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["DELETE", /^\/api\/accounts\/login\/([\w-]+)$/u, ({ m }) => { signIn.cancel(dec(m)); return json({ ok: true }); }],
     ["POST", /^\/api\/accounts\/([\w-]+)\/allowance$/u, async ({ m }) => { try { await runtime.router.refreshAllowance(dec(m)); return json({ ok: true }); } catch { return json({ error: "Provider allowance unavailable" }, 422); } }],
     ["PATCH", /^\/api\/accounts\/([\w-]+)$/u, async ({ req, m }) => {
-      const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some((a) => a.id === id)) return notFound();
+      const id = dec(m); if (!(await runtime.router.getAccountStatuses("all")).some((a) => a.id === id)) return notFound();
       try { runtime.router.accounts.patch(id, z.object({ name: z.string().trim().min(1).max(64).optional(), preferred: z.boolean().optional(), paused: z.boolean().optional() }).strict().parse(await req.json())); return json({ ok: true }); } catch { return json({ error: "Invalid account update" }, 400); }
     }],
-    ["DELETE", /^\/api\/accounts\/([\w-]+)$/u, async ({ m }) => { const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some((a) => a.id === id)) return notFound(); await runtime.router.accounts.delete(id); return json({ ok: true }); }],
+    ["DELETE", /^\/api\/accounts\/([\w-]+)$/u, async ({ m }) => { const id = dec(m); if (!(await runtime.router.getAccountStatuses("all")).some((a) => a.id === id)) return notFound(); await runtime.router.accounts.delete(id); return json({ ok: true }); }],
     ["POST", /^\/api\/presence$/u, async ({ req }) => {
       const input = presenceAction.safeParse(await req.json().catch(() => null));
       if (!input.success) return json({ error: "Invalid presence action" }, 400);
