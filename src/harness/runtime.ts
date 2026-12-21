@@ -1465,7 +1465,7 @@ export class FleetRuntime {
     whenBusy: BusyMode = "steer",
     attachments?: Attachment[],
     clientId?: string,
-    opts?: { readonly promptPrefix?: string; readonly silentAllowed?: boolean },
+    opts?: { readonly promptPrefix?: string },
   ): Promise<ChatMessage> {
     if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
     const text = attachedText(rawText, attachments ?? []); if (!text) throw new Error("Empty message.");

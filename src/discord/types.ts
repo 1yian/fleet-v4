@@ -17,16 +17,30 @@ export const DiscordChannelOverrideSchema = z.object({
 });
 export type DiscordChannelOverride = z.infer<typeof DiscordChannelOverrideSchema>;
 
+const DiscordConfigBaseShape = {
+  enabled: z.boolean(),
+  captainUserId: z.string().trim().regex(/^(?:\d{17,20})?$/u),
+  defaultMode: DiscordChannelModeSchema,
+  inboxTarget: DiscordInboxTargetSchema,
+  inboxChannelId: z.string().trim().regex(/^(?:\d{17,20})?$/u),
+  homeChannelId: z.string().trim().regex(/^(?:\d{17,20})?$/u),
+  webMirror: DiscordWebMirrorSchema,
+  contextMessages: z.number().int().min(0).max(100),
+  channels: z.record(z.string().regex(SNOWFLAKE_RE), DiscordChannelOverrideSchema),
+};
+
+export const DiscordConfigPatchSchema = z.object(DiscordConfigBaseShape).partial();
+
 export const DiscordConfigSchema = z.object({
-  enabled: z.boolean().default(false),
-  captainUserId: z.string().trim().regex(/^(?:\d{17,20})?$/u).default(""),
-  defaultMode: DiscordChannelModeSchema.default("mention"),
-  inboxTarget: DiscordInboxTargetSchema.default("dm"),
-  inboxChannelId: z.string().trim().regex(/^(?:\d{17,20})?$/u).default(""),
-  homeChannelId: z.string().trim().regex(/^(?:\d{17,20})?$/u).default(""),
-  webMirror: DiscordWebMirrorSchema.default("proactive_only"),
-  contextMessages: z.number().int().min(0).max(100).default(20),
-  channels: z.record(z.string().regex(SNOWFLAKE_RE), DiscordChannelOverrideSchema).default({}),
+  enabled: DiscordConfigBaseShape.enabled.default(false),
+  captainUserId: DiscordConfigBaseShape.captainUserId.default(""),
+  defaultMode: DiscordConfigBaseShape.defaultMode.default("mention"),
+  inboxTarget: DiscordConfigBaseShape.inboxTarget.default("dm"),
+  inboxChannelId: DiscordConfigBaseShape.inboxChannelId.default(""),
+  homeChannelId: DiscordConfigBaseShape.homeChannelId.default(""),
+  webMirror: DiscordConfigBaseShape.webMirror.default("proactive_only"),
+  contextMessages: DiscordConfigBaseShape.contextMessages.default(20),
+  channels: DiscordConfigBaseShape.channels.default({}),
 });
 export type DiscordConfig = z.infer<typeof DiscordConfigSchema>;
 

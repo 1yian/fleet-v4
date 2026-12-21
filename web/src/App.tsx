@@ -44,8 +44,12 @@ function patchBoard(data: BoardData, event: LiveBusEvent & { pulse?: FleetPulse 
 
 function linkedView(): NavView | undefined {
   if (location.hash === "#browser") return { kind: "browser" };
-  const id = /^#card\/(c-[a-z0-9-]+|\d+)$/iu.exec(location.hash)?.[1];
-  if (id) return { kind: "card", cardId: /^\d+$/u.test(id) ? `c-${id}` : id };
+  if (location.hash.startsWith("#card/")) {
+    try {
+      const id = decodeURIComponent(location.hash.slice("#card/".length)).trim();
+      if (id) return { kind: "card", cardId: /^\d+$/u.test(id) ? `c-${id}` : id };
+    } catch { return undefined; }
+  }
 }
 
 export function App() {

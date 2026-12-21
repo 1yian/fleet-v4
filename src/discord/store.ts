@@ -89,13 +89,6 @@ export class DiscordStore {
     return row ? { cardId: row.card_id, promptId: row.prompt_id, channelId: row.channel_id, messageId: row.message_id, updatedAt: row.updated_at } : null;
   }
 
-  getLatestCardMirror(cardId: string): CardMirrorRecord | null {
-    const row = this.db.query(
-      "SELECT card_id, prompt_id, channel_id, message_id, updated_at FROM card_mirrors WHERE card_id = ? ORDER BY updated_at DESC LIMIT 1",
-    ).get(cardId) as { card_id: string; prompt_id: string; channel_id: string; message_id: string; updated_at: number } | null;
-    return row ? { cardId: row.card_id, promptId: row.prompt_id, channelId: row.channel_id, messageId: row.message_id, updatedAt: row.updated_at } : null;
-  }
-
   listCardMirrors(cardId: string): CardMirrorRecord[] {
     const rows = this.db.query(
       "SELECT card_id, prompt_id, channel_id, message_id, updated_at FROM card_mirrors WHERE card_id = ? ORDER BY updated_at DESC",

@@ -42,7 +42,7 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
 
   useEffect(() => { void load(); }, [load, data.config.discord]);
 
-  const run = async (task: () => Promise<DiscordStatus>, okMsg?: string) => {
+  const run = async (task: () => Promise<DiscordStatus>, okMsg?: string): Promise<boolean> => {
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -54,8 +54,10 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
       setHomeChannelId(next.config.homeChannelId);
       setContextCount(String(next.config.contextMessages));
       if (okMsg) setNotice(okMsg);
+      return true;
     } catch (err) {
       setError(errorMessage(err));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -315,7 +317,7 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
             const id = manualChannelId.trim();
             if (!id) return;
             const nextChannels = { ...overrides, [id]: { ...overrides[id], mode: manualMode } };
-            void patchConfig({ channels: nextChannels }, `Saved override for ${id}.`).then(() => setManualChannelId(""));
+            void patchConfig({ channels: nextChannels }, `Saved override for ${id}.`).then((ok) => { if (ok) setManualChannelId(""); });
           }}
         >
           <Input

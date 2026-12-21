@@ -11,7 +11,7 @@ import type {
 
 const DEFAULT_API_BASE = "https://discord.com/api/v10";
 const GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 10) | (1 << 12) | (1 << 13) | (1 << 15);
-const BOT_PERMISSIONS = "274878284864";
+const BOT_PERMISSIONS = String((1n << 6n) | (1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 15n) | (1n << 16n) | (1n << 18n) | (1n << 38n));
 const TEXT_CHANNEL_TYPES = new Set([0, 5, 10, 11, 12, 15]);
 const FATAL_CLOSE_MESSAGES: Record<number, string> = {
   4004: "Discord rejected the bot token. Check your token in Settings > Discord.",
@@ -148,6 +148,7 @@ export class DiscordGateway {
     try {
       url = await this.resolveGatewayUrl();
     } catch (err) {
+      if (this.stopped) return;
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("HTTP 401")) {
         this.setState("error", "Discord rejected the bot token. Check your token in Settings > Discord.");
@@ -161,7 +162,7 @@ export class DiscordGateway {
     const socket = new WebSocket(url);
     this.ws = socket;
     socket.addEventListener("message", (event) => {
-      if (this.ws !== socket) return;
+      if (this.ws !== socket || this.stopped) return;
       try {
         const raw = typeof event.data === "string" ? event.data : Buffer.from(event.data as ArrayBuffer).toString("utf8");
         this.handlePayload(JSON.parse(raw) as GatewayPayload);

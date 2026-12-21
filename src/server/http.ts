@@ -15,7 +15,7 @@ import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 import { parseSecretHttpUrl, SecretInputError } from "../security/secretStore.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
-import { DiscordConfigSchema } from "../discord/types.ts";
+import { DiscordConfigPatchSchema } from "../discord/types.ts";
 
 const SourceInputSchema = SourceConfigSchema.omit({ secrets: true }).extend({
   id: SourceConfigSchema.shape.id.optional(),
@@ -118,7 +118,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/voice\/transcribe$/u, async ({ req }) => json(await voice.transcribe(req))],
     ["GET", /^\/api\/discord$/u, () => json(runtime.discord.status())],
     ["PUT", /^\/api\/discord$/u, async ({ req }) => {
-      const parsed = DiscordConfigSchema.partial().safeParse(await req.json());
+      const parsed = DiscordConfigPatchSchema.safeParse(await req.json());
       if (!parsed.success) return json({ error: "Invalid Discord settings" }, 400);
       return json(await runtime.discord.updateConfig(parsed.data));
     }],

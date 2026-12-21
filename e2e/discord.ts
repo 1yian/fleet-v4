@@ -308,7 +308,24 @@ try {
   await waitFor(() => runtime.discord.status().connected && runtime.discord.status().guilds.length === 1, "gateway READY + GUILD_CREATE");
   assert((identifyIntents & (1 << 15)) !== 0, "Gateway identify must include MESSAGE_CONTENT intent");
   await waitFor(() => registeredCommands.length > 0, "slash command registration");
-  assert(!JSON.stringify(runtime.discord.status()).includes(BOT_TOKEN), "Bot token must never appear in status payload");
+  const statusAfterConnect = runtime.discord.status();
+  assert(!JSON.stringify(statusAfterConnect).includes(BOT_TOKEN), "Bot token must never appear in status payload");
+  assert(statusAfterConnect.inviteUrl, "Invite URL must be generated");
+  const invitePerms = BigInt(new URL(statusAfterConnect.inviteUrl).searchParams.get("permissions") ?? "0");
+  assert((invitePerms & (1n << 11n)) !== 0n, "Bot invite permissions must include SEND_MESSAGES (1 << 11)");
+
+  const partialRes = await fleetApi<{ connected: boolean; config: { enabled: boolean; captainUserId: string; contextMessages: number } }>("/api/discord", "PUT", {
+    contextMessages: 15,
+  });
+  assert.equal(partialRes.status, 200);
+  assert.equal(partialRes.data.connected, true, "Single-field PUT /api/discord must not disconnect bridge");
+  assert.equal(partialRes.data.config.enabled, true, "Single-field PUT /api/discord must preserve enabled");
+  assert.equal(partialRes.data.config.captainUserId, CAPTAIN_ID, "Single-field PUT /api/discord must preserve captainUserId");
+  assert.equal(partialRes.data.config.contextMessages, 15, "Single-field PUT /api/discord must apply patched field");
+
+  const historyEq = await runtime.discord.execCli(["history", GENERAL_CH, "--limit=5"]);
+  assert.equal(historyEq.ok, true, "execCli history should parse --limit=5 syntax");
+  assert(Array.isArray(historyEq.data?.["messages"]) && (historyEq.data?.["messages"] as unknown[]).length === 1);
 
   dispatchGateway("MESSAGE_CREATE", {
     id: "700000000000000001",
@@ -437,10 +454,14 @@ $notes = ""
 root = Card([
   Title("Deploy Staging"),
   Markdown("Choose rollout strategy."),
+  List([ListItem("Environment", "Staging cluster")]),
   RadioGroup($choice, [{value: "opt_a", label: "Canary 10%"}, {value: "opt_b", label: "Full rollout"}], "Strategy"),
   TextArea($notes, "Extra notes"),
   Video("/api/attachments/demo/walkthrough.mp4", "Demo walkthrough"),
-  Row([Button("Approve rollout", @ToAssistant("Approve rollout"), "primary")])
+  Row([
+    Button("Approve rollout", @ToAssistant("Approve rollout"), "primary"),
+    Button("Open Docs", @OpenUrl("https://example.com/docs"), "secondary")
+  ])
 ])`;
   const created = runtime.cards.create({
     title: "Deploy staging release",
@@ -453,6 +474,7 @@ root = Card([
   const cardPost = await waitFor(() => posted.find((p) => p.channelId === INBOX_CH && p.embeds?.length), "Inbox card posted to #fleet-inbox");
   const embedDesc = String(cardPost.embeds?.[0]?.["description"] ?? "");
   assert(embedDesc.includes("Video walkthrough - open in Fleet Web UI"), "Embed should note video Web UI link");
+  assert(embedDesc.includes("Environment") && embedDesc.includes("Staging cluster"), "Embed should render ListItem title and description");
   const selectComp = (cardPost.components?.[0]?.["components"] as Array<Record<string, unknown>>)?.[0];
   const selectCustomId = String(selectComp?.["custom_id"] ?? "");
   assert(selectCustomId.startsWith(`fleet:sel:${created.id}:`), `Unexpected select custom_id: ${selectCustomId}`);
@@ -460,6 +482,7 @@ root = Card([
   const approveCustomId = String(btnRow?.find((b) => b["label"] === "Approve rollout")?.["custom_id"] ?? "");
   assert(approveCustomId.startsWith(`fleet:btn:${created.id}:`), `Unexpected button custom_id: ${approveCustomId}`);
   assert(btnRow?.some((b) => b["style"] === 5 && b["label"] === "Open in Fleet"), "Open in Fleet link button required");
+  assert(btnRow?.some((b) => b["style"] === 5 && b["label"] === "Open Docs" && b["url"] === "https://example.com/docs"), "OpenUrl button must render as Discord link button");
 
   dispatchGateway("INTERACTION_CREATE", {
     id: "600000000000000003",
@@ -517,6 +540,19 @@ root = Card([
   runtime.cards.unsnooze(card2.id);
   await waitFor(() => edited.filter((e) => e.messageId === card2Post.id).length >= 2, "Unsnooze restores Discord card");
 
+  runtime.cards.updateCardUi(card2.id, { summary: "Confirm updated ship date" });
+  const card2PostV2 = await waitFor(
+    () => posted.find((p) => p.channelId === INBOX_CH && p.id !== cardPost.id && p.id !== card2Post.id && p.embeds?.length),
+    "Superseded card posts newer prompt mirror",
+  );
+  const archivedEdit = await waitFor(
+    () => edited.find((e) => e.messageId === card2Post.id && JSON.stringify(e.payload).includes("Superseded by newer prompt")),
+    "Superseded older card mirror archived",
+  );
+  const archivedButtons = ((archivedEdit.payload["components"] as Array<{ components?: Array<Record<string, unknown>> }>) ?? [])
+    .flatMap((row) => row.components ?? []);
+  assert(archivedButtons.every((b) => b["style"] === 5), "Superseded card mirror must have no active decision buttons");
+
   dispatchGateway("MESSAGE_CREATE", {
     id: "700000000000000007",
     channel_id: INBOX_CH,
@@ -525,7 +561,7 @@ root = Card([
     content: "Ship on Friday morning",
     timestamp: "2026-01-01T12:08:00.000Z",
     attachments: [],
-    message_reference: { message_id: card2Post.id, channel_id: INBOX_CH, guild_id: GUILD_ID },
+    message_reference: { message_id: card2PostV2.id, channel_id: INBOX_CH, guild_id: GUILD_ID },
   });
   await waitFor(() => runtime.cards.get(card2.id)?.holder === "firstmate", "Discord reply to mirrored card resolves card");
   await waitFor(() => posted.filter((p) => p.content?.includes("Got your card decision")).length >= 2, "Card 2 decision ack posted");
@@ -539,6 +575,8 @@ root = Card([
   const browser = await chromium.launch({ executablePath: findChromeBinary(), headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(`${base}/#card/${encodeURIComponent(created.id)}`, { waitUntil: "networkidle" });
+    await page.getByText("Deploy staging release").first().waitFor({ timeout: 10_000 });
     await page.goto(base, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("button", { name: "Discord", exact: true }).click();

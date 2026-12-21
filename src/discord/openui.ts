@@ -1,18 +1,17 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
-import { evaluateRoot, type ElementNode, type EvalContext } from "@openuidev/lang-core";
+import type { ElementNode } from "@openuidev/lang-core";
 import { cardKey, cardLabel, displayCardRefs } from "../board/cardIds.ts";
 import type { Card } from "../board/types.ts";
 import { chatCopyText } from "../harness/chatTranscript.ts";
 import type { ChatMessage } from "../harness/runtime.ts";
-import { fleetOpenUiLibrary, parseOpenUi } from "../ui/openIntelligentUi.tsx";
+import { evaluateOpenUi } from "../ui/openIntelligentUi.tsx";
 
 const DISCORD_MSG_LIMIT = 1950;
 const DISCORD_EMBED_DESC_LIMIT = 3800;
 const DISCORD_MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 const UPLOADABLE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|mp4|mov|webm|ogg|mp3|m4a|wav|pdf|txt|csv|json|md|zip)$/iu;
-const schema = fleetOpenUiLibrary.toJSONSchema();
 
 export interface ExtractedSelect {
   readonly stateVar: string;
@@ -58,27 +57,6 @@ function isInsideDir(target: string, root: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-function evaluateCardRoot(code: string, state: Record<string, unknown>): { root: ElementNode | null; values: Record<string, unknown> } {
-  const parsed = parseOpenUi(code);
-  const values = { ...parsed.stateDeclarations, ...state };
-  const functions = Object.fromEntries(
-    Object.entries(schema.functions ?? {}).flatMap(([name, spec]) => {
-      const fn = fleetOpenUiLibrary.functions?.[name]?.fn;
-      return fn ? [[name, { ...spec, fn }]] : [];
-    }),
-  );
-  try {
-    const root = evaluateRoot(parsed, {
-      ctx: { getState: (name: string) => values[name], resolveRef: () => undefined, functions, actions: schema.actions },
-      library: fleetOpenUiLibrary,
-      store: null,
-    } as unknown as EvalContext);
-    return { root, values };
-  } catch {
-    return { root: parsed.root, values };
-  }
-}
-
 function bindingTarget(value: unknown): string | null {
   if (!value || typeof value !== "object") return null;
   const target = (value as { target?: unknown }).target;
@@ -90,23 +68,26 @@ function normalizeOptions(raw: unknown): Array<{ value: string; label: string; d
   const out: Array<{ value: string; label: string; description?: string }> = [];
   const seen = new Set<string>();
   for (const item of raw) {
+    let value: string;
+    let label: string;
+    let desc: string | undefined;
     if (typeof item === "string" || typeof item === "number") {
-      const v = String(item).trim();
-      if (!v || seen.has(v)) continue;
-      seen.add(v);
-      out.push({ value: v.slice(0, 100), label: v.slice(0, 100) });
+      const text = String(item).trim();
+      value = text.slice(0, 100);
+      label = displayCardRefs(text).trim().slice(0, 100);
+    } else if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      const rawVal = rec["value"] ?? rec["id"] ?? rec["label"];
+      const rawLabel = rec["label"] ?? rec["title"] ?? rec["value"];
+      if (rawVal === undefined || rawLabel === undefined) continue;
+      value = String(rawVal).slice(0, 100);
+      label = displayCardRefs(String(rawLabel)).trim().slice(0, 100);
+      desc = typeof rec["description"] === "string" ? displayCardRefs(rec["description"]).trim().slice(0, 100) : undefined;
+    } else {
       continue;
     }
-    if (!item || typeof item !== "object") continue;
-    const rec = item as Record<string, unknown>;
-    const rawVal = rec["value"] ?? rec["id"] ?? rec["label"];
-    const rawLabel = rec["label"] ?? rec["title"] ?? rec["value"];
-    if (rawVal === undefined || rawLabel === undefined) continue;
-    const value = String(rawVal).slice(0, 100);
-    const label = displayCardRefs(String(rawLabel)).trim().slice(0, 100);
     if (!value || !label || seen.has(value)) continue;
     seen.add(value);
-    const desc = typeof rec["description"] === "string" ? displayCardRefs(rec["description"]).trim().slice(0, 100) : undefined;
     out.push({ value, label, ...(desc ? { description: desc } : {}) });
     if (out.length >= 25) break;
   }
@@ -161,7 +142,7 @@ export function extractCardUi(card: Card, stateOverride?: Record<string, unknown
   }
 
   const state = { ...card.cardUi?.uiState, ...stateOverride };
-  const { root, values } = evaluateCardRoot(openui, state);
+  const { root, values } = evaluateOpenUi(openui, state);
 
   const visit = (node: unknown) => {
     if (!node) return;
@@ -218,6 +199,16 @@ export function extractCardUi(card: Card, stateOverride?: Record<string, unknown
           if (cells.some(Boolean)) rendered.push(cells.join(" | "));
         }
         if (rendered.length) lines.push(rendered.join("\n"));
+        return;
+      }
+      case "ListItem": {
+        const marker = typeof p["marker"] === "string" && p["marker"].trim() ? p["marker"].trim() : "-";
+        const title = typeof p["title"] === "string" ? displayCardRefs(p["title"]).trim() : inlineText(p["title"]).trim();
+        const description = typeof p["description"] === "string" ? displayCardRefs(p["description"]).trim() : inlineText(p["description"]).trim();
+        if (title && description) lines.push(`${marker} **${title}**: ${description}`);
+        else if (title) lines.push(`${marker} **${title}**`);
+        else if (description) lines.push(`${marker} ${description}`);
+        if (p["children"] !== undefined) visit(p["children"]);
         return;
       }
       case "Badge": {
@@ -345,10 +336,14 @@ export function renderCardForDiscord(
   const parsed = extractCardUi(card, opts?.stateOverride);
   const promptId = card.cardUi?.promptId ?? "none";
   const now = Date.now();
-  const isHeldByCaptain = card.state === "held" && card.holder === "captain";
+  const isArchived = Boolean(opts?.resolvedNote);
+  const isHeldByCaptain = !isArchived && card.state === "held" && card.holder === "captain";
   const isSnoozed = isHeldByCaptain && card.snoozeUntil !== null && card.snoozeUntil > now;
   const isActive = isHeldByCaptain && !isSnoozed;
-  const cardUrl = fleetBaseUrl ? `${fleetBaseUrl.replace(/\/+$/u, "")}/#card/${encodeURIComponent(card.id)}` : null;
+  const isSuperseded = isArchived && card.state === "held";
+  const cardUrl = fleetBaseUrl
+    ? `${fleetBaseUrl.replace(/\/+$/u, "")}/${card.cardUi?.browserHandoff ? "#browser" : `#card/${encodeURIComponent(card.id)}`}`
+    : null;
 
   const statusTag = isActive
     ? "Action needed"
@@ -356,26 +351,49 @@ export function renderCardForDiscord(
       ? `Snoozed until ${new Date(card.snoozeUntil!).toLocaleString()}`
       : opts?.resolvedNote ?? (card.state === "done" ? "Done" : card.state === "canceled" ? "Canceled" : "Handled");
 
-  const color = isActive ? 0x3b82f6 : isSnoozed ? 0xf59e0b : card.state === "canceled" ? 0x64748b : 0x22c55e;
-  const extraParts: string[] = [];
-  if (card.prUrl) extraParts.push(`PR: ${card.prUrl}`);
-  if (parsed.webOnlyNotes.length) extraParts.push(parsed.webOnlyNotes.map((n) => `- ${n}`).join("\n"));
-  if (parsed.selects.length > 3) extraParts.push(`- ${parsed.selects.length - 3} more choice(s) available in Fleet Web UI.`);
+  const color = isActive ? 0x3b82f6 : isSnoozed ? 0xf59e0b : card.state === "canceled" || isSuperseded ? 0x64748b : 0x22c55e;
 
-  let description = [parsed.markdown, ...extraParts].filter(Boolean).join("\n\n").trim();
-  if (description.length > DISCORD_EMBED_DESC_LIMIT) {
-    description = `${description.slice(0, DISCORD_EMBED_DESC_LIMIT - 40).trimEnd()}\n\n... (open in Fleet Web UI for full card)`;
+  const uniqueLinks: ExtractedLinkButton[] = [];
+  const seenUrls = new Set<string>(cardUrl ? [cardUrl] : []);
+  for (const link of parsed.links) {
+    if (seenUrls.has(link.url)) continue;
+    seenUrls.add(link.url);
+    uniqueLinks.push(link);
   }
-
-  const embed: Record<string, unknown> = {
-    title: `${cardLabel(card.id)} - ${displayCardRefs(card.title)}`.slice(0, 256),
-    description: description || displayCardRefs(card.body || "(no details)").slice(0, DISCORD_EMBED_DESC_LIMIT),
-    color,
-    footer: { text: isActive ? `${statusTag} - Use the controls below or reply to this message` : statusTag },
-  };
-  if (cardUrl) embed["url"] = cardUrl;
+  const toLinkButton = (link: ExtractedLinkButton): Record<string, unknown> => ({
+    type: 2,
+    style: 5,
+    label: link.label.slice(0, 80),
+    url: link.url,
+  });
 
   const components: Record<string, unknown>[] = [];
+  const placedLinkUrls = new Set<string>();
+  const appendButtonRows = (rows: Record<string, unknown>[][], extraLinks: readonly ExtractedLinkButton[]) => {
+    for (const row of rows) {
+      if (row.length > 0 && components.length < 5) {
+        components.push({ type: 1, components: row.slice(0, 5) });
+      }
+    }
+    const remaining = [...extraLinks];
+    while (remaining.length > 0) {
+      const last = components.at(-1);
+      const lastList = last && Array.isArray(last["components"]) && last["components"][0] && (last["components"][0] as Record<string, unknown>)["type"] === 2
+        ? (last["components"] as Record<string, unknown>[])
+        : null;
+      if (lastList && lastList.length < 5) {
+        const next = remaining.shift()!;
+        lastList.push(toLinkButton(next));
+        placedLinkUrls.add(next.url);
+        continue;
+      }
+      if (components.length >= 5) break;
+      const batch = remaining.splice(0, 5);
+      for (const item of batch) placedLinkUrls.add(item.url);
+      components.push({ type: 1, components: batch.map(toLinkButton) });
+    }
+  };
+
   if (isActive && !card.cardUi?.browserHandoff) {
     for (const sel of parsed.selects.slice(0, 3)) {
       components.push({
@@ -408,25 +426,45 @@ export function renderCardForDiscord(
       ...(cardUrl ? [{ type: 2, style: 5, label: "Open in Fleet", url: cardUrl }] : []),
     ];
 
-    if (actionButtons.length > 0 && actionButtons.length + utilityButtons.length <= 5 && components.length < 5) {
-      components.push({ type: 1, components: [...actionButtons, ...utilityButtons] });
+    if (actionButtons.length > 0 && actionButtons.length + utilityButtons.length <= 5) {
+      appendButtonRows([[...actionButtons, ...utilityButtons]], uniqueLinks);
     } else {
-      if (actionButtons.length > 0 && components.length < 4) {
-        components.push({ type: 1, components: actionButtons });
-      }
-      if (components.length < 5) {
-        components.push({ type: 1, components: utilityButtons.slice(0, 5) });
-      }
+      appendButtonRows([actionButtons, utilityButtons], uniqueLinks);
     }
   } else if (isSnoozed) {
     const row: Record<string, unknown>[] = [
       { type: 2, style: 1, label: "Unsnooze", custom_id: `fleet:unsnooze:${card.id}`.slice(0, 100) },
       ...(cardUrl ? [{ type: 2, style: 5, label: "Open in Fleet", url: cardUrl }] : []),
     ];
-    components.push({ type: 1, components: row });
-  } else if (cardUrl) {
-    components.push({ type: 1, components: [{ type: 2, style: 5, label: "Open in Fleet", url: cardUrl }] });
+    appendButtonRows([row], uniqueLinks);
+  } else if (isSuperseded) {
+    if (cardUrl) components.push({ type: 1, components: [{ type: 2, style: 5, label: "Open in Fleet", url: cardUrl }] });
+  } else {
+    const row: Record<string, unknown>[] = cardUrl ? [{ type: 2, style: 5, label: "Open in Fleet", url: cardUrl }] : [];
+    appendButtonRows(row.length ? [row] : [], uniqueLinks);
   }
+
+  const extraParts: string[] = [];
+  if (card.prUrl) extraParts.push(`PR: ${card.prUrl}`);
+  if (parsed.webOnlyNotes.length) extraParts.push(parsed.webOnlyNotes.map((n) => `- ${n}`).join("\n"));
+  if (parsed.selects.length > 3) extraParts.push(`- ${parsed.selects.length - 3} more choice(s) available in Fleet Web UI.`);
+  if (!isSuperseded) {
+    const overflowLinks = uniqueLinks.filter((l) => !placedLinkUrls.has(l.url) && !parsed.markdown.includes(l.url));
+    if (overflowLinks.length) extraParts.push(overflowLinks.map((l) => `- [${l.label}](${l.url})`).join("\n"));
+  }
+
+  let description = [parsed.markdown, ...extraParts].filter(Boolean).join("\n\n").trim();
+  if (description.length > DISCORD_EMBED_DESC_LIMIT) {
+    description = `${description.slice(0, DISCORD_EMBED_DESC_LIMIT - 40).trimEnd()}\n\n... (open in Fleet Web UI for full card)`;
+  }
+
+  const embed: Record<string, unknown> = {
+    title: `${cardLabel(card.id)} - ${displayCardRefs(card.title)}`.slice(0, 256),
+    description: description || displayCardRefs(card.body || "(no details)").slice(0, DISCORD_EMBED_DESC_LIMIT),
+    color,
+    footer: { text: isActive ? `${statusTag} - Use the controls below or reply to this message` : statusTag },
+  };
+  if (cardUrl) embed["url"] = cardUrl;
 
   return { embeds: [embed], components };
 }
@@ -473,35 +511,83 @@ export function chunkDiscordText(raw: string, max = DISCORD_MSG_LIMIT): string[]
   if (text.length <= max) return [text];
 
   const chunks: string[] = [];
-  let current = "";
+  let buf: string[] = [];
+  let bufLen = 0;
   let openFence: string | null = null;
 
+  const pushChunk = (body: string) => {
+    if (body.trim()) chunks.push(body);
+  };
+
   const flush = () => {
-    if (!current.trim()) return;
-    chunks.push(openFence ? `${current}\n\`\`\`` : current);
-    current = openFence ? `${openFence}\n` : "";
+    if (!buf.length) return;
+    pushChunk(openFence ? `${buf.join("\n")}\n\`\`\`` : buf.join("\n"));
+    buf = [];
+    bufLen = 0;
+  };
+
+  const startBuf = () => {
+    if (buf.length === 0 && openFence) {
+      buf.push(openFence);
+      bufLen = openFence.length;
+    }
   };
 
   for (const line of text.split("\n")) {
     const fenceMatch = /^```([^\s`]*)/u.exec(line.trim());
-    const reserve = openFence ? 4 : 0;
-    const candidate = current ? `${current}\n${line}` : line;
-    if (candidate.length + reserve > max) {
-      flush();
-      if (line.length + reserve > max) {
-        for (let i = 0; i < line.length; i += max - reserve) {
-          chunks.push(line.slice(i, i + max - reserve));
-        }
-        continue;
+    const isClosingFence = Boolean(openFence && fenceMatch);
+    const isOpeningFence = Boolean(!openFence && fenceMatch);
+
+    if (isClosingFence) {
+      const addLen = buf.length ? 1 + line.length : line.length;
+      if (buf.length > 0 && bufLen + addLen <= max) {
+        buf.push(line);
+        bufLen += addLen;
+      } else {
+        flush();
       }
-      current = current ? `${current}${line}` : line;
-    } else {
-      current = candidate;
+      openFence = null;
+      continue;
     }
-    if (fenceMatch) openFence = openFence ? null : `\`\`\`${fenceMatch[1] ?? ""}`;
+
+    const closeReserve = openFence || isOpeningFence ? 4 : 0;
+    startBuf();
+    const addLen = buf.length ? 1 + line.length : line.length;
+    if (bufLen + addLen + closeReserve <= max) {
+      buf.push(line);
+      bufLen += addLen;
+      if (isOpeningFence) openFence = `\`\`\`${fenceMatch![1] ?? ""}`;
+      continue;
+    }
+
+    if (buf.length > (openFence ? 1 : 0)) {
+      flush();
+      startBuf();
+    }
+
+    const prefixLen = openFence ? openFence.length + 1 : 0;
+    const step = Math.max(1, max - prefixLen - closeReserve);
+    if (line.length <= step) {
+      startBuf();
+      const nextAddLen = buf.length ? 1 + line.length : line.length;
+      buf.push(line);
+      bufLen += nextAddLen;
+      if (isOpeningFence) openFence = `\`\`\`${fenceMatch![1] ?? ""}`;
+      continue;
+    }
+
+    buf = [];
+    bufLen = 0;
+    const lineFence = isOpeningFence ? `\`\`\`${fenceMatch![1] ?? ""}` : null;
+    for (let i = 0; i < line.length; i += step) {
+      const slice = line.slice(i, i + step);
+      pushChunk(openFence ? `${openFence}\n${slice}\n\`\`\`` : slice);
+    }
+    if (lineFence) openFence = lineFence;
   }
-  if (current.trim()) chunks.push(openFence ? `${current}\n\`\`\`` : current);
-  return chunks.filter(Boolean);
+
+  if (buf.length > (openFence ? 1 : 0)) flush();
+  return chunks;
 }
 
 export function extractLocalMediaPaths(text: string, fleetHome: string): { readonly clean: string; readonly files: readonly string[] } {

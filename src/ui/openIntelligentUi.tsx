@@ -191,6 +191,14 @@ export const evaluatedRoot = (parsed: Parsed, state: Record<string, unknown>): E
   }
 };
 
+export const evaluateOpenUi = (
+  code: string,
+  state: Record<string, unknown> = {},
+): { readonly root: ElementNode | null; readonly values: Record<string, unknown> } => {
+  const parsed = parseOpenUi(code);
+  return { root: evaluatedRoot(parsed, state), values: { ...parsed.stateDeclarations, ...state } };
+};
+
 const uiText = (code: string, state: Record<string, unknown>, plan: boolean, includeEmbeds = true): string => {
   const parts: string[] = [];
   const collect = (value: unknown, literal = false) => {

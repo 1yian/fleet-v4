@@ -147,6 +147,16 @@ function snoozeDuration(choice: string): { until: number | null; reason: string 
   return { until: null, reason: "Parked indefinitely" };
 }
 
+function flagValue(args: readonly string[], name: string): string | undefined {
+  const prefix = `${name}=`;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === name) return args[i + 1];
+    if (arg.startsWith(prefix)) return arg.slice(prefix.length);
+  }
+  return undefined;
+}
+
 function randomClientId(): string {
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
 }
@@ -228,8 +238,9 @@ export class DiscordBridge {
   private disconnectGateway() {
     this.stopAllTyping();
     if (this.gateway) {
-      this.gateway.stop();
+      const gw = this.gateway;
       this.gateway = null;
+      gw.stop();
     }
   }
 
@@ -250,16 +261,27 @@ export class DiscordBridge {
       gatewayUrl: this.opts.gatewayUrl,
       events: {
         onStateChange: (_state, error) => {
+          if (this.gateway !== gw) return;
           this.lastError = error;
           this.publishStatus();
         },
-        onGuildsChange: () => this.publishStatus(),
+        onGuildsChange: () => {
+          if (this.gateway !== gw) return;
+          this.publishStatus();
+        },
         onReady: (_botUser, applicationId) => {
+          if (this.gateway !== gw) return;
           void gw.registerCommands(applicationId, SLASH_COMMANDS).catch(() => {});
           this.publishStatus();
         },
-        onMessage: (message) => { void this.handleMessageCreate(message); },
-        onInteraction: (interaction) => { void this.handleInteraction(interaction); },
+        onMessage: (message) => {
+          if (this.gateway !== gw) return;
+          void this.handleMessageCreate(message).catch(() => {});
+        },
+        onInteraction: (interaction) => {
+          if (this.gateway !== gw) return;
+          void this.handleInteraction(interaction).catch(() => {});
+        },
       },
     });
     this.gateway = gw;
@@ -275,7 +297,8 @@ export class DiscordBridge {
   }
 
   async updateConfig(patch: Partial<DiscordConfig>): Promise<DiscordStatus> {
-    const merged = DiscordConfigSchema.parse({ ...this.cfg(), ...patch });
+    const definedPatch = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
+    const merged = DiscordConfigSchema.parse({ ...this.cfg(), ...definedPatch });
     this.runtime.configStore.update({ discord: merged });
     const shouldConnect = merged.enabled && Boolean(this.runtime.secretStore.getDiscordToken());
     if (!shouldConnect) this.disconnectGateway();
@@ -453,12 +476,20 @@ export class DiscordBridge {
       if (card && card.state === "held" && card.holder === "captain" && card.cardUi?.promptId === mirroredCard.promptId && !card.cardUi?.browserHandoff) {
         const { text, attachments } = await this.downloadAndIngest(msg);
         if (text || attachments.length) {
-          this.runtime.resolveCaptainCard(card.id, {
-            promptId: mirroredCard.promptId,
-            reply: text,
-            attachments: attachments.map((a) => a.id),
-            mode: "resolve",
-          });
+          try {
+            this.runtime.resolveCaptainCard(card.id, {
+              promptId: mirroredCard.promptId,
+              reply: text,
+              attachments: attachments.map((a) => a.id),
+              mode: "resolve",
+            });
+          } catch (err) {
+            const note = this.runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err));
+            await gw.sendMessage(msg.channel_id, {
+              content: note,
+              message_reference: { message_id: msg.id, fail_if_not_exists: false },
+            }).catch(() => {});
+          }
           return;
         }
       }
@@ -506,10 +537,10 @@ export class DiscordBridge {
     if (policy.mode === "dm" || isMention) this.startTyping(msg.channel_id);
 
     try {
-      await this.runtime.sendChatMessage("firstmate", text || "(attachment)", "followUp", attachments, clientId, {
+      const sent = await this.runtime.sendChatMessage("firstmate", text || "(attachment)", "followUp", attachments, clientId, {
         promptPrefix,
-        silentAllowed: true,
       });
+      if (sent.role !== "user") this.stopTyping(msg.channel_id);
     } catch {
       this.stopTyping(msg.channel_id);
     }
@@ -638,7 +669,11 @@ export class DiscordBridge {
         mode: "resolve",
       });
       const updated = result?.card ?? this.runtime.cards.get(cardId) ?? card;
-      const rendered = renderCardForDiscord(updated, this.fleetBaseUrl(), { resolvedNote: `Submitted: ${btn.label}` });
+      const rendered = renderCardForDiscord(
+        updated,
+        this.fleetBaseUrl(),
+        result?.outcome === "reply" ? undefined : { resolvedNote: `Submitted: ${btn.label}` },
+      );
       await gw.respondInteraction(interaction.id, interaction.token, { type: 7, data: rendered });
       return;
     }
@@ -742,6 +777,12 @@ export class DiscordBridge {
       const mateId = event.data["mateId"];
       const message = event.data["message"] as ChatMessage | undefined;
       if (mateId !== "firstmate" || !message) return;
+      if (message.role === "system") {
+        const key = message.clientId ?? message.replyTo;
+        const origin = key ? this.store.getOrigin(key) : null;
+        if (origin) this.stopTyping(origin.channelId);
+        return;
+      }
       this.enqueueOutbound(() => this.handleOutboundChat(message));
       return;
     }
@@ -839,7 +880,7 @@ export class DiscordBridge {
       if (!targetChannel) return;
       for (const older of this.store.listCardMirrors(card.id)) {
         const archived = renderCardForDiscord(card, fleetUrl, { resolvedNote: "Superseded by newer prompt" });
-        await gw.editMessage(older.channelId, older.messageId, { ...archived, components: archived.components.slice(-1) }).catch(() => {});
+        await gw.editMessage(older.channelId, older.messageId, archived).catch(() => {});
       }
       const posted = await gw.sendMessage(targetChannel, rendered);
       this.store.saveCardMirror({ cardId: card.id, promptId, channelId: targetChannel, messageId: posted.id });
@@ -868,54 +909,56 @@ export class DiscordBridge {
       const dmChannelId = captainId ? this.store.getDmChannel(captainId) : null;
       return { ok: true, data: { guilds: gw.getGuildSummaries(), captainDmChannelId: dmChannelId } };
     }
-    if (sub === "history") {
-      const channelId = args[1];
-      if (!channelId || !SNOWFLAKE_RE.test(channelId)) return { ok: false, error: "Provide a valid Discord channel ID." };
-      const limitIdx = args.indexOf("--limit");
-      const limit = limitIdx >= 0 ? Math.min(50, Math.max(1, Number(args[limitIdx + 1]) || 20)) : 20;
-      const messages = await gw.getMessages(channelId, limit);
-      return {
-        ok: true,
-        data: {
-          channelId,
-          messages: [...messages].reverse().map((m) => ({
-            id: m.id,
-            author: displayAuthor(m),
-            bot: Boolean(m.author.bot),
-            timestamp: m.timestamp,
-            content: this.runtime.scrubber.scrubText(m.content ?? ""),
-            attachments: (m.attachments ?? []).map((a) => a.filename),
-          })),
-        },
-      };
-    }
-    if (sub === "react") {
-      const channelId = args[1], messageId = args[2], emoji = args[3];
-      if (!channelId || !SNOWFLAKE_RE.test(channelId) || !messageId || !SNOWFLAKE_RE.test(messageId) || !emoji?.trim()) {
-        return { ok: false, error: "Usage: fleet discord react <channelId> <messageId> <emoji>" };
+    try {
+      if (sub === "history") {
+        const channelId = args[1];
+        if (!channelId || !SNOWFLAKE_RE.test(channelId)) return { ok: false, error: "Provide a valid Discord channel ID." };
+        const rawLimit = flagValue(args.slice(2), "--limit");
+        const limit = rawLimit !== undefined ? Math.min(50, Math.max(1, Number(rawLimit) || 20)) : 20;
+        const messages = await gw.getMessages(channelId, limit);
+        return {
+          ok: true,
+          data: {
+            channelId,
+            messages: [...messages].reverse().map((m) => ({
+              id: m.id,
+              author: displayAuthor(m),
+              bot: Boolean(m.author.bot),
+              timestamp: m.timestamp,
+              content: this.runtime.scrubber.scrubText(m.content ?? ""),
+              attachments: (m.attachments ?? []).map((a) => a.filename),
+            })),
+          },
+        };
       }
-      await gw.addReaction(channelId, messageId, emoji);
-      return { ok: true, data: { status: "reacted", channelId, messageId, emoji } };
-    }
-    if (sub === "send") {
-      const channelId = args[1];
-      if (!channelId || !SNOWFLAKE_RE.test(channelId)) return { ok: false, error: "Provide a valid Discord channel ID." };
-      const textIdx = args.indexOf("--text");
-      const replyIdx = args.indexOf("--reply-to");
-      const rawText = textIdx >= 0 ? args[textIdx + 1] ?? "" : "";
-      const replyTo = replyIdx >= 0 ? args[replyIdx + 1] : undefined;
-      const clean = this.runtime.scrubber.scrubText(rawText).trim();
-      if (!clean) return { ok: false, error: "Provide --text \"...\" to send." };
-      const chunks = chunkDiscordText(clean);
-      const postedIds: string[] = [];
-      for (let i = 0; i < chunks.length; i++) {
-        const posted = await gw.sendMessage(channelId, {
-          content: chunks[i]!,
-          ...(i === 0 && replyTo && SNOWFLAKE_RE.test(replyTo) ? { message_reference: { message_id: replyTo, fail_if_not_exists: false } } : {}),
-        });
-        postedIds.push(posted.id);
+      if (sub === "react") {
+        const channelId = args[1], messageId = args[2], emoji = args[3];
+        if (!channelId || !SNOWFLAKE_RE.test(channelId) || !messageId || !SNOWFLAKE_RE.test(messageId) || !emoji?.trim()) {
+          return { ok: false, error: "Usage: fleet discord react <channelId> <messageId> <emoji>" };
+        }
+        await gw.addReaction(channelId, messageId, emoji);
+        return { ok: true, data: { status: "reacted", channelId, messageId, emoji } };
       }
-      return { ok: true, data: { status: "sent", channelId, messageIds: postedIds } };
+      if (sub === "send") {
+        const channelId = args[1];
+        if (!channelId || !SNOWFLAKE_RE.test(channelId)) return { ok: false, error: "Provide a valid Discord channel ID." };
+        const rawText = flagValue(args.slice(2), "--text") ?? "";
+        const replyTo = flagValue(args.slice(2), "--reply-to");
+        const clean = this.runtime.scrubber.scrubText(rawText).trim();
+        if (!clean) return { ok: false, error: "Provide --text \"...\" to send." };
+        const chunks = chunkDiscordText(clean);
+        const postedIds: string[] = [];
+        for (let i = 0; i < chunks.length; i++) {
+          const posted = await gw.sendMessage(channelId, {
+            content: chunks[i]!,
+            ...(i === 0 && replyTo && SNOWFLAKE_RE.test(replyTo) ? { message_reference: { message_id: replyTo, fail_if_not_exists: false } } : {}),
+          });
+          postedIds.push(posted.id);
+        }
+        return { ok: true, data: { status: "sent", channelId, messageIds: postedIds } };
+      }
+    } catch (err) {
+      return { ok: false, error: this.runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) };
     }
     return { ok: false, error: `Unknown discord subcommand '${sub}' (valid: status, channels, history, react, send)` };
   }
