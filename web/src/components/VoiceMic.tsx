@@ -6,6 +6,14 @@ export const microphoneHelp = "Microphone access requires HTTPS or localhost. Op
 export type VoicePhase = "idle" | "opening" | "recording" | "holding" | "transcribing" | "awaiting-release";
 export type VoiceMicHandle = { send: () => void };
 
+let warmStream: MediaStream | undefined;
+const releaseWarm = () => { warmStream?.getTracks().forEach(track => track.stop()); warmStream = undefined; };
+const isStandalonePwa = () => {
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return ios && ((navigator as Navigator & { standalone?: boolean }).standalone === true || window.matchMedia("(display-mode: standalone)").matches);
+};
+const isWarm = (stream: MediaStream) => stream.getAudioTracks().length > 0 && stream.getTracks().every(track => track.readyState === "live");
+
 type Recording = { control: AbortController; pointer?: number; stop?: () => void; deliver?: () => void; send: boolean };
 
 export function VoiceMic({ onText, onSendText, onPhase, sendControl, label = "Dictate message", route: bound }: {
@@ -17,9 +25,13 @@ export function VoiceMic({ onText, onSendText, onPhase, sendControl, label = "Di
   const phase = (next: VoicePhase) => { setState(next); onPhase?.(next); };
   const cancel = () => { session.current?.control.abort(); session.current = null; phase("idle"); };
   useEffect(() => {
-    window.addEventListener("pagehide", cancel);
-    return () => { window.removeEventListener("pagehide", cancel); session.current?.control.abort(); };
+    const hide = () => { cancel(); releaseWarm(); };
+    const hidden = () => { if (document.hidden) hide(); };
+    window.addEventListener("pagehide", hide);
+    document.addEventListener("visibilitychange", hidden);
+    return () => { window.removeEventListener("pagehide", hide); document.removeEventListener("visibilitychange", hidden); session.current?.control.abort(); };
   }, [onPhase]);
+  useEffect(() => releaseWarm, []);
   const finish = (send: boolean) => {
     const active = session.current;
     if (!active?.stop) return;
@@ -39,7 +51,7 @@ export function VoiceMic({ onText, onSendText, onPhase, sendControl, label = "Di
     let stream: MediaStream | undefined, ctx: AudioContext | undefined, recorder: MediaRecorder | undefined, meter: number | undefined, limit: number | undefined;
     const release = () => {
       clearTimeout(limit); clearInterval(meter);
-      stream?.getTracks().forEach(track => track.stop()); stream = undefined;
+      stream?.getTracks().forEach(track => { if (stream === warmStream) track.enabled = false; else track.stop(); }); stream = undefined;
       if (ctx && ctx.state !== "closed") void ctx.close().catch(() => {});
       ctx = undefined;
     };
@@ -53,10 +65,14 @@ export function VoiceMic({ onText, onSendText, onPhase, sendControl, label = "Di
         route = (await routed.json()).route;
       }
       control.signal.throwIfAborted();
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(e => {
+      const keepWarm = isStandalonePwa();
+      if (warmStream && !(keepWarm && isWarm(warmStream))) releaseWarm();
+      stream = warmStream ?? await navigator.mediaDevices.getUserMedia({ audio: true }).catch(e => {
         if (e instanceof DOMException && e.name === "NotAllowedError") throw Error("Microphone permission was denied. Allow access in your browser and try again.");
         throw e;
       });
+      if (keepWarm) warmStream = stream;
+      stream.getTracks().forEach(track => { track.enabled = true; });
       if (control.signal.aborted) { release(); return; }
       const rec = recorder = new MediaRecorder(stream), audio = ctx = new AudioContext(), analyser = audio.createAnalyser();
       audio.createMediaStreamSource(stream).connect(analyser); void audio.resume().catch(() => {});
