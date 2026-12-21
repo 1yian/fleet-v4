@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt, type Message } from "@earendil-works/pi-ai";
+import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { chromium } from "playwright";
 import { createFleetInstance } from "../src/cli.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
@@ -43,8 +44,15 @@ try {
   let yieldAttempted = false;
   let zoomChecked = false;
   let forkedWorkerRan = false;
+  let resumedForkWorkerZoomOk = false;
+  let compactedWorkerCaptainZoomOk = false;
+  let preCompactedPromotedHandoffOk = false;
   let sameModelWorkerProvider = "";
   let defaultForkWorkerProvider = "";
+  let slowCompactStarted = false;
+  let autoCompactAborted = false;
+  let releaseSlowCompact!: () => void;
+  const slowCompactGate = new Promise<void>((resolve) => { releaseSlowCompact = resolve; });
 
   const runtime = await createFleetInstance({
     fleetHome: home,
@@ -62,8 +70,22 @@ try {
       });
       rt.router.applyTiers(rt.configStore.get().tiers);
       installFauxE2eProviders(rt.router.models, {
+        textChunks: async function* (text) {
+          if (text === "__SLOW_FORK_COMPACT__") {
+            await slowCompactGate;
+          }
+          yield text;
+        },
         scenario: (userText, toolResults, ctx) => {
           capturedRequests.push({ userText, provider: ctx.provider, messages: structuredClone(ctx.messages) });
+          if (ctx.systemText.includes("Summarize the supplied conversation prefix for continuation") && userText.includes("Auto-compact close fork")) {
+            slowCompactStarted = true;
+            ctx.signal?.addEventListener("abort", () => { autoCompactAborted = true; releaseSlowCompact(); }, { once: true });
+            return fauxAssistantMessage("__SLOW_FORK_COMPACT__");
+          }
+          if (ctx.systemText.includes("Summarize the supplied conversation prefix for continuation") && userText.includes("Compacting forked worker audit")) {
+            return fauxAssistantMessage("Compacted summary for Compacting forked worker audit.");
+          }
           if (userText.startsWith("Task:\n")) {
             const topic = userText.slice(6).trim().slice(0, 28) || "Forked session";
             return fauxAssistantMessage(JSON.stringify({ title: topic, searchDescription: topic }));
@@ -84,6 +106,12 @@ try {
             assert(yieldBlocked, "Expected yield() to be blocked at execution time in forked session");
             return fauxAssistantMessage("Verified fork context via zoom(0, 1) and confirmed yield is blocked.\n" + "PKCE rotation detail block. ".repeat(3500));
           }
+          if (userText.includes("Trigger fork auto-compaction")) {
+            return {
+              ...fauxAssistantMessage("Auto-compaction threshold reached.\n" + "Fork context detail block. ".repeat(4000)),
+              usage: { input: 200_000, output: 500, cacheRead: 60_000, cacheWrite: 0, totalTokens: 260_500, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            };
+          }
           if (userText.includes("Post-compaction turn check")) {
             return fauxAssistantMessage("Post-compaction reply ready.");
           }
@@ -101,6 +129,62 @@ try {
             if (toolResults === 0) {
               return fauxAssistantMessage([
                 fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Completed PKCE audit with inherited context"' }),
+              ], { stopReason: "toolUse" });
+            }
+            return fauxAssistantMessage("Reported done.");
+          }
+          if (userText.includes("Double check PKCE edge cases")) {
+            if (toolResults === 0) {
+              assert(userText.includes("call zoom("), "Resumed prefix-preserving forked worker prompt must reference zoom(");
+              assert(!userText.includes("captain_zoom"), "Resumed prefix-preserving forked worker prompt must not reference captain_zoom");
+              return fauxAssistantMessage([fauxToolCall("zoom", { id: 0, n: 1 })], { stopReason: "toolUse" });
+            }
+            if (toolResults === 1) {
+              resumedForkWorkerZoomOk = ctx.messages.some((m) => m.role === "toolResult" && m.toolName === "zoom" && !m.isError && JSON.stringify(m.content).includes("Let us design PKCE token rotation"));
+              return fauxAssistantMessage([
+                fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Verified resumed forked worker zoom"' }),
+              ], { stopReason: "toolUse" });
+            }
+            return fauxAssistantMessage("Reported done.");
+          }
+          if (userText.includes("[Session Fork - Autonomous Worker Handoff]") && userText.includes("Compacting forked worker audit")) {
+            if (toolResults === 0) {
+              return {
+                ...fauxAssistantMessage([
+                  { type: "text", text: "Step 1 analysis. ".repeat(6000) },
+                  fauxToolCall("bash", { command: "echo step1" }),
+                ], { stopReason: "toolUse" }),
+                usage: { input: 185_000, output: 500, cacheRead: 0, cacheWrite: 0, totalTokens: 185_500, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              };
+            }
+          }
+          if (userText.includes("Compacted summary for Compacting forked worker audit.")) {
+            if (toolResults === 1) {
+              const tools = getCurrentTools(ctx.messages).map((t) => t.name);
+              assert(getCurrentSystemPrompt(ctx.messages).includes("captain_zoom"), "Post-compaction forked worker system prompt must switch to worker.md");
+              assert(tools.includes("captain_zoom") && tools.includes("captain_date"), "Post-compaction forked worker must register captain_zoom and captain_date");
+              assert(!tools.includes("zoom") && !tools.includes("date") && !tools.includes("yield"), "Post-compaction forked worker must remove First Mate tools");
+              return fauxAssistantMessage([fauxToolCall("captain_zoom", { id: 0, n: 1 })], { stopReason: "toolUse" });
+            }
+            if (toolResults === 2) {
+              compactedWorkerCaptainZoomOk = ctx.messages.some((m) => m.role === "toolResult" && m.toolName === "captain_zoom" && !m.isError && JSON.stringify(m.content).includes("Let us design PKCE token rotation"));
+              return fauxAssistantMessage([
+                fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Verified post-compaction captain_zoom"' }),
+              ], { stopReason: "toolUse" });
+            }
+            return fauxAssistantMessage("Reported done.");
+          }
+          if (userText.includes("[Session Fork - Autonomous Worker Handoff]") && userText.includes("Pre-compacted promoted audit")) {
+            if (toolResults === 0) {
+              const tools = getCurrentTools(ctx.messages).map((t) => t.name);
+              assert(userText.includes("`captain_zoom(id, n)` / `captain_date(id)`"), "Non-prefix fresh worker fork handoff must advertise captain_zoom/captain_date");
+              assert(tools.includes("captain_zoom") && !tools.includes("zoom"), "Non-prefix fresh worker fork must register workerExtensions");
+              return fauxAssistantMessage([fauxToolCall("captain_zoom", { id: 0, n: 1 })], { stopReason: "toolUse" });
+            }
+            if (toolResults === 1) {
+              preCompactedPromotedHandoffOk = ctx.messages.some((m) => m.role === "toolResult" && m.toolName === "captain_zoom" && !m.isError && JSON.stringify(m.content).includes("Let us design PKCE token rotation"));
+              return fauxAssistantMessage([
+                fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Verified pre-compacted promoted worker"' }),
               ], { stopReason: "toolUse" });
             }
             return fauxAssistantMessage("Reported done.");
@@ -131,6 +215,8 @@ try {
 
   const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   const baseUrl = `http://127.0.0.1:${server.port}`;
+  let restartForkId = "";
+  let parentSystemsAtNamedFork: readonly Message[] = [];
 
   try {
     const local = runtime.configStore.getLocalHost();
@@ -224,6 +310,9 @@ try {
 
     const workerReq = capturedRequests.slice(beforeWorkerDispatch).find((r) => r.userText.includes("Audit PKCE flow"));
     assert(workerReq, "Expected forked worker LLM request");
+    assert(!workerReq.userText.includes("captain_zoom") && !workerReq.userText.includes("captain_date"), "Prefix-preserving worker handoff must replace all captain_zoom/captain_date references");
+    const workerReqTools = getCurrentTools(workerReq.messages).map((t) => t.name);
+    assert(workerReqTools.includes("zoom") && workerReqTools.includes("date") && !workerReqTools.includes("captain_zoom"), "Prefix-preserving forked worker must register First Mate tools");
     const dispatchReq = capturedRequests.slice(beforeWorkerDispatch).find((r) => r.userText.includes("Spawn a forked crewmate for PKCE audit"));
     assert(dispatchReq);
     assert.equal(JSON.stringify(workerReq.messages.slice(0, dispatchReq.messages.length)), JSON.stringify(dispatchReq.messages), "Mid-turn worker inherits the complete settled First Mate request including tools, snapshots and any earlier system updates");
@@ -232,6 +321,36 @@ try {
       !workerReq.messages.some((m) => m.role === "toolResult" && JSON.stringify(m.content).includes("Tool result unavailable")),
       "Forked worker must fork at lastSettledEntryId with zero synthetic missing toolResult errors",
     );
+
+    const returnRes = await runtime.executeAxi(runtime.getOperatorToken(), ["card", "return", forkedCard.id, "--summary", "Double check PKCE edge cases"]);
+    assert.equal(returnRes.exitCode, 0, returnRes.stdout);
+    await waitUntil(() => runtime.cards.listEntries(forkedCard.id).find((e) => e.text.includes("Verified resumed forked worker zoom")), "resumed uncompacted forked worker uses zoom");
+    assert(resumedForkWorkerZoomOk, "Expected resumed uncompacted forked worker to read captain history via zoom");
+
+    const compactWorkerAxi = await runtime.executeAxi(runtime.getOperatorToken(), [
+      "card", "create", "--title", "Compacting forked worker", "--project", "demo-app",
+      "--body", "Compacting forked worker audit", "--dispatch", "--fork",
+    ]);
+    assert.equal(compactWorkerAxi.exitCode, 0, compactWorkerAxi.stdout);
+    await waitUntil(
+      () => runtime.cards.list().find((c) => c.title === "Compacting forked worker" && c.state === "held" && c.holder === "firstmate"),
+      "compacting forked worker reconfigures to workerExtensions and uses captain_zoom",
+    );
+    assert(compactedWorkerCaptainZoomOk, "Expected post-compaction forked worker to call captain_zoom successfully");
+
+    const compactedFork = await runtime.createInteractiveFork({ project: "demo-app", title: "Pre-compacted promote fork" });
+    await runtime.sendForkMessage(compactedFork.id, "Test yield and zoom in this fork.");
+    await runtime.compactFork(compactedFork.id);
+    const { card: preCompactedCard } = await runtime.promoteForkToCard(compactedFork.id, { dispatch: true, body: "Pre-compacted promoted audit" });
+    await waitUntil(() => runtime.cards.listEntries(preCompactedCard.id).find((e) => e.text.includes("Verified pre-compacted promoted worker")), "pre-compacted promoted worker uses captain_zoom");
+    assert(preCompactedPromotedHandoffOk, "Expected pre-compacted promoted worker to use captain_zoom");
+
+    const autoCompactFork = await runtime.createInteractiveFork({ title: "Auto-compact close fork" });
+    await runtime.sendForkMessage(autoCompactFork.id, "Trigger fork auto-compaction");
+    await waitUntil(() => slowCompactStarted, "background auto-compaction starts on interactive fork");
+    const autoFinished = await runtime.finishInteractiveFork(autoCompactFork.id, { note: "Closed during auto-compaction", wakeFirstMate: false });
+    assert.equal(autoFinished.fork.status, "archived");
+    assert(autoCompactAborted, "Finishing an interactive fork must cancel in-flight background auto-compaction");
 
     const sameModelAxi = await runtime.executeAxi(runtime.getOperatorToken(), [
       "card", "create", "--title", "Same model fork", "--project", "demo-app",
@@ -348,11 +467,45 @@ try {
       await browser.close();
     }
 
-    console.log("PASS: Session forking preserves byte-0 prefix cache, clones snapshots & OptChat, isolates mid-turn --fork crewmates, routes crew tiers by default with --same-model override, and delivers full Interactive Fork UI + quiet handback.");
+    restartForkId = namedFork.id;
+    parentSystemsAtNamedFork = dispatchReq.messages.filter((m) => m.role === "system");
   } finally {
+    releaseSlowCompact();
     server.stop(true);
     await runtime.stop();
     runtime.cards.close();
+  }
+
+  const postRestartRequests: Array<{ userText: string; messages: readonly Message[] }> = [];
+  const restarted = await createFleetInstance({
+    fleetHome: home,
+    startScheduler: true,
+    peerDiscovery: () => [],
+    beforeStart: (rt) => {
+      rt.router.applyTiers(rt.configStore.get().tiers);
+      installFauxE2eProviders(rt.router.models, {
+        scenario: (userText, _toolResults, ctx) => {
+          postRestartRequests.push({ userText, messages: structuredClone(ctx.messages) });
+          if (userText.includes("Post-restart prefix check")) {
+            return fauxAssistantMessage("Prefix preserved across restart.");
+          }
+          return undefined;
+        },
+      });
+    },
+  });
+  try {
+    await restarted.sendForkMessage(restartForkId, "Post-restart prefix check");
+    const restartReq = postRestartRequests.find((r) => r.userText.includes("[Session Fork - Interactive Feature Session]") && r.userText.includes("Post-restart prefix check"));
+    assert(restartReq, "Expected post-restart fork turn request");
+    const restartSystems = restartReq.messages.filter((m) => m.role === "system");
+    assert.equal(restartSystems.length, parentSystemsAtNamedFork.length, "Active uncompacted interactive fork must emit zero new system entries across daemon restart");
+    assert.equal(JSON.stringify(restartSystems), JSON.stringify(parentSystemsAtNamedFork), "Post-restart system entries + tools must remain byte-for-byte identical to First Mate at fork point");
+    assert(!getCurrentSystemPrompt(restartReq.messages).includes("# Forked Session"), "Post-restart uncompacted fork must not switch to native fork.md");
+    console.log("PASS: Session forking preserves byte-0 prefix cache (including across restarts), keeps forked worker prompts/tools synchronized across compaction/resume/non-prefix, cancels auto-compaction on close, and delivers full Interactive Fork UI + quiet handback.");
+  } finally {
+    await restarted.stop();
+    restarted.cards.close();
   }
 } finally {
   rmSync(home, { recursive: true, force: true });

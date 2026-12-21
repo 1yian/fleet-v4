@@ -147,6 +147,7 @@ export class FleetRuntime {
   private readonly refreshSections = new Map<string, Set<"ecosystem" | "history">>();
   private readonly promptSnapshots = new Map<string, Map<string, string>>();
   private readonly forkQueues = new Map<string, Promise<unknown>>();
+  private readonly forkCompactions = new Map<string, { readonly controller: AbortController; readonly done: Promise<void> }>();
   private readonly closingForks = new Set<string>();
   private readonly mateDreamInFlight = new Set<string>();
   private stopBoardWatch?: () => void; private harness!: Harness; private codemodeSandbox: CodemodeSandbox | null = null;
@@ -443,12 +444,17 @@ export class FleetRuntime {
           }
           return undefined;
         },
-        onCompacted: (convId) => {
+        onCompacted: async (convId) => {
           const m = this.conversationMeta.get(convId);
           if (!m?.fork?.preservePrefix) return;
+          if (m.role === "fork" && m.fork.forkId && this.closingForks.has(m.fork.forkId)) return;
           this.conversationMeta.set(convId, { ...m, fork: { ...m.fork, preservePrefix: false } });
           this.promptSnapshots.delete(convId);
           if (m.role === "fork") this.refreshSections.set(convId, new Set(["history"]));
+          if (m.role === "worker" || m.role === "fork") {
+            const conv = await this.harness?.conversation(Number(convId) as ConversationId, BACKGROUND_CONTEXT);
+            await conv?.configure({ extensions: this.forkExtensionsFor(m.role, false) }, BACKGROUND_CONTEXT).catch(() => {});
+          }
         },
         getSources: () => this.configStore.get().sources,
         onToolStart: (convId, info) => {
@@ -515,7 +521,10 @@ export class FleetRuntime {
 
     const firstMate = this.mateConversations.get("firstmate");
     if (firstMate !== undefined) this.bindMate(String(firstMate));
-    for (const fork of this.cards.listForks({ status: "active" })) this.bindInteractiveFork(fork, false);
+    for (const fork of this.cards.listForks({ status: "active" })) {
+      const conv = await this.harness.conversation(Number(fork.conversationId) as ConversationId, BACKGROUND_CONTEXT);
+      this.bindInteractiveFork(fork, await this.shouldPreserveForkPrefix(conv, fork.forkAt));
+    }
     beforeResume?.();
     if (this.cards.browserLeases().length) void this.browser;
     await this.resumeWorkers();
@@ -765,6 +774,7 @@ export class FleetRuntime {
   async stopAtQuietPoint(timeoutMs = 600_000): Promise<void> {
     this.draining = true;
     this.idleCompaction?.abort();
+    for (const entry of this.forkCompactions.values()) entry.controller.abort();
     const waitWorkers = async () => {
       const seen = new Set<string>();
       for (;;) {
@@ -784,6 +794,7 @@ export class FleetRuntime {
     this.stopped = true;
     this.shutdown.abort();
     this.idleCompaction?.abort();
+    for (const entry of this.forkCompactions.values()) entry.controller.abort();
     await this.mateInstall?.close();
     await this.browserService?.stop();
     for (const [mateId, history] of this.chatLog.histories) {
@@ -801,7 +812,7 @@ export class FleetRuntime {
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.shellJobs.killAll().catch(() => {});
-    await this.harness?.close(BACKGROUND_CONTEXT); await Promise.allSettled([...this.activeWorkers.values(), ...this.forkQueues.values()]);
+    await this.harness?.close(BACKGROUND_CONTEXT); await Promise.allSettled([...this.activeWorkers.values(), ...this.forkQueues.values(), ...[...this.forkCompactions.values()].map((c) => c.done)]);
     await this.slots.drain();
     this.chatLog.close();
     await this.optchat.close().catch(() => {});
@@ -907,6 +918,66 @@ export class FleetRuntime {
 
   private forkChatKey = (forkId: string) => `fork:${forkId}`;
 
+  private forkExtensionsFor(role: "fork" | "worker", preservePrefix: boolean): Extension[] {
+    return preservePrefix ? this.firstMateExtensions : role === "worker" ? this.workerExtensions : this.forkNativeExtensions;
+  }
+
+  private async shouldPreserveForkPrefix(conv: Conversation | undefined, forkAt: number): Promise<boolean> {
+    return Boolean(conv && forkAt > 0 && !(await hasCompactedSince(conv, forkAt)));
+  }
+
+  private async cancelForkCompaction(forkId: string): Promise<void> {
+    const active = this.forkCompactions.get(forkId);
+    if (!active) return;
+    active.controller.abort();
+    await active.done.catch(() => {});
+  }
+
+  private scheduleForkCompaction(forkId: string) {
+    if (this.stopped || this.draining || this.closingForks.has(forkId) || this.forkCompactions.has(forkId)) return;
+    const controller = new AbortController();
+    const entry = {
+      controller,
+      done: (async () => {
+        const fork = this.cards.getFork(forkId);
+        if (!fork || fork.status !== "active" || this.closingForks.has(forkId)) return;
+        await this.performForkCompaction(fork, controller.signal);
+      })().catch(() => {}).finally(() => {
+        if (this.forkCompactions.get(forkId) === entry) this.forkCompactions.delete(forkId);
+      }),
+    };
+    this.forkCompactions.set(forkId, entry);
+  }
+
+  private async performForkCompaction(fork: SessionFork, signal?: AbortSignal) {
+    const folded = await this.optchat.fold(fork.optchatScope, signal);
+    signal?.throwIfAborted();
+    const conv = await this.harness.conversation(Number(fork.conversationId) as ConversationId, BACKGROUND_CONTEXT);
+    if (conv) {
+      signal?.throwIfAborted();
+      const view = this.optchat.renderView(fork.optchatScope);
+      const task = await conv.compact(`Preserve goals, decisions, code changes, and next steps for this forked session ("${fork.title}").\n\nOptChat memory view:\n${view}`, BACKGROUND_CONTEXT);
+      try {
+        const result = await this.harness.waitForTask(task, signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT);
+        signal?.throwIfAborted();
+        if (result.state.outcome.status !== "completed") throw new Error(`Compaction ${result.state.outcome.status}`);
+        if (result.state.outcome.result.entryId !== undefined || result.state.outcome.result.submissionId !== undefined) {
+          const live = this.cards.getFork(fork.id);
+          if (live && live.status === "active" && !this.closingForks.has(fork.id)) {
+            this.bindInteractiveFork(live, false);
+            this.promptSnapshots.delete(live.conversationId);
+            this.refreshSections.set(live.conversationId, new Set(["history"]));
+            await conv.configure({ extensions: this.forkExtensionsFor("fork", false) }, BACKGROUND_CONTEXT);
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) await this.harness.abortTask(task, BACKGROUND_CONTEXT).catch(() => {});
+        throw error;
+      }
+    }
+    return folded;
+  }
+
   private bindInteractiveFork(fork: SessionFork, preservePrefix: boolean) {
     const repo = fork.project ? this.configStore.getRepo(fork.project) : undefined;
     const convKey = fork.conversationId;
@@ -1008,6 +1079,7 @@ export class FleetRuntime {
     const llmText = isFirstTurn ? buildInteractiveForkHandoff(fork, repo, text) : text;
     const msg = this.appendChatMessage(chatKey, { id, mateId: chatKey, role: "user", text, attachments, clientId, ts: this.nextChatTs(chatKey), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
     if (!inbox) {
+      this.forkCompactions.get(fork.id)?.controller.abort();
       this.archiveChat(fork.optchatScope, "user", text);
       return this.queueForkTurn(fork.id, () => this.runForkTurn(fork, msg, llmText));
     }
@@ -1016,6 +1088,7 @@ export class FleetRuntime {
   }
 
   private async runForkTurn(fork: SessionFork, msg: ChatMessage, llmPrompt: string): Promise<ChatMessage> {
+    await this.cancelForkCompaction(fork.id);
     const chatKey = this.forkChatKey(fork.id);
     const inbox = new CaptainInbox(undefined);
     this.captainInboxes.set(chatKey, inbox);
@@ -1045,11 +1118,9 @@ export class FleetRuntime {
     if (!sel) throw new Error("No authenticated LLM model available.");
     const selectionLabel = `${sel.provider}/${sel.modelId}`;
     const convKey = fork.conversationId;
-    const compacted = await hasCompactedSince(conv, fork.forkAt);
-    const existingMeta = this.conversationMeta.get(convKey);
-    const preservePrefix = !compacted && fork.forkAt > 0 && (existingMeta?.fork?.preservePrefix ?? true);
+    const preservePrefix = await this.shouldPreserveForkPrefix(conv, fork.forkAt);
     this.bindInteractiveFork(fork, preservePrefix);
-    const extensions = preservePrefix ? this.firstMateExtensions : this.forkNativeExtensions;
+    const extensions = this.forkExtensionsFor("fork", preservePrefix);
     const cwd = fork.worktreePath ?? homedir();
     await conv.configure({ maxTurns: null, model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd, extensions }, BACKGROUND_CONTEXT);
 
@@ -1072,6 +1143,7 @@ export class FleetRuntime {
       this.setLiveStream({ mateId: chatKey, busy: true, partialText: this.scrub(partialText), turnContent: activity.blocks(), activity: trace, thinkingActive, activeTools: [...liveTools.values()], model: selectionLabel, startedAt });
     };
     watch.start(async (call) => { if (call.kind === "value") updateLive(call.value); });
+    let shouldCompact = false;
     try {
       const initial = await conv.submit({ type: "input", content: llmPrompt, requestId: input.id, whenBusy: input.delivery === "steer" ? "steer" : "followUp" }, BACKGROUND_CONTEXT);
       inbox.open(conv);
@@ -1112,7 +1184,7 @@ export class FleetRuntime {
         if (u) {
           const total = u.input + u.cacheRead + u.cacheWrite;
           this.recordUsageFromMessage(sel.provider, sel.tier, modelMessage);
-          if (total >= this.compactTokenThreshold) void this.compactFork(fork.id).catch(() => {});
+          if (total >= this.compactTokenThreshold) shouldCompact = true;
         }
         liveTools.clear();
         stream = new ChatTurnStream(watch.value, this.scrubParts);
@@ -1131,6 +1203,7 @@ export class FleetRuntime {
       this.activeTurnTools.delete(convKey);
       await watch.stop().catch(() => {});
       this.setLiveStream({ mateId: chatKey, busy: false, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
+      if (shouldCompact && !inbox.aborted) this.scheduleForkCompaction(fork.id);
     }
   }
 
@@ -1138,6 +1211,7 @@ export class FleetRuntime {
     const fork = this.cards.getFork(forkId);
     if (!fork) return;
     await this.captainInboxes.get(this.forkChatKey(forkId))?.stop();
+    await this.cancelForkCompaction(forkId);
     const conv = await this.harness.conversation(Number(fork.conversationId) as ConversationId, BACKGROUND_CONTEXT);
     await conv?.abort(BACKGROUND_CONTEXT).catch(() => {});
   }
@@ -1153,20 +1227,8 @@ export class FleetRuntime {
     return this.queueForkTurn(forkId, async () => {
       const fork = this.cards.getFork(forkId);
       if (!fork || fork.status !== "active" || this.closingForks.has(forkId)) throw new InvalidCardAction("Active fork not found.");
-      const folded = await this.optchat.fold(fork.optchatScope);
-      const conv = await this.harness.conversation(Number(fork.conversationId) as ConversationId, BACKGROUND_CONTEXT);
-      if (conv) {
-        const view = this.optchat.renderView(fork.optchatScope);
-        const task = await conv.compact(`Preserve goals, decisions, code changes, and next steps for this forked session ("${fork.title}").\n\nOptChat memory view:\n${view}`, BACKGROUND_CONTEXT);
-        const result = await this.harness.waitForTask(task, BACKGROUND_CONTEXT);
-        if (result.state.outcome.status !== "completed") throw new Error(`Compaction ${result.state.outcome.status}`);
-        if (result.state.outcome.result.entryId !== undefined || result.state.outcome.result.submissionId !== undefined) {
-          this.bindInteractiveFork(fork, false);
-          this.promptSnapshots.delete(fork.conversationId);
-          this.refreshSections.set(fork.conversationId, new Set(["history"]));
-          await conv.configure({ extensions: this.forkNativeExtensions }, BACKGROUND_CONTEXT);
-        }
-      }
+      await this.cancelForkCompaction(forkId);
+      const folded = await this.performForkCompaction(fork);
       const chatKey = this.forkChatKey(fork.id);
       return this.appendChatMessage(chatKey, { id: `f-${Date.now().toString(36)}-sys`, mateId: chatKey, role: "system", clientId, text: `Folded ${folded.foldedCount}/${folded.totalRecords} messages into OptChat tree.`, ts: Date.now() });
     });
@@ -1177,6 +1239,7 @@ export class FleetRuntime {
     if (this.forkQueues.has(fork.id)) throw new InvalidCardAction("Wait for the current turn to finish or stop it first.");
     this.closingForks.add(fork.id);
     try {
+      await this.cancelForkCompaction(fork.id);
       await this.shellJobs.killConversation(fork.conversationId);
       const result = await complete();
       this.revokeConvAxiToken(fork.conversationId);
@@ -2614,7 +2677,9 @@ export class FleetRuntime {
         continue;
       }
       restored.add(settled.id); this.restoredReview.set(settled.id, `${settled.epoch}|${worktreePath}|${key}`);
-      this.bindWorker(settled, conversationId, repo, worktreePath, branchName, provision, key);
+      const workerConv = settled.forkMeta ? await this.harness.conversation(Number(conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
+      const preserveForkPrefix = settled.forkMeta ? await this.shouldPreserveForkPrefix(workerConv, settled.forkMeta.forkAt) : false;
+      this.bindWorker(settled, conversationId, repo, worktreePath, branchName, provision, key, preserveForkPrefix);
     }
     for (const card of this.cards.list({ state: "running" })) {
       if (this.activeWorkers.has(card.id)) continue;
@@ -3062,14 +3127,13 @@ export class FleetRuntime {
         return verb === "answered" || verb === "declined" ? `Captain ${verb}: ${text}` : text;
       };
       let conv = card.conversationId ? await this.harness.conversation(Number(card.conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
-      const forkCompacted = Boolean(forkMeta && conv && await hasCompactedSince(conv, forkMeta.forkAt));
-      const preserveForkPrefix = Boolean(forkMeta && conv && !forkCompacted && forkMeta.forkAt > 0);
+      const preserveForkPrefix = forkMeta ? await this.shouldPreserveForkPrefix(conv, forkMeta.forkAt) : false;
       const missingConversation = hadConversation && !conv;
       const agent = {
         model: { provider: sel.provider, modelId: sel.modelId },
         thinkingLevel: sel.thinkingLevel,
         cwd: worktreePath,
-        extensions: preserveForkPrefix ? this.firstMateExtensions : this.workerExtensions,
+        extensions: this.forkExtensionsFor("worker", preserveForkPrefix),
         ...(forkMeta ? { compaction: { enabled: true, backgroundTokens: 64_000, keepRecentTokens: 20_000, reserveTokens: 24_000 } } : {}),
       };
       const log = missingConversation ? await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }) : null;
@@ -3083,7 +3147,6 @@ export class FleetRuntime {
       let prevSig = `${watch.value.entries.length}:0:0`;
       watch.start(async (call) => { if (call.kind !== "value") return; const snap = generationSnapshot(call.value), sig = `${call.value.entries.length}:${snap.partialText.length}:${snap.partialThinking.length}`; if (sig !== prevSig) { prevSig = sig; renew(WORKER_ACTIVE_LEASE_MS); } });
       this.activeTurnTools.set(convKey, workerTools);
-      const anchorLine = dispatchAnchor !== null ? `Captain chat anchor: #${dispatchAnchor} (call captain_zoom(${dispatchAnchor}, 1) for exact captain words, or captain_zoom() to browse)` : "";
       const watchHint = card.watch?.reason === "unhealthy"
         ? " If checks still fail after landing, open a revert PR and report regressed with --pr and --evidence instead of closing or re-parking. Only report watching (or done if the window already ended) once live version, health, and smoke pass again."
         : card.watch?.reason === "timeout"
@@ -3129,13 +3192,16 @@ export class FleetRuntime {
         const browserNotes = !step && card.sharedBrowser ? handoff.filter(e => e.by === "system:browser" && typeof e.meta?.epoch === "number" && !this.cards.hasSubmittedWorkerPrompt(card, e.meta.epoch)) : [];
         const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : browserNotes.length ? [...browserNotes, ...chat].map(entry => entry.text).join("\n\n") : buildPrompt(handoff, chat);
         const plan = step ? "" : planText;
+        const livePreservePrefix = Boolean(this.conversationMeta.get(convKey)?.fork?.preservePrefix);
+        const zoomTool = livePreservePrefix ? "zoom" : "captain_zoom";
+        const anchorLine = dispatchAnchor !== null ? `Captain chat anchor: #${dispatchAnchor} (call ${zoomTool}(${dispatchAnchor}, 1) for exact captain words, or ${zoomTool}() to browse)` : "";
         if (isFreshFork && !step) {
           const meta = this.conversationMeta.get(convKey)!;
           const instructions = workerInstructions(PROMPT("worker.md"), meta);
-          const workerRole = preserveForkPrefix ? [instructions, meta.charter].filter(Boolean).join("\n\n") : "";
-          const handoffText = buildWorkerForkHandoff(card, repo, host, worktreePath, branchName, anchorLine, brief, workerRole);
-          const text = preserveForkPrefix ? handoffText.replaceAll("captain_zoom(", "zoom(").replaceAll("captain_date(", "date(") : handoffText;
-          return { text: [text, prompt].filter(Boolean).join("\n\n"), plan, source };
+          const rawWorkerRole = livePreservePrefix ? [instructions, meta.charter].filter(Boolean).join("\n\n") : "";
+          const workerRole = livePreservePrefix ? rawWorkerRole.replaceAll(/\bcaptain_zoom\b/gu, "zoom").replaceAll(/\bcaptain_date\b/gu, "date") : "";
+          const handoffText = buildWorkerForkHandoff(card, repo, host, worktreePath, branchName, anchorLine, brief, workerRole, livePreservePrefix);
+          return { text: [handoffText, prompt].filter(Boolean).join("\n\n"), plan, source };
         }
         if (prompt === null) {
           return { text: [`Card ${cardLabel(card.id)}: ${title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${brief}`].join("\n\n"), plan, source };
@@ -3143,7 +3209,7 @@ export class FleetRuntime {
         if (source) return { text: prompt, plan, source };
         const archive = this.captainArchive();
         const anchor = this.cardAnswerAnchor(handoff, archive) ?? this.captainAnchorId(archive);
-        return { text: anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call captain_zoom(${anchor}, 1) before acting.`, plan, source };
+        return { text: anchor === null ? prompt : (step ? prompt : this.stampAnchor(prompt, anchor)) + `\n\nIf you have not already read captain message #${anchor}, call ${zoomTool}(${anchor}, 1) before acting.`, plan, source };
       };
       while (stillRunning()) {
         const startedAt = Date.now(), pending = step === 0 && pendingId && !missingConversation ? await this.harness.submission(pendingId, BACKGROUND_CONTEXT) : undefined;
@@ -3225,7 +3291,8 @@ export class FleetRuntime {
             const next = await this.router.resolve(targetTier, { stickyKey: `card:${card.id}` });
             if (!next || (next.provider === route.provider && next.modelId === route.modelId)) throw new Error(`${message}; no other healthy model in the ${targetTier} tier.`);
             if (!stillRunning()) return;
-            await conv.configure({ maxTurns: null, ...agent, model: { provider: next.provider, modelId: next.modelId }, thinkingLevel: next.thinkingLevel }, BACKGROUND_CONTEXT);
+            const livePreservePrefix = Boolean(this.conversationMeta.get(convKey)?.fork?.preservePrefix);
+            await conv.configure({ maxTurns: null, ...agent, extensions: this.forkExtensionsFor("worker", livePreservePrefix), model: { provider: next.provider, modelId: next.modelId }, thinkingLevel: next.thinkingLevel }, BACKGROUND_CONTEXT);
             const from = modelLabel;
             route = next; modelLabel = `${next.provider}/${next.modelId}`;
             this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel} (usage limit reached on ${from})`, meta: { tier: next.tier, provider: next.provider, model: modelLabel } });

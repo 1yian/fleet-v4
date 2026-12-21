@@ -53,14 +53,17 @@ export function buildWorkerForkHandoff(
   anchorLine: string,
   brief: string,
   workerInstructions: string,
+  preservePrefix: boolean,
 ): string {
+  const zoomTool = preservePrefix ? "zoom" : "captain_zoom";
+  const dateTool = preservePrefix ? "date" : "captain_date";
   return [
     `[Session Fork - Autonomous Worker Handoff]`,
     `You are no longer First Mate. You are now an autonomous forked worker executing ${cardLabel(card.id)} ("${card.title}") on branch \`${branchName}\` (base: ${repo.baseBranch}) in isolated worktree \`${worktreePath}\` on machine ${host.id}.`,
     `- Do not coordinate Fleet, manage other cards, reply to the captain in chat, or call \`yield()\` (blocked).`,
     `- Your \`bash\` environment is bound to \`${worktreePath}\` with \`fleet-worker\` on PATH (\`fleet\` is unavailable).`,
     `- Edit files only inside \`${worktreePath}\`. Follow the project charter and AGENTS.md in this repository.`,
-    `- Use \`zoom(id, n)\` / \`date(id)\` for read-only access to earlier First Mate OptChat history if needed.`,
+    `- Use \`${zoomTool}(id, n)\` / \`${dateTool}(id)\` for read-only access to earlier First Mate OptChat history if needed.`,
     `- End your turn with \`fleet-worker report --status <ready-to-merge|done|needs-decision|blocked|merged> --summary "..."\`.`,
     workerInstructions,
     ...(anchorLine ? [anchorLine] : []),
