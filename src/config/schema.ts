@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DiscordConfigSchema } from "../discord/types.ts";
 import { SECRET_NAME_RE } from "../security/secretName.ts";
 
 export const DeploySchema = z.object({
@@ -42,6 +43,7 @@ const VoiceSelectionSchema = z.object({ model: VoiceModelSchema, destination: z.
 const VoiceSchema = z.object({ provider: z.enum(["local", "groq"]).default("local"), host: z.string().default(""), active: z.record(z.string(), VoiceSelectionSchema).default({}) });
 const FleetConfigInputSchema = z.object({
   voice: VoiceSchema.prefault({}),
+  discord: DiscordConfigSchema.prefault({}),
   sources: z.array(SourceConfigSchema).default([]),
   dataDir: z.string().default(""), host: z.string().default("127.0.0.1"), port: z.number().int().positive().default(4100),
   piAuthPath: z.string().default("~/.pi/agent/auth.json"), piTiersPath: z.string().default("~/.pi/agent/tiers.json"),

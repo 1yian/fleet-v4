@@ -54,6 +54,24 @@ export function cleanupAttachments(now = Date.now(), root = attachmentRoot) {
     if (uuid.test(id) && lstatSync(dir).mtimeMs < now - 7 * 86400000) rmSync(dir, { recursive: true, force: true });
   }
 }
+export async function saveAttachment(rawName: string, bytes: Uint8Array, rawType = "", root = attachmentRoot): Promise<Attachment> {
+  if (bytes.byteLength > maxFileBytes) throw new InvalidAttachment("File exceeds 100 MB");
+  ensureRoot(root);
+  const key = crypto.randomUUID(), dir = join(root, key);
+  const name = basename(rawName.replaceAll("\\", "/")).replace(/[^a-zA-Z0-9._-]/gu, "_").replace(/^\.+/u, "").slice(0, 180) || "file";
+  mkdirSync(dir, { mode: 0o700 });
+  try {
+    await writeFile(join(dir, name), bytes, { mode: 0o600, flag: "wx" });
+    const cleanType = rawType.split(";")[0]?.trim().toLowerCase() ?? "";
+    const type = cleanType.length <= 256 && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iu.test(cleanType) ? cleanType : Bun.file(name).type.split(";")[0] || "application/octet-stream";
+    await writeFile(join(dir, ".mime"), type, { mode: 0o600, flag: "wx" });
+    return lookupAttachment(key, root);
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
 export async function attachmentRoute(req: Request, id?: string, root = attachmentRoot) {
   const site = req.headers.get('Sec-Fetch-Site');
   if (site && site !== 'same-origin' && site !== 'none') return new Response('Forbidden', {status:403});
@@ -70,14 +88,5 @@ export async function attachmentRoute(req: Request, id?: string, root = attachme
   const file = data.get('file');
   if (!(file instanceof File) || [...data].length !== 1) return new Response('Expected one file', {status:400});
   if (file.size > maxFileBytes) return new Response('File exceeds 100 MB', {status:413});
-  ensureRoot(root);
-  const key = crypto.randomUUID(), dir = join(root, key);
-  const name = basename(file.name.replaceAll('\\','/')).replace(/[^a-zA-Z0-9._-]/gu,'_').replace(/^\.+/u,'').slice(0,180) || 'file';
-  mkdirSync(dir, { mode:0o700 });
-  try {
-    await writeFile(join(dir,name), new Uint8Array(await file.arrayBuffer()), { mode:0o600, flag:'wx' });
-    const type = file.type.length <= 256 && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iu.test(file.type) ? file.type.toLowerCase() : Bun.file(name).type.split(';')[0] || 'application/octet-stream';
-    await writeFile(join(dir, '.mime'), type, { mode:0o600, flag:'wx' });
-    return Response.json(lookupAttachment(key, root), { status:201 });
-  } catch (err) { rmSync(dir,{recursive:true,force:true}); throw err; }
+  return Response.json(await saveAttachment(file.name, new Uint8Array(await file.arrayBuffer()), file.type, root), { status: 201 });
 }

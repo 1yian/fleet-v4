@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { BookOpenText, Brain, Cpu, FolderGit2, KeyRound, Loader2, Mic, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
+import { BookOpenText, Brain, Cpu, FolderGit2, KeyRound, Loader2, MessageSquare, Mic, Play, Plus, RefreshCw, Server, Search, Sliders, Trash2 } from "lucide-react";
 import { api } from "../api.ts";
 import type { AccountStatus, BootstrapPayload, DiagnosticsCheck, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, MemoryScope, RepoConfig, SecretMeta } from "../types.ts";
 import { AccountsView } from "./AccountsView.tsx";
+import { DiscordSettings } from "./DiscordSettings.tsx";
 import { SourcesView } from "./SourcesView.tsx";
 import { VoiceSettings } from "./VoiceSettings.tsx";
 import { RoutingView } from "./RoutingView.tsx";
 import { InstructionsSection } from "./WorkspaceViews.tsx";
 import { Badge, Button, Input, PageFrame, SegmentedControl, Select, SettingRow, SettingSection, StatusDot, Textarea, errorMessage } from "./ui";
 
-export type SettingsTab = "general" | "projects" | "machines" | "memory" | "models" | "accounts" | "sources" | "voice";
+export type SettingsTab = "general" | "projects" | "machines" | "memory" | "models" | "accounts" | "sources" | "voice" | "discord";
 interface Props {
   presence: ReturnType<typeof import("../../../src/ui/useCaptainPresence.ts").useCaptainPresence>;
   diagnostics?: DiagnosticsReport; diagnosticsCheck: DiagnosticsCheck; onCheck: (probe?: boolean) => Promise<void>;
@@ -19,7 +20,7 @@ interface Props {
 }
 const NAV_ITEMS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }> = [
   { id: "general", label: "General", icon: Sliders }, { id: "projects", label: "Projects", icon: FolderGit2 }, { id: "machines", label: "Machines", icon: Server },
-  { id: "memory", label: "Memory", icon: Brain }, { id: "accounts", label: "Accounts", icon: KeyRound }, { id: "sources", label: "Sources", icon: BookOpenText }, { id: "models", label: "Models", icon: Cpu }, { id: "voice", label: "Voice", icon: Mic },
+  { id: "memory", label: "Memory", icon: Brain }, { id: "accounts", label: "Accounts", icon: KeyRound }, { id: "sources", label: "Sources", icon: BookOpenText }, { id: "models", label: "Models", icon: Cpu }, { id: "voice", label: "Voice", icon: Mic }, { id: "discord", label: "Discord", icon: MessageSquare },
 ];
 const Notice = ({ text }: { text: string | null }) => text ? <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] text-[var(--text-secondary)]">{text}</div> : null;
 
@@ -39,6 +40,7 @@ export function SettingsView(props: Props) {
         {tab === "machines" && <MachinesSection {...props} />}
         {tab === "memory" && <MemorySection {...props} />}
         {tab === "voice" && <VoiceSettings data={data} />}
+        {tab === "discord" && <DiscordSettings data={data} />}
         {tab === "accounts" && <AccountsView />}
         {tab === "sources" && <SourcesView sources={data.config.sources} sourceSecrets={data.sourceSecrets} onRefresh={props.onRefresh} />}
         {tab === "models" && <ModelsSafetySection data={data} />}

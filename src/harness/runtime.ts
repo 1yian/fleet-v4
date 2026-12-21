@@ -13,6 +13,8 @@ import { createEditTool, createReadTool, createWriteTool } from "@earendil-works
 import { encode as encodeToon } from "@toon-format/toon";
 import { attachedText, type Attachment } from "../attachments.ts";
 import { BrowserService } from "../server/browser.ts";
+import { voiceService } from "../server/voice.ts";
+import { DiscordBridge, type DiscordBridgeOptions } from "../discord/bridge.ts";
 import { runAxi, type ActionReply, type AskCardAxiArgs, type AttachCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type CreateForkAxiArgs, type DispatchCardAxiArgs, type FinishForkAxiArgs, type PromoteForkAxiArgs, type UpdateCardAxiArgs } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor } from "../axi/skills.ts";
@@ -130,6 +132,9 @@ export class FleetRuntime {
   readonly bus: EventBus; readonly cards: CardStore; readonly router: ModelRouter;
   readonly decisions: DecisionLayer; readonly dreaming: DreamingService;
   readonly diagnostics: DiagnosticsEngine; readonly optchat: OptChatManager;
+  readonly discord: DiscordBridge;
+  private voiceSvc?: ReturnType<typeof voiceService>;
+  private readonly promptPrefixes = new Map<string, string>();
   private readonly captainInboxes = new Map<string, CaptainInbox>();
   private mateInstall?: Awaited<ReturnType<typeof loadMateExtensions>>;
   private readonly mateTurns: MateTurns;
@@ -180,7 +185,7 @@ export class FleetRuntime {
     readonly peerDiscovery?: PeerDiscovery; readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
     readonly compactTokenThreshold?: number; readonly cacheColdMs?: number; readonly coldCompactMinTokens?: number;
     readonly dreamEveryNTurns?: number; readonly dreamEveryNCards?: number; readonly optchatBudget?: number; readonly staleCardThresholdMs?: number;
-    readonly bashPolicy?: Partial<BashPolicyConfig>; readonly mateBashPolicy?: Partial<BashPolicyConfig>; readonly workerToolLeaseMs?: number;
+    readonly bashPolicy?: Partial<BashPolicyConfig>; readonly mateBashPolicy?: Partial<BashPolicyConfig>; readonly workerToolLeaseMs?: number; readonly discordOptions?: DiscordBridgeOptions;
   }) {
     this.configStore = deps.configStore; this.secretStore = deps.secretStore; this.scrubber = deps.scrubber;
     this.bus = deps.bus; this.cards = deps.cards; this.router = deps.router; this.decisions = deps.decisions; this.dreaming = deps.dreaming;
@@ -193,6 +198,7 @@ export class FleetRuntime {
     this.slots = new DependencySlots(deps.configStore.fleetHome);
     this.diagnostics = new DiagnosticsEngine(deps);
     this.optchat = new OptChatManager(deps.configStore.fleetHome, deps.router, deps.scrubber, deps.optchatBudget ?? OPTCHAT_DEFAULT_BUDGET);
+    this.discord = new DiscordBridge(this, deps.discordOptions);
     this.chatLog = new ChatLog(join(deps.configStore.fleetHome, "harness", "chats"));
     this.convMapPath = join(deps.configStore.fleetHome, "harness", "conversations.json");
     this.hostId = deps.configStore.getLocalHost().id;
@@ -316,6 +322,9 @@ export class FleetRuntime {
   get browser() {
     if (this.stopped) throw Error("Fleet stopped");
     return this.browserService ??= new BrowserService(this);
+  }
+  get voice() {
+    return this.voiceSvc ??= voiceService(this);
   }
   browserPrincipal(token: string) {
     const principal = this.axiTokens.get(token);
@@ -580,6 +589,7 @@ export class FleetRuntime {
     this.automaticClaims = claims === "automatic";
     this.scheduleWorkers();
     void this.checkDeployments("pending");
+    await this.discord.start();
   }
 
   getRegisteredTools = (role: "mate" | "worker" | "dreamer" = "mate"): readonly string[] => this.roleToolNames[role];
@@ -687,6 +697,7 @@ export class FleetRuntime {
       listForks: (all) => this.cards.listForks(all ? undefined : { status: "active" }),
       finishFork: (args) => this.handleToolFinishFork(args),
       promoteFork: (args) => this.handleToolPromoteFork(args),
+      discord: (args) => this.discord.execCli(args),
       renameBranch: async (p, name) => {
         const authorize = () => {
           const c = this.cards.get(p.cardId);
@@ -801,6 +812,7 @@ export class FleetRuntime {
     this.idleCompaction?.abort();
     for (const entry of this.forkCompactions.values()) entry.controller.abort();
     await this.mateInstall?.close();
+    this.discord.stop();
     await this.browserService?.stop();
     for (const [mateId, history] of this.chatLog.histories) {
       const tools = this.getLiveStream(mateId).activeTools.filter((t) => t.status === "running").map((t) => t.summary);
@@ -1447,16 +1459,25 @@ export class FleetRuntime {
     return `Fleet snapshot UTC ${new Date().toISOString()} | Captain: ${this.cards.presence.afk ? "AFK" : "active"} | open cards (id state holder title):\n${shown.join("\n") || "(none)"}\n\n`;
   }
 
-  async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[], clientId?: string): Promise<ChatMessage> {
+  async sendChatMessage(
+    mateId: string,
+    rawText: string,
+    whenBusy: BusyMode = "steer",
+    attachments?: Attachment[],
+    clientId?: string,
+    opts?: { readonly promptPrefix?: string; readonly silentAllowed?: boolean },
+  ): Promise<ChatMessage> {
     if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
     const text = attachedText(rawText, attachments ?? []); if (!text) throw new Error("Empty message.");
     this.cards.presence.update({ action: "back" });
     if (text === "/compact") return this.compactMate(mateId, clientId); if (text === "/dream") return this.dreamMate(mateId, clientId);
     const inbox = this.captainInboxes.get(mateId), id = `captain-${crypto.randomUUID()}`;
     if (inbox?.wakeId) whenBusy = "followUp";
+    const promptText = opts?.promptPrefix ? `${opts.promptPrefix}\n\n${text}` : text;
+    if (opts?.promptPrefix && !inbox) this.promptPrefixes.set(id, opts.promptPrefix);
     const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, clientId, ts: this.nextChatTs(mateId), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
     if (!inbox) { this.archiveChat(mateId, "user", text); return this.mateTurns.run(() => this.runMateTurn(mateId, msg)); }
-    try { await inbox.submit(id, text, whenBusy); } catch (e) { if (this.stopped) return msg; this.updateDelivery(mateId, id, "failed"); throw e; }
+    try { await inbox.submit(id, promptText, whenBusy); } catch (e) { if (this.stopped) return msg; this.updateDelivery(mateId, id, "failed"); throw e; }
     return msg;
   }
 
@@ -1543,9 +1564,12 @@ export class FleetRuntime {
     const iterateState = isIterate && selection?.uiState && typeof selection.uiState === "object" && Object.keys(selection.uiState as Record<string, unknown>).length ? selection.uiState : undefined;
     const formState = `${snapshot?.question ? this.scrub(`\nQuestion shown to the captain: ${JSON.stringify(displayCardRefs(snapshot.question))}`) : ""}${snapshot?.state ? this.scrub(`\nInteractive state: ${JSON.stringify(snapshot.state)}`) : iterateState ? this.scrub(`\nInteractive state: ${JSON.stringify(iterateState)}`) : ""}`;
     const iterateHint = isIterate && cardReply ? ` This is in-place visual feedback; ${cardLabel(cardReply.id)} stays open in the captain's court. Revise it in place with \`fleet card update '${cardLabel(cardReply.id)}' ...\` without closing or re-asking.` : "";
+    const promptPrefix = this.promptPrefixes.get(requestId);
+    if (promptPrefix !== undefined) this.promptPrefixes.delete(requestId);
+    const baseText = resumeNote ?? (promptPrefix ? `${promptPrefix}\n\n${text}` : text);
     const prompt = cardReply
       ? `Captain message from card ${cardLabel(cardReply.id)} (${displayCardRefs(cardReply.title)}). Handle the captain's reply and briefly tell them in chat what you did and what happens next. A visible acknowledgement is required.${iterateHint}${resumeNote ? " Fleet restarted before the acknowledgement; check what already happened before repeating work." : ""}${context}${formState}\n\n${text}`
-      : resumeNote ?? text;
+      : baseText;
     const replyRow = (id = requestId) => {
       const row = this.getChatHistory(mateId).find((m) => m.id === id);
       return row && id === requestId && cardReply?.kind && !row.cardReply?.kind ? { ...row, cardReply } : row;
@@ -1768,6 +1792,9 @@ export class FleetRuntime {
         const yielded = toolsList.some((tool) => tool.name === "yield" && tool.status === "done");
         const turnContent = activity.blocks({ id: answerId, text: cleanText.trim() ? cleanText : retained && !yielded ? markdownOpenUi(failure) : "" });
         const silentWake = Boolean(wakeRequest && yielded && !retained && !cleanText.trim());
+        const currentClientId = this.liveInputs.get(mateId);
+        const silentDiscord = Boolean(!wakeRequest && !acknowledgeCard && yielded && !retained && !cleanText.trim() && this.discord.isDiscordClientId(currentClientId));
+        const silentTurn = silentWake || silentDiscord;
         const transcript = cleanText.trim() ? cleanText : yielded && retained ? turnTranscript(turnContent) : failure;
         const role = cleanText.trim() || retained ? "assistant" : "system";
         const id = fixedId ?? `m-${convKey}-${answerId ?? crypto.randomUUID()}-a`, existing = this.getChatHistory(mateId).find((m) => m.id === id);
@@ -1789,8 +1816,8 @@ export class FleetRuntime {
         const ts = this.nextChatTs(mateId);
         const durationMs = startedAt === undefined ? undefined : Math.max(1, ts - startedAt);
         const trace = { startedAt, durationMs, activity: stream.finish(answer), tools: toolsList.length ? toolsList : undefined };
-        const response: ChatMessage = { id, mateId, role, text: silentWake ? "" : transcript, turnContent: silentWake ? undefined : turnContent, ts, model: selectionLabel, replyTo: this.liveInputs.get(mateId), ...trace };
-        const msg = silentWake ? response : this.appendChatMessage(mateId, response);
+        const response: ChatMessage = { id, mateId, role, text: silentTurn ? "" : transcript, turnContent: silentTurn ? undefined : turnContent, ts, model: selectionLabel, replyTo: currentClientId, ...trace };
+        const msg = silentTurn ? response : this.appendChatMessage(mateId, response);
         if (acknowledgeCard && cardReply && role === "assistant") {
           const liveCard = this.cards.get(cardReply.id);
           if (liveCard) {
@@ -1814,7 +1841,7 @@ export class FleetRuntime {
           }
         }
         recordWake(silentWake ? trace : undefined);
-        if (silentWake) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, role === "assistant" ? chatCopyText(response, false) || cleanText : transcript, Boolean(wakeRequest));
+        if (silentTurn) this.bus.publish("mate.wake_silent", { mateId, wakeRequest }); else this.archiveChat(mateId, role, role === "assistant" ? chatCopyText(response, false) || cleanText : transcript, Boolean(wakeRequest));
         if (answerId !== undefined) {
           const u = modelMessage?.usage;
           if (u) {
