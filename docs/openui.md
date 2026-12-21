@@ -18,7 +18,7 @@ The preview takes one short line from the summary, rendered OpenUI text, or card
 
 Fleet adds `Video(src, caption?)`, `Diff(hunks, filename?)`, `CardEmbed(id)`, `SecretInput(scope, name, label?)`, and `SecretLink(scope, name, label?)`. Secrets entered into `SecretInput` go straight to Fleet's secret store, not to the model or OpenUI state. A card holds one `SecretInput`, and saving completes that card, and a reply without a save leaves the card open. `SecretLink` opens a saved HTTP(S) URL on click. Both work only inside a card the captain currently holds and only for the scope and name that card declares; chat replies never get vault access. Use real Fleet attachment URLs for recordings. `@CopyToClipboard` writes through the browser, and `@OpenUrl` opens only HTTP(S) URLs.
 
-The shared catalog and functions come from `@openuidev/intelligent-ui-library`. The clipboard action, design tokens and shopping-list example come from [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui/tree/068982d3135664386641faab7f2c31feebb1969f). Fleet uses its existing model router, not OpenUI Cloud, and does not include the demo image search or routing endpoints.
+The shared catalog, design tokens, and functions come from `@openuidev/intelligent-ui-library`. The clipboard action and shopping-list example come from [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui/tree/068982d3135664386641faab7f2c31feebb1969f). Fleet uses its existing model router, not OpenUI Cloud, and does not include the demo image search or routing endpoints.
 
 Run `FLEET_OPENUI_SHOTS=artifacts/openui bun e2e/open-intelligent-ui.ts` after building the web app to exercise the integration and capture desktop and phone screenshots in both themes.
 
