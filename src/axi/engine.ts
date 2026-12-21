@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { encode as encodeToon } from "@toon-format/toon";
 import {
   displayReport, formatReportLine, readReport, REPORT_STATUSES, WorkerReportSchema,
-  type Card, type Entry, type FleetPulse, type WorkerReport,
+  type Card, type Entry, type FleetPulse, type SessionFork, type WorkerReport,
 } from "../board/types.ts";
 import { validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { FLEET_AXI_VERSION } from "./shims.ts";
@@ -11,6 +11,7 @@ import { readSkill, skillsFor } from "./skills.ts";
 
 export type AxiPrincipal =
   | { readonly role: "mate"; readonly mateId: "firstmate"; readonly convId?: string; readonly captain?: true }
+  | { readonly role: "fork"; readonly forkId: string; readonly convId: string }
   | { readonly role: "worker"; readonly cardId: string; readonly mateId: string; readonly convId: string; readonly epoch: number }
   | { readonly role: "dreamer"; readonly convId: string };
 
@@ -27,6 +28,7 @@ export interface CreateCardAxiArgs {
   readonly branchFrom?: string; readonly needs?: readonly string[]; readonly blocks?: readonly string[]; readonly initiativeId?: string;
   readonly summary?: string; readonly openui?: string;
   readonly ask?: boolean; readonly dispatch?: boolean; readonly sharedBrowser?: boolean; readonly forceAsk?: boolean;
+  readonly fork?: boolean; readonly sameModel?: boolean; readonly tier?: string;
 }
 export interface UpdateCardAxiArgs {
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
@@ -36,6 +38,16 @@ export interface DispatchCardAxiArgs {
   readonly sharedBrowser?: boolean; readonly fromChat?: boolean;
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
   readonly branchFrom?: string; readonly needs?: readonly string[];
+  readonly fork?: boolean; readonly sameModel?: boolean; readonly tier?: string;
+}
+export interface CreateForkAxiArgs {
+  readonly title?: string; readonly project?: string; readonly prompt?: string;
+}
+export interface FinishForkAxiArgs {
+  readonly forkId: string; readonly note?: string; readonly wake?: boolean;
+}
+export interface PromoteForkAxiArgs {
+  readonly forkId: string; readonly dispatch?: boolean; readonly body?: string;
 }
 export interface AskCardAxiArgs {
   readonly cardId: string; readonly title?: string; readonly summary?: string; readonly openui?: string; readonly forceAsk?: boolean;
@@ -62,6 +74,10 @@ export interface AxiBackend {
   readonly closeCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, result: string) => { readonly status: "done" | "already_done" | "not_found"; readonly message: string; readonly result?: string };
   readonly cancelCard: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, cardId: string, reason: string, cancelExclusiveNeeds: boolean) => { readonly status: "canceled" | "already_canceled" | "not_found"; readonly message: string; readonly reason?: string };
   readonly runSetup: (principal: Extract<AxiPrincipal, { readonly role: "mate" }>, args: AxiSetupInput) => Promise<ActionReply>;
+  readonly createFork?: (args: CreateForkAxiArgs) => Promise<ActionReply>;
+  readonly listForks?: (all?: boolean) => readonly SessionFork[];
+  readonly finishFork?: (args: FinishForkAxiArgs) => Promise<ActionReply>;
+  readonly promoteFork?: (args: PromoteForkAxiArgs) => Promise<ActionReply>;
   readonly renameBranch: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, name: string) => Promise<void>;
   readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport) => Promise<ActionReply> | ActionReply;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
@@ -292,12 +308,20 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       initiative: ["string", "Initiative id"],
       ask: ["boolean", "Put the card in the captain's Inbox (holder=captain)"],
       dispatch: ["boolean", "Immediately dispatch a worker on this card"],
+      fork: ["boolean", "Fork First Mate's live session context into the dispatched worker (preserves prefix cache)"],
+      "same-model": ["boolean", "With --fork, inherit First Mate's exact model instead of normal crew/background tier routing"],
+      tier: ["string", "With --fork, force a specific routing tier (background, quick, default, deep, visual)"],
       "shared-browser": sharedBrowserFlag,
       "force-ask": ["boolean", "Bypass repeat-decision gate when --ask is used"],
       ...CARD_VISUAL_FLAGS,
     }, { repo: "project", need: "needs" });
     if (!p.ok) return p.res;
     if (p.f["shared-browser"] && !p.f.dispatch) return usageErr("--shared-browser requires --dispatch.", p.help);
+    if (p.f.fork && !p.f.dispatch) return usageErr("--fork requires --dispatch.", p.help);
+    if ((p.f["same-model"] || p.f.tier) && !p.f.fork) return usageErr("--same-model and --tier require --fork.", p.help);
+    if (p.f["same-model"] && p.f.tier) return usageErr("Use either --same-model or --tier, not both.", p.help);
+    const tier = typeof p.f.tier === "string" ? p.f.tier.trim() : undefined;
+    if (tier && !["background", "quick", "default", "deep", "visual"].includes(tier)) return usageErr(`Invalid --tier '${tier}' (valid: background, quick, default, deep, visual).`, p.help);
     if (p.f.ask && p.f.dispatch) return usageErr("Use either --ask or --dispatch, not both.", p.help);
     const blocks = p.f.blocks as string[] | undefined;
     if (blocks?.length && p.f.dispatch) return usageErr("Cannot combine --blocks with --dispatch.", p.help);
@@ -323,6 +347,9 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       openui: visualParsed.value,
       ask: Boolean(p.f.ask),
       dispatch: Boolean(p.f.dispatch),
+      fork: Boolean(p.f.fork),
+      sameModel: Boolean(p.f["same-model"]),
+      tier,
       sharedBrowser: Boolean(p.f["shared-browser"]),
       forceAsk: Boolean(p.f["force-ask"]),
     });
@@ -356,6 +383,9 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   if (sub === "dispatch") {
     const p = parseCardCmd(args, `${bin} card dispatch <card_id> [--body "..."] [--project <id>] [--from-chat] [flags]`, "Dispatch a worker on an existing card (snapshots its approved visual plan and selections).", {
       body: ["string", "Short worker brief: locked decisions, review overrides and ## Out of scope"],
+      fork: ["boolean", "Fork First Mate's live session context into the dispatched worker (preserves prefix cache)"],
+      "same-model": ["boolean", "With --fork, inherit First Mate's exact model instead of normal crew/background tier routing"],
+      tier: ["string", "With --fork, force a specific routing tier (background, quick, default, deep, visual)"],
       "shared-browser": sharedBrowserFlag,
       "from-chat": fromChatFlag,
       title: ["string", "Updated short title"],
@@ -365,6 +395,10 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     }, { repo: "project", need: "needs" });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
+    if ((p.f["same-model"] || p.f.tier) && !p.f.fork) return usageErr("--same-model and --tier require --fork.", p.help);
+    if (p.f["same-model"] && p.f.tier) return usageErr("Use either --same-model or --tier, not both.", p.help);
+    const tier = typeof p.f.tier === "string" ? p.f.tier.trim() : undefined;
+    if (tier && !["background", "quick", "default", "deep", "visual"].includes(tier)) return usageErr(`Invalid --tier '${tier}' (valid: background, quick, default, deep, visual).`, p.help);
     const reply = await backend.dispatchCard(principal, {
       sharedBrowser: Boolean(p.f["shared-browser"]),
       fromChat: Boolean(p.f["from-chat"]),
@@ -374,6 +408,9 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       project: p.f.project as string | undefined,
       branchFrom: p.f["branch-from"] as string | undefined,
       needs: p.f.needs as string[] | undefined,
+      fork: Boolean(p.f.fork),
+      sameModel: Boolean(p.f["same-model"]),
+      tier,
     });
     return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message), `Run \`${bin} status\` to list configured projects`) : cardResult(reply);
   }
@@ -465,12 +502,62 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   return usageErr(`unknown card subcommand '${sub}' (valid: create, update, dispatch, ask, return, attach, close, cancel, list, get, needs, initiative)`, cardHelp);
 }
 
+async function runMateForkAxi(backend: AxiBackend, bin: string, rest: readonly string[]): Promise<AxiResult> {
+  const forkHelp = `usage: ${bin} fork <create|list|finish|promote> [flags]\ndescription: Manage interactive session forks\nsubcommands:\n  create | list | finish <fork_id> | promote <fork_id>`;
+  const [sub, ...args] = rest;
+  if (!sub || sub === "--help" || sub === "-h" || sub === "help") return ok(forkHelp);
+  if (sub === "list" || sub === "ls") {
+    const p = parseCmd(args, `${bin} fork list [--all]`, "List interactive session forks", { all: ["boolean", "Include archived forks"] });
+    if (!p.ok) return p.res;
+    const forks = backend.listForks?.(Boolean(p.f.all)) ?? [];
+    return ok({
+      count: `${forks.length} total`,
+      forks: forks.map((f) => ({ id: f.id, status: f.status, title: f.title, project: f.project ?? "", branch: f.branchName ?? "", ...(f.cardId ? { card: cardLabel(f.cardId) } : {}) })),
+    });
+  }
+  if (sub === "create") {
+    const p = parseCmd(args, `${bin} fork create [--title "..."] [--project <id>] [--prompt "..."]`, "Create a live interactive session fork inheriting First Mate's conversation context", {
+      title: ["string", "Optional title (auto-named from prompt or recent topic if omitted)"],
+      project: ["string", "Optional project id to provision an isolated worktree"],
+      prompt: ["string", "Optional initial message to send in the forked session"],
+    }, { repo: "project" });
+    if (!p.ok) return p.res;
+    if (!backend.createFork) return cmdErr("Session forking is unavailable.");
+    const reply = await backend.createFork({ title: p.f.title as string | undefined, project: p.f.project as string | undefined, prompt: p.f.prompt as string | undefined });
+    return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message)) : cardResult(reply);
+  }
+  if (sub === "finish") {
+    const p = parseCmd(args, `${bin} fork finish <fork_id> [--note "..."] [--wake]`, "Archive an interactive fork and hand back a concise summary to First Mate", {
+      note: ["string", "Optional closing note"],
+      wake: ["boolean", "Wake First Mate to act on the handback summary"],
+    });
+    if (!p.ok) return p.res;
+    if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one fork ID", p.help);
+    if (!backend.finishFork) return cmdErr("Session forking is unavailable.");
+    const reply = await backend.finishFork({ forkId: p.pos[0], note: p.f.note as string | undefined, wake: Boolean(p.f.wake) });
+    return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message)) : cardResult(reply);
+  }
+  if (sub === "promote") {
+    const p = parseCmd(args, `${bin} fork promote <fork_id> [--dispatch] [--body "..."]`, "Link or promote an interactive fork to a tracked Fleet card", {
+      dispatch: ["boolean", "Hand off the promoted card to an autonomous worker"],
+      body: ["string", "Optional card brief"],
+    });
+    if (!p.ok) return p.res;
+    if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one fork ID", p.help);
+    if (!backend.promoteFork) return cmdErr("Session forking is unavailable.");
+    const reply = await backend.promoteFork({ forkId: p.pos[0], dispatch: Boolean(p.f.dispatch), body: p.f.body as string | undefined });
+    return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message)) : cardResult(reply);
+  }
+  return usageErr(`unknown fork subcommand '${sub}' (valid: create, list, finish, promote)`, forkHelp);
+}
+
 async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, projects and machines\ncommands:\n  card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | trigger | models | accounts | status | skill [name [file]] | setup <action>`;
-  if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects and machines", [`Run \`${bin} card list\` or \`${bin} card <id>\` to inspect cards`, `Run \`${bin} card create --title "..." --ask\` to create a visual Plan Card`, `Run \`${bin} card dispatch <id> --project <id> --body "..."\` to start a worker`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, forks, projects and machines\ncommands:\n  card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | models | accounts | status | skill [name [file]] | setup <action>`;
+  if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects and machines", [`Run \`${bin} card list\` or \`${bin} card <id>\` to inspect cards`, `Run \`${bin} fork create [--project <id>]\` to open an interactive session fork`, `Run \`${bin} card create --title "..." --ask\` to create a visual Plan Card`, `Run \`${bin} card dispatch <id> --project <id> --body "..."\` to start a worker`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
   if (cmd === "card") return runMateCardAxi(principal, backend, bin, rest);
+  if (cmd === "fork") return runMateForkAxi(backend, bin, rest);
   if (cmd === "status") return handleStatus(backend, bin, rest);
   if (cmd === "trigger") {
     const p = parseCmd(rest, "fleet trigger add|ls|show|pause|resume|rm [id]", "Manage your watches and scheduled wakes", {
@@ -499,7 +586,22 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, project: f.project as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
     return reply.status === "failed" ? cmdErr(reply.message) : ok({ ...reply, action });
   }
-  return usageErr(`unknown command '${cmd}' (valid: card, trigger, models, accounts, status, skill, setup)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, fork, trigger, models, accounts, status, skill, setup)`, topHelp);
+}
+
+async function runForkAxi(principal: Extract<AxiPrincipal, { readonly role: "fork" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} <status|card <id>|cards|skill> [flags]\ndescription: Read-only Fleet inspection inside an interactive session fork (${principal.forkId})`;
+  if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
+  if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
+  if (cmd === "status") return handleStatus(backend, bin, rest);
+  if (cmd === "cards") return handleCardsList(backend, bin, rest, false);
+  if (cmd === "card") {
+    if (rest[0] === "list" || rest[0] === "ls") return handleCardsList(backend, bin, rest.slice(1), false);
+    if (rest[0] === "get" || rest[0] === "view") return handleCardView(backend, bin, rest.slice(1));
+    if (rest[0] && /^c-[a-z0-9]/u.test(cardKey(rest[0]))) return handleCardView(backend, bin, rest);
+    return cmdErr("Interactive forks cannot mutate Fleet cards directly. Work directly in this session and let the captain finish or promote the fork.");
+  }
+  return cmdErr(`Command '${cmd}' is restricted inside an interactive session fork. Only read-only inspection (status, cards, card <id>, skill) is available.`);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
@@ -512,5 +614,5 @@ export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args:
     const skill = skills.find((s) => s.name === args[1]), body = skill && readSkill(skill, args[2]);
     return body === undefined ? cmdErr("Skill or file not available.") : ok(body);
   }
-  return principal.role === "worker" ? runWorkerAxi(principal, backend, args) : principal.role === "dreamer" ? runDreamerAxi(principal, backend, args) : runMateAxi(principal, backend, args);
+  return principal.role === "worker" ? runWorkerAxi(principal, backend, args) : principal.role === "dreamer" ? runDreamerAxi(principal, backend, args) : principal.role === "fork" ? runForkAxi(principal, backend, args) : runMateAxi(principal, backend, args);
 }

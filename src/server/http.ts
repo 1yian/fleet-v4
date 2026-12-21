@@ -163,6 +163,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const config = runtime.configStore.get(), now = Date.now();
       return json({
         config, inboxNow: now, pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
+        forks: runtime.cards.listForks(),
         triggers: triggerSummaries(runtime, now), initiatives: runtime.cards.listInitiatives(), jev: runtime.decisions.getStats(),
         scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(),
         sourceSecrets: runtime.secretStore.listSourceMeta(config.sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(),
@@ -204,6 +205,55 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["DELETE", /^\/api\/chats\/(firstmate)\/messages\/([^/]+)$/u, async ({ m }) => json({ withdrawn: await runtime.withdrawChat(dec(m, 1), dec(m, 2)) })],
     ["PATCH", /^\/api\/chats\/(firstmate)\/messages\/([^/]+)\/ui-state$/u, async ({ req, m }) => { const u = runtime.updateChatMessageUiState(dec(m, 1), dec(m, 2), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {}); return u ? json({ message: u }) : notFound("Message not found"); }],
     ["POST", /^\/api\/chats\/(firstmate)\/(compact|dream)$/u, async ({ m }) => json({ message: m[2] === "compact" ? await runtime.compactMate(dec(m)) : await runtime.dreamMate(dec(m)) })],
+    ["GET", /^\/api\/forks$/u, ({ url }) => json({ forks: runtime.cards.listForks(url.searchParams.get("status") === "active" ? { status: "active" } : undefined) })],
+    ["POST", /^\/api\/forks$/u, async ({ req }) => {
+      const b = await readJson<{ title?: string; project?: string | null; prompt?: string }>(req);
+      return json({ fork: await runtime.createInteractiveFork({ title: b.title, project: b.project, prompt: b.prompt }) }, 201);
+    }],
+    ["GET", /^\/api\/forks\/([^/]+)$/u, ({ m, url }) => {
+      const fork = runtime.cards.getFork(dec(m));
+      if (!fork) return notFound("Fork not found");
+      const chatKey = `fork:${fork.id}`, history = runtime.getChatHistory(chatKey), before = url.searchParams.get("before"), from = url.searchParams.get("from");
+      const cursor = before ? history.findIndex((msg) => msg.id === before) : history.length, end = cursor < 0 ? history.length : cursor, limit = Number(url.searchParams.get("limit") ?? CHAT_PAGE_SIZE);
+      let start = limit > 0 ? Math.max(0, end - Math.ceil(limit)) : 0;
+      if (from) { const idx = history.findIndex((msg) => msg.id === from); if (idx >= 0) start = Math.min(start, idx); }
+      const messages = history.slice(start, end);
+      return json({ fork, mateId: chatKey, messages, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), seq: runtime.bus.seq, stream: runtime.getLiveStream(chatKey) });
+    }],
+    ["PATCH", /^\/api\/forks\/([^/]+)$/u, async ({ req, m }) => {
+      const b = await readJson<{ title?: string }>(req);
+      const updated = runtime.cards.updateFork(dec(m), { title: b.title });
+      return updated ? json({ fork: updated }) : notFound("Fork not found");
+    }],
+    ["GET", /^\/api\/forks\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, ({ m }) => {
+      const fork = runtime.cards.getFork(dec(m));
+      if (!fork) return notFound("Fork not found");
+      const stored = runtime.getChatHistory(`fork:${fork.id}`).some((message) => message.clientId === m[2] && message.delivery !== "failed");
+      return json({ stored });
+    }],
+    ["POST", /^\/api\/forks\/([^/]+)\/messages$/u, async ({ req, m }) => {
+      const { text, whenBusy, attachments, clientId } = await readJson<{ text?: string; attachments?: string[]; whenBusy?: "steer" | "followUp"; clientId?: string }>(req);
+      if (whenBusy !== undefined && whenBusy !== "steer" && whenBusy !== "followUp") return json({ error: "Invalid whenBusy mode" }, 400);
+      if (clientId !== undefined && !validChatClientId(clientId)) return json({ error: "Invalid chat client ID" }, 400);
+      return json({ message: await runtime.sendForkMessage(dec(m), text ?? "", whenBusy, resolveAttachments(attachments), clientId) });
+    }],
+    ["DELETE", /^\/api\/forks\/([^/]+)\/messages\/([^/]+)$/u, async ({ m }) => json({ withdrawn: await runtime.withdrawForkMessage(dec(m, 1), dec(m, 2)) })],
+    ["PATCH", /^\/api\/forks\/([^/]+)\/messages\/([^/]+)\/ui-state$/u, async ({ req, m }) => {
+      const fork = runtime.cards.getFork(dec(m, 1));
+      if (!fork) return notFound("Fork not found");
+      const u = runtime.updateChatMessageUiState(`fork:${fork.id}`, dec(m, 2), (await readJson<{ patch?: Record<string, unknown> }>(req)).patch ?? {});
+      return u ? json({ message: u }) : notFound("Message not found");
+    }],
+    ["POST", /^\/api\/forks\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopFork(dec(m)); return json({ ok: true }); }],
+    ["POST", /^\/api\/forks\/([^/]+)\/compact$/u, async ({ m }) => json({ message: await runtime.compactFork(dec(m)) })],
+    ["POST", /^\/api\/forks\/([^/]+)\/finish$/u, async ({ req, m }) => {
+      const b = await readJson<{ note?: string; wakeFirstMate?: boolean; skipSummary?: boolean }>(req).catch(() => ({} as { note?: string; wakeFirstMate?: boolean; skipSummary?: boolean }));
+      return json(await runtime.finishInteractiveFork(dec(m), b));
+    }],
+    ["POST", /^\/api\/forks\/([^/]+)\/promote$/u, async ({ req, m }) => {
+      const b = await readJson<{ dispatch?: boolean; body?: string }>(req).catch(() => ({} as { dispatch?: boolean; body?: string }));
+      return json(await runtime.promoteForkToCard(dec(m), b), 201);
+    }],
     ["GET", /^\/api\/cards$/u, ({ url }) => url.searchParams.has("mate") ? mateRejected() : json({ cards: runtime.cards.list({ holder: url.searchParams.get("holder") ?? undefined }) })],
     ["POST", /^\/api\/cards$/u, async ({ req }) => { const b = await readJson<Parameters<FleetRuntime["dispatchCard"]>[0] & { mate?: string }>(req); if (b.mate !== undefined) return mateRejected(); return json({ card: await runtime.dispatchCard({ ...b, createdBy: "captain" }) }, 201); }],
     ["GET", /^\/api\/initiatives$/u, ({ url }) => url.searchParams.has("mate") ? mateRejected() : json({ initiatives: runtime.cards.listInitiatives() })],

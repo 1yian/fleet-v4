@@ -7,8 +7,8 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   CardPlanSnapshotSchema, CardUiPayloadSchema, EventBus, formatReportLine, latestWorkerReport, REPORT_EFFECTS, reportIsTerminal,
-  type BoardEvent, type Card, type CardAttachment, type CardPlanSnapshot, type CardState, type CardUiPayload,
-  type DeployWatch, type Entry, type EntryKind, type FleetPulse, type InboxRowIcon, type Initiative, type RecordedReport, type WakeLogRecord, type WorkerReport, type WorkerStatus,
+  type BoardEvent, type Card, type CardAttachment, type CardForkMeta, type CardPlanSnapshot, type CardState, type CardUiPayload,
+  type DeployWatch, type Entry, type EntryKind, type FleetPulse, type InboxRowIcon, type Initiative, type RecordedReport, type SessionFork, type SessionForkStatus, type WakeLogRecord, type WorkerReport, type WorkerStatus,
 } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -27,6 +27,10 @@ export const WORKER_ACTIVE_LEASE_MS = 3 * 60_000, WORKER_TOOL_LEASE_MS = 15 * 60
 
 interface CreateCardInput {
   readonly sharedBrowser?: boolean;
+  readonly conversationId?: string | null;
+  readonly worktreePath?: string | null;
+  readonly branchName?: string | null;
+  readonly forkMeta?: CardForkMeta | null;
   readonly initiativeSource?: Card["initiativeSource"]; readonly id?: string; readonly initiativeId?: string | null;
   readonly branchFrom?: string | null; readonly mate: string; readonly title: string; readonly searchDescription?: string; readonly body: string;
   readonly state?: CardState; readonly holder?: string; readonly project?: string | null; readonly host?: string | null;
@@ -58,7 +62,14 @@ CREATE TABLE IF NOT EXISTS mate_inbox (seq INTEGER PRIMARY KEY, mate TEXT NOT NU
 CREATE INDEX IF NOT EXISTS idx_mate_inbox ON mate_inbox(mate, seq);
 CREATE TABLE IF NOT EXISTS wake_log (id INTEGER PRIMARY KEY AUTOINCREMENT, mate TEXT NOT NULL, batch_id INTEGER NOT NULL, notes_json TEXT NOT NULL, delivered_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_wake_log_delivered ON wake_log(delivered_at DESC);
-CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);`;
+CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, card_id TEXT, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS session_forks (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, parent_conv_id TEXT NOT NULL, fork_at INTEGER NOT NULL,
+  conversation_id TEXT NOT NULL, optchat_scope TEXT NOT NULL, project TEXT, host TEXT, worktree_path TEXT,
+  branch_name TEXT, card_id TEXT, status TEXT NOT NULL DEFAULT 'active', handback_summary TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_forks_status ON session_forks(status, updated_at DESC);`;
 
 const CARD_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM entries e WHERE e.card_id = c.id) AS entry_count FROM cards c";
 const NEEDS_MET = "NOT EXISTS (SELECT 1 FROM json_each(c.needs_json) n LEFT JOIN cards dep ON dep.id = n.value WHERE dep.state IS NOT 'done' AND dep.watch_json IS NULL)";
@@ -112,6 +123,7 @@ export class CardStore {
     addCol("cards", "captain_msg_id", "INTEGER");
     addCol("cards", "repeat_targets_json", "TEXT");
     addCol("cards", "plan_json", "TEXT");
+    addCol("cards", "fork_meta_json", "TEXT");
     addCol("entries", "repeat_question_json", "TEXT");
     addCol("entries", "pending_decision_delivery", "INTEGER");
     addCol("entries", "decision_state_json", "TEXT");
@@ -388,8 +400,8 @@ export class CardStore {
       const by = input.createdBy ?? input.mate;
       if (state === "held" && holder === "captain" && by !== "firstmate" && by !== "captain") throw new Error("Only First Mate may emit to the captain.");
       const title = input.title.trim() || "Untitled card", searchDescription = (input.searchDescription ?? input.body.slice(0, 140)).trim().slice(0, 140);
-      this.db.query(`INSERT INTO cards (merge_approval, shared_browser, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
-        .run(input.sharedBrowser ? 1 : 0, id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.cardUi || (state === "held" && holder === "captain") ? uiJson(input.cardUi ?? undefined) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, by, input.kindSource ?? null, now, now);
+      this.db.query(`INSERT INTO cards (merge_approval, shared_browser, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, conversation_id, worktree_path, branch_name, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, fork_meta_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(input.sharedBrowser ? 1 : 0, id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.conversationId ?? null, input.worktreePath ?? null, input.branchName ?? null, input.cardUi || (state === "held" && holder === "captain") ? uiJson(input.cardUi ?? undefined) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, input.forkMeta ? JSON.stringify(input.forkMeta) : null, by, input.kindSource ?? null, now, now);
       const card = this.get(id)!;
       this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${cardLabel(card.id)} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
       return card;
@@ -506,6 +518,8 @@ export class CardStore {
       if (opts.branchFrom !== undefined) cols.branch_from = opts.branchFrom;
       if (opts.captainMsgId !== undefined && opts.captainMsgId !== null) cols.captain_msg_id = opts.captainMsgId;
       if (opts.snapshotPlan) cols.plan_json = JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan));
+      if (opts.conversationId !== undefined) cols.conversation_id = opts.conversationId;
+      if (opts.forkMeta !== undefined) cols.fork_meta_json = opts.forkMeta ? JSON.stringify(opts.forkMeta) : null;
       const updated = this.patchCard(id, cols)!;
       this.emit(nextState === "queued" ? "card.queued" : "card.updated", id, { card: updated });
       return updated;
@@ -1006,12 +1020,88 @@ export class CardStore {
 
   recentEvents = (limit = 50): BoardEvent[] => (this.db.query("SELECT * FROM events ORDER BY seq DESC LIMIT ?").all(limit) as Row[]).map((r) => ({ seq: r.seq as number, type: r.type as string, cardId: r.card_id as string | null, payload: parseJson<Record<string, unknown>>(r.payload_json, {}), createdAt: r.created_at as number }));
 
+  private mapFork(r: Row): SessionFork {
+    return {
+      id: r.id as string,
+      title: r.title as string,
+      parentConvId: r.parent_conv_id as string,
+      forkAt: r.fork_at as number,
+      conversationId: r.conversation_id as string,
+      optchatScope: r.optchat_scope as string,
+      project: (r.project as string | null) ?? null,
+      host: (r.host as string | null) ?? null,
+      worktreePath: (r.worktree_path as string | null) ?? null,
+      branchName: (r.branch_name as string | null) ?? null,
+      cardId: (r.card_id as string | null) ?? null,
+      status: r.status === "archived" ? "archived" : "active",
+      handbackSummary: (r.handback_summary as string) ?? "",
+      createdAt: r.created_at as number,
+      updatedAt: r.updated_at as number,
+    };
+  }
+
+  createFork(input: {
+    readonly id?: string; readonly title: string; readonly parentConvId: string; readonly forkAt: number;
+    readonly conversationId: string; readonly optchatScope?: string; readonly project?: string | null;
+    readonly host?: string | null; readonly worktreePath?: string | null; readonly branchName?: string | null; readonly cardId?: string | null;
+  }): SessionFork {
+    return this.db.transaction(() => {
+      const now = Date.now(), count = (this.db.query("SELECT COUNT(*) as c FROM session_forks").get() as { c: number } | null)?.c ?? 0;
+      const candidate = input.id?.trim() || `f-${count + 1}`;
+      const id = this.db.query("SELECT 1 FROM session_forks WHERE id = ?").get(candidate) ? `f-${now.toString(36)}-${randomUUID().slice(0, 4)}` : candidate;
+      const optchatScope = input.optchatScope ?? `fork-${id}`;
+      const title = input.title.trim().slice(0, 80) || "Session fork";
+      this.db.query(`INSERT INTO session_forks (id, title, parent_conv_id, fork_at, conversation_id, optchat_scope, project, host, worktree_path, branch_name, card_id, status, handback_summary, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '', ?, ?)`)
+        .run(id, title, input.parentConvId, input.forkAt, input.conversationId, optchatScope, input.project ?? null, input.host ?? null, input.worktreePath ?? null, input.branchName ?? null, input.cardId ?? null, now, now);
+      const fork = this.getFork(id)!;
+      this.bus.publish("fork.created", { forkId: fork.id, fork });
+      return fork;
+    })();
+  }
+
+  getFork = (id: string): SessionFork | null => {
+    const r = this.db.query("SELECT * FROM session_forks WHERE id = ?").get(id) as Row | null;
+    return r ? this.mapFork(r) : null;
+  };
+
+  listForks(filter?: { readonly status?: SessionForkStatus }): SessionFork[] {
+    const sql = filter?.status ? "SELECT * FROM session_forks WHERE status = ? ORDER BY updated_at DESC, id DESC" : "SELECT * FROM session_forks ORDER BY updated_at DESC, id DESC";
+    const rows = (filter?.status ? this.db.query(sql).all(filter.status) : this.db.query(sql).all()) as Row[];
+    return rows.map((r) => this.mapFork(r));
+  }
+
+  updateFork(id: string, patch: {
+    readonly title?: string; readonly project?: string | null; readonly host?: string | null;
+    readonly worktreePath?: string | null; readonly branchName?: string | null; readonly cardId?: string | null;
+    readonly status?: SessionForkStatus; readonly handbackSummary?: string;
+  }): SessionFork | null {
+    return this.db.transaction(() => {
+      const existing = this.getFork(id);
+      if (!existing) return null;
+      const cols: Record<string, string | number | null> = {};
+      if (patch.title !== undefined) cols.title = patch.title.trim().slice(0, 80) || existing.title;
+      if (patch.project !== undefined) cols.project = patch.project;
+      if (patch.host !== undefined) cols.host = patch.host;
+      if (patch.worktreePath !== undefined) cols.worktree_path = patch.worktreePath;
+      if (patch.branchName !== undefined) cols.branch_name = patch.branchName;
+      if (patch.cardId !== undefined) cols.card_id = patch.cardId;
+      if (patch.status !== undefined) cols.status = patch.status;
+      if (patch.handbackSummary !== undefined) cols.handback_summary = patch.handbackSummary;
+      const entries = Object.entries(cols);
+      this.db.query(`UPDATE session_forks SET ${[...entries.map(([k]) => `${k} = ?`), "updated_at = MAX(?, updated_at + 1)"].join(", ")} WHERE id = ?`).run(...entries.map(([, v]) => v), Date.now(), id);
+      const updated = this.getFork(id)!;
+      this.bus.publish("fork.updated", { forkId: updated.id, fork: updated });
+      return updated;
+    })();
+  }
+
   private mapCard(r: Row): Card {
     const rawWs = r.worker_status as string | null;
     const workerStatus: WorkerStatus = rawWs === "working" || rawWs === "in-review" || rawWs === "ready-to-merge" ? rawWs : null;
     return {
       id: r.id as string, initiativeId: (r.initiative_id as string | null) ?? null, initiativeSource: r.initiative_source === "manual" ? "manual" : "auto",
       sharedBrowser: Boolean(r.shared_browser),
+      forkMeta: parseJson<CardForkMeta | null>(r.fork_meta_json, null),
       branchFrom: (r.branch_from as string | null) ?? null, mate: r.mate as string, title: r.title as string, searchDescription: (r.search_description as string) ?? "",
       body: (r.body as string) ?? "", state: r.state as CardState, holder: r.holder as string, project: (r.project as string | null) ?? null,
       host: (r.host as string | null) ?? null, needs: parseJson<string[]>(r.needs_json, []), conversationId: (r.conversation_id as string | null) ?? null,

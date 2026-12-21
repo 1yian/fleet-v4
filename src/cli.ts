@@ -20,7 +20,7 @@ async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
   } catch { process.stdout.write(`error: Fleet daemon unreachable at ${apiUrl}\nhelp: Start Fleet with \`fleet daemon start\` or \`fleet up\`\n`); return 1; }
 }
 
-const AXI_COMMANDS = new Set(["trigger", "models", "card", "setup", "status"]);
+const AXI_COMMANDS = new Set(["trigger", "models", "card", "fork", "setup", "status"]);
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);

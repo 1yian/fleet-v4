@@ -2,7 +2,7 @@ import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { Fragment, memo, createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAui, useExternalStoreRuntime, type AppendMessage, type QueueItemState, type ThreadMessageLike } from "@assistant-ui/react";
 import { useStickToBottom } from "use-stick-to-bottom";
-import { ArrowDown, ChevronRight, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
+import { ArrowDown, ChevronRight, GitFork, SlidersHorizontal, Terminal, Wrench } from "lucide-react";
 import { serverNow, useMateStream } from "../liveStream.ts";
 import { api, newChatClientId, UnconfirmedChatSend } from "../api.ts";
 import { attachedText, displayText, type Attachment } from "../../../src/attachments.ts";
@@ -23,7 +23,7 @@ import { browserHandoffMessageId, chatCopyText as msgCopyText, isBackgroundMessa
 
 interface ChatProps {
   mateId: string; mateName: string; messages: ChatMessage[]; cards?: CardSnapshot[]; hasEarlier?: boolean; historyHead?: string; onEarlier?: (mateId: string) => Promise<void>;
-  streamKey?: string; liveStream?: LiveStreamState; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; worker?: boolean; onStop?: () => void;
+  streamKey?: string; liveStream?: LiveStreamState; composerLabel?: string; composerKey?: `chat:${string}` | `card:${string}`; worker?: boolean; onStop?: () => void; onWithdraw?: (id: string) => void; onFork?: () => void;
   header?: (scrolled: boolean) => ReactNode; emptyState?: ReactNode; inlineItems?: DecisionRow[];
   diagnostics?: DiagnosticsReport; diagnosticsStale?: boolean; projectCount?: number; machineCount?: number;
   onSend?: (text: string, attachments?: string[], clientId?: string) => Promise<void>;
@@ -230,6 +230,19 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
   const enter = animate ? "fleet-msg-enter" : "";
   const drawer = <ActivityDrawer background={background} trace={msg} choiceId={worker ? undefined : msg.id} mateName={mateName} />;
   if (msg.role === "system") {
+    if (msg.forkHandback) {
+      const hb = msg.forkHandback;
+      return <>{drawer}<article data-fork-handback={hb.forkId} className={`rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5 text-[13.5px] shadow-[var(--shadow-card)] ${enter}`}>
+        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]"><GitFork className="h-3.5 w-3.5" aria-hidden />Fork handed back</span>
+          <span aria-hidden className="opacity-50">·</span>
+          <span className="font-medium text-[var(--text-primary)]">{hb.title}</span>
+          {hb.project && <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px]">{hb.project}{hb.branchName ? ` · ${hb.branchName}` : ""}</span>}
+          {hb.cardId && onOpenCard && <button type="button" onClick={() => onOpenCard(hb.cardId!)} className="rounded-full border border-[var(--border-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer">{cardLabel(hb.cardId)}</button>}
+        </div>
+        <MarkdownProse text={msg.text} />
+      </article></>;
+    }
     return <>{drawer}<div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{displayCardRefs(msg.text)}</span></button></div></>;
   }
   if (msg.role === "user") {
@@ -531,7 +544,7 @@ export function ChatView(p: ChatProps) {
     queue: {
       items: queueItems("followUp"), steerItems: queueItems("steer"),
       enqueue: dispatch, steer: dispatch,
-      move: () => {}, edit: () => {}, remove: (id) => { if (onSend) void api.withdrawChat(mateId, id); },
+      move: () => {}, edit: () => {}, remove: (id) => { if (onSend) { if (p.onWithdraw) p.onWithdraw(id); else void api.withdrawChat(mateId, id); } },
     },
     onCancel: async () => stopChat?.(),
   });
@@ -543,10 +556,11 @@ export function ChatView(p: ChatProps) {
           <SidebarOpenButton />
           <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] truncate">{p.mateName}</h1>
         </div>
-        {isFirstMate && p.onOpenSettings && (
-          <div className="flex shrink-0 items-center">
-            {issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings!("general")} aria-label={issueLabel} title={issueLabel} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issueLabel}</span></button>}
-            <button type="button" onClick={() => p.onOpenSettings!("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>
+        {isFirstMate && (p.onOpenSettings || p.onFork) && (
+          <div className="flex shrink-0 items-center gap-1">
+            {p.onOpenSettings && issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings!("general")} aria-label={issueLabel} title={issueLabel} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issueLabel}</span></button>}
+            {p.onFork && <button type="button" onClick={p.onFork} title="Fork session into parallel 1-on-1 chat" aria-label="Fork session" className="fleet-press inline-flex size-9 @min-[28rem]:h-8 @min-[28rem]:w-auto items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] @min-[28rem]:px-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer"><GitFork aria-hidden="true" className="size-3.5" /><span className="hidden @min-[28rem]:inline">Fork</span></button>}
+            {p.onOpenSettings && <button type="button" onClick={() => p.onOpenSettings!("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>}
           </div>
         )}
       </header>

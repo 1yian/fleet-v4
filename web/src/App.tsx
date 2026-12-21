@@ -4,11 +4,12 @@ import { Menu, Search } from "lucide-react";
 import { api, HttpError } from "./api.ts";
 import { useMobileDrawer } from "./useMobileDrawer.ts";
 import { DeferringCards } from "./deferralLock.ts";
-import type { BootstrapPayload, Card, ChatMessage, DecisionCard, DiagnosticsCheck, DiagnosticsReport, FleetPulse, Initiative, LiveBusEvent, LiveStreamState } from "./types.ts";
+import type { BootstrapPayload, Card, ChatMessage, DecisionCard, DiagnosticsCheck, DiagnosticsReport, FleetPulse, Initiative, LiveBusEvent, LiveStreamState, SessionFork } from "./types.ts";
 import { DesktopSidebar, Sidebar, type NavView } from "./components/Sidebar.tsx";
 import { ProjectView } from "./components/WorkspaceViews.tsx";
 import { useNavigationPrefs } from "./components/MateTree.tsx";
 import { ChatView } from "./components/ChatView.tsx";
+import { ForkSessionDialog, ForkView } from "./components/ForkView.tsx";
 import { InboxView } from "./components/InboxView.tsx";
 import { RoutinesView } from "./components/RoutinesView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
@@ -33,6 +34,8 @@ type BoardData = BootstrapPayload & { routinesClockOffset: number };
 function patchBoard(data: BoardData, event: LiveBusEvent & { pulse?: FleetPulse }): BoardData {
   const init = event.data.initiative as Initiative | undefined;
   if (event.type === "initiative.updated" && init) return { ...data, initiatives: upsert(data.initiatives, init) };
+  const fork = event.data.fork as SessionFork | undefined;
+  if ((event.type === "fork.created" || event.type === "fork.updated") && fork) return { ...data, forks: upsert(data.forks, fork) };
   const card = event.data.card as Card | undefined;
   if (!card || data.cards.some((c) => c.id === card.id && c.updatedAt > card.updatedAt)) return data;
   return { ...data, cards: upsert(data.cards, card), pulse: event.pulse ?? data.pulse, inboxNow: Math.max(data.inboxNow, event.ts) };
@@ -49,6 +52,7 @@ export function App() {
   const [view, setView] = useState<NavView>(() => linkedView() ?? { kind: "chat", mateId: "firstmate" });
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("fleet-theme") === "light" ? "light" : "dark"));
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [forkDialogOpen, setForkDialogOpen] = useState(false);
   const sidebarToggle = useSidebarToggle(theme);
   const { toggle: toggleSidebar } = sidebarToggle;
   const mobile = useMobileDrawer(), { close: closeMobileNav, closeImmediately: closeMobileNavImmediately } = mobile;
@@ -97,7 +101,7 @@ export function App() {
       let retried = false, res;
       for (;;) {
         const from = oldest.current[mateId];
-        try { res = await api.getChat(mateId, from ? { from } : {}); }
+        try { res = mateId.startsWith("fork:") ? await api.getFork(mateId.slice(5), from ? { from } : {}) : await api.getChat(mateId, from ? { from } : {}); }
         catch (error) {
           if (retried || (error instanceof HttpError && error.status < 500) || gen !== generation.current || request !== chatRequests.current[mateId]) throw error;
           retried = true;
@@ -137,7 +141,7 @@ export function App() {
   useEffect(() => { void refreshBootstrap(); }, [refreshBootstrap]);
   const loadEarlier = useCallback(async (mateId: string) => {
     const before = oldest.current[mateId], gen = generation.current; if (!before) return;
-    const res = await api.getChat(mateId, { before });
+    const res = mateId.startsWith("fork:") ? await api.getFork(mateId.slice(5), { before }) : await api.getChat(mateId, { before });
     if (gen !== generation.current || before !== oldest.current[mateId]) throw new Error("History changed while loading earlier messages.");
     if (res.reset) { if (!await loadMateChat(mateId)) throw new Error("History changed while loading earlier messages."); return; }
     if (res.messages[0]) oldest.current[mateId] = res.messages[0].id;
@@ -145,10 +149,11 @@ export function App() {
     setChatHistory((p) => ({ ...p, [mateId]: { messages: [...res.messages.filter((m) => !p[mateId]?.messages.some((row) => row.id === m.id)), ...(p[mateId]?.messages ?? [])] } }));
   }, [loadMateChat]);
   useEffect(() => {
-    if (view.kind !== "chat") return;
-    if (generation.current) { void loadMateChat(view.mateId); return; }
+    const chatKey = view.kind === "chat" ? view.mateId : view.kind === "fork" ? `fork:${view.forkId}` : null;
+    if (!chatKey) return;
+    if (generation.current) { void loadMateChat(chatKey); return; }
     const fallback = window.setTimeout(() => {
-      if (!generation.current && !chatRequests.current[view.mateId] && snapshotGen.current[view.mateId] === undefined) void loadMateChat(view.mateId);
+      if (!generation.current && !chatRequests.current[chatKey] && snapshotGen.current[chatKey] === undefined) void loadMateChat(chatKey);
     }, 500);
     return () => window.clearTimeout(fallback);
   }, [view, loadMateChat]);
@@ -197,7 +202,7 @@ export function App() {
           return;
         }
         if (parsed.type === "chat.ui_state") { void loadMateChat(String(parsed.data["mateId"] ?? "firstmate")); return; }
-        if (parsed.data["card"] || parsed.type === "initiative.updated") {
+        if (parsed.data["card"] || parsed.data["fork"] || parsed.type === "initiative.updated") {
           patches.current?.push(parsed); setData((prev) => prev && patchBoard(prev, parsed)); setBoardUpdatedAt(Date.now());
           if (activeView.current.kind === "card") setRefreshTick((t) => t + 1);
           return;
@@ -214,6 +219,7 @@ export function App() {
       generation.current++; appliedSeq.current = {}; streamBaseline.current = {}; fallbackOrder.current = {};
       if (opened) schedule();
       if (activeView.current.kind === "chat") void loadMateChat(activeView.current.mateId);
+      else if (activeView.current.kind === "fork") void loadMateChat(`fork:${activeView.current.forkId}`);
       opened = true;
     };
     es.addEventListener("fleet", onMsg as EventListener);
@@ -224,7 +230,9 @@ export function App() {
 
   const handleSendChat = async (mateId: string, text: string, attachments?: string[], clientId?: string): Promise<void> => {
     try {
-      const sent = (await api.sendChat(mateId, text, "steer", attachments, clientId))?.message;
+      const sent = (mateId.startsWith("fork:")
+        ? await api.sendForkMessage(mateId.slice(5), text, "steer", attachments, clientId)
+        : await api.sendChat(mateId, text, "steer", attachments, clientId))?.message;
       if (sent) {
         setChatHistory((prev) => {
           const t = prev[mateId];
@@ -277,10 +285,11 @@ export function App() {
   const held = data.cards.filter((c): c is DecisionCard => "body" in c && c.state === "held" && c.holder === "captain");
   const inbox = held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= data.inboxNow), snoozed = held.filter((c) => c.snoozeUntil && c.snoozeUntil > data.inboxNow);
   const sharedSidebarProps = {
-    view, onSelect: selectView, pulse: data.pulse, cards: data.cards,
+    view, onSelect: selectView, pulse: data.pulse, cards: data.cards, forks: data.forks ?? [],
     repos: data.config.repos, hosts: data.config.hosts, navigationPrefs, diagnostics, diagnosticsStale: diagnosticsCheck !== "current", theme,
     onToggleTheme: toggleTheme,
   };
+  const activeFork = view.kind === "fork" ? (data.forks ?? []).find((f) => f.id === view.forkId) : undefined;
 
   return (
       <DeferringCards.Provider value={deferring}>
@@ -305,7 +314,24 @@ export function App() {
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
             <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">
-              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName="First Mate" messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={diagnostics} diagnosticsStale={diagnosticsCheck !== "current"} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={async () => { await Promise.all([refreshBootstrap(), loadMateChat(activeMateId)]); }} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} />}
+              {view.kind === "chat" && <ChatView key={`chat-${activeMateId}`} mateId={activeMateId} mateName="First Mate" messages={chatHistory[activeMateId]?.messages ?? []} hasEarlier={hasEarlier[activeMateId]} onEarlier={loadEarlier} cards={data.cards} diagnostics={diagnostics} diagnosticsStale={diagnosticsCheck !== "current"} projectCount={data.config.repos.length} machineCount={data.config.hosts.length} onSend={(text, attachments, clientId) => handleSendChat(activeMateId, text, attachments, clientId)} onChatUiState={patchChatUi} onCardRefresh={async () => { await Promise.all([refreshBootstrap(), loadMateChat(activeMateId)]); }} onSnoozeCard={handleSnoozeCard} onUnsnoozeCard={handleUnsnoozeCard} onCardUiState={handleCardUiState} onOpenCard={openCard} onFork={() => setForkDialogOpen(true)} onOpenSettings={(tab) => selectView({ kind: "settings", tab: tab ?? "general" })} />}
+              {view.kind === "fork" && activeFork && (
+                <ForkView
+                  key={`fork-${activeFork.id}`}
+                  fork={activeFork}
+                  repos={data.config.repos}
+                  messages={chatHistory[`fork:${activeFork.id}`]?.messages ?? []}
+                  hasEarlier={hasEarlier[`fork:${activeFork.id}`]}
+                  onEarlier={() => loadEarlier(`fork:${activeFork.id}`)}
+                  onSend={(text, attachments, clientId) => handleSendChat(`fork:${activeFork.id}`, text, attachments, clientId)}
+                  onStop={() => { void api.stopFork(activeFork.id); }}
+                  onWithdraw={(id) => { void api.withdrawForkMessage(activeFork.id, id); }}
+                  onChatUiState={async (msgId, patch) => { await api.patchForkUiState(activeFork.id, msgId, patch); }}
+                  onBack={returnHome}
+                  onOpenCard={openCard}
+                  onRefresh={async () => { await Promise.all([refreshBootstrap(), loadMateChat(`fork:${activeFork.id}`), loadMateChat("firstmate")]); }}
+                />
+              )}
               {view.kind === "project" && <ProjectView key={view.projectId} id={view.projectId} config={data.config} cards={data.cards} secrets={data.secrets} onSelect={selectView} />}
               {view.kind === "inbox" && <InboxView inbox={inbox} snoozed={snoozed} updatedAt={boardUpdatedAt} refreshFailed={boardRefreshFailed} onRefresh={refreshBootstrap} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onOpenCard={openCard} />}
               {view.kind === "browser" && <Suspense fallback={null}><BrowserView /></Suspense>}
@@ -315,7 +341,18 @@ export function App() {
             </div>
           </main>
           {sidebarToggle.overlay}
-          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} repos={data.config.repos} cards={data.cards} theme={theme} onSelect={selectView} onToggleTheme={toggleTheme} />
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} repos={data.config.repos} cards={data.cards} forks={data.forks ?? []} theme={theme} onSelect={selectView} onOpenForkDialog={() => setForkDialogOpen(true)} onToggleTheme={toggleTheme} />
+          <ForkSessionDialog
+            open={forkDialogOpen}
+            repos={data.config.repos}
+            onClose={() => setForkDialogOpen(false)}
+            onCreated={(fork) => {
+              setData((prev) => prev ? { ...prev, forks: upsert(prev.forks ?? [], fork) } : prev);
+              selectView({ kind: "fork", forkId: fork.id });
+              void loadMateChat(`fork:${fork.id}`);
+              void refreshBootstrap();
+            }}
+          />
         </div>
       </SidebarToggleContext.Provider>
       </DeferringCards.Provider>

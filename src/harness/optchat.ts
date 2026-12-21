@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -426,6 +426,23 @@ export class OptChatManager {
       this.memories.set(safe, mem);
     }
     return mem;
+  }
+
+  cloneScope(fromMateId: string, toMateId: string): void {
+    const safeFrom = fromMateId.replaceAll(/[^A-Za-z0-9_-]/gu, "_");
+    const safeTo = toMateId.replaceAll(/[^A-Za-z0-9_-]/gu, "_");
+    if (safeFrom === safeTo) return;
+    const fromDir = join(this.rootDir, safeFrom), toDir = join(this.rootDir, safeTo);
+    mkdirSync(toDir, { recursive: true });
+    for (const file of ["log.jsonl", "tree.jsonl", "view.json"]) {
+      const src = join(fromDir, file);
+      if (existsSync(src)) copyFileSync(src, join(toDir, file));
+    }
+    const existing = this.memories.get(safeTo);
+    if (existing) {
+      void existing.close();
+      this.memories.delete(safeTo);
+    }
   }
 
   append(mateId: string, kind: OptChatKind, text: string, date?: string): OptChatEntry { return this.memory(mateId).append(kind, text, date); }

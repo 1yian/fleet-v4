@@ -1,4 +1,4 @@
-import type { AccountStatus, BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SourceConfig } from "./types.ts";
+import type { AccountStatus, BootstrapPayload, VisualAnnotation, CaptainAnswer, Card, ChatMessage, DiagnosticsReport, DiscoveredRepo, DreamerCheckpoint, EntryRecord, HostConfig, HostProbeResult, Initiative, LiveStreamState, MemoryScope, RepoConfig, SecretMeta, SessionFork, SourceConfig } from "./types.ts";
 
 export class HttpError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -63,6 +63,16 @@ export const api = {
   withdrawChat: (mateId: string, id: string) => send("DELETE", `/api/chats/${enc(mateId)}/messages/${enc(id)}`),
   sendChat: (mateId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[], clientId?: string) => sendChatMessage<{ message: ChatMessage }>(`/api/chats/${enc(mateId)}/messages`, { text, whenBusy, attachments }, clientId),
   patchChatUiState: (mateId: string, messageId: string, patch: Record<string, unknown>) => send<{ message: ChatMessage }>("PATCH", `/api/chats/${enc(mateId)}/messages/${enc(messageId)}/ui-state`, { patch }),
+  createFork: (input: { title?: string; project?: string | null; prompt?: string }) => send<{ fork: SessionFork }>("POST", "/api/forks", input),
+  getFork: (forkId: string, page: { before?: string; from?: string } = {}) => req<{ fork: SessionFork; mateId: string; messages: ChatMessage[]; hasEarlier: boolean; reset?: boolean; serverTime: number; seq: number; stream: LiveStreamState }>(`/api/forks/${enc(forkId)}?${new URLSearchParams(page)}`),
+  renameFork: (forkId: string, title: string) => send<{ fork: SessionFork }>("PATCH", `/api/forks/${enc(forkId)}`, { title }),
+  sendForkMessage: (forkId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[], clientId?: string) => sendChatMessage<{ message: ChatMessage }>(`/api/forks/${enc(forkId)}/messages`, { text, whenBusy, attachments }, clientId),
+  stopFork: (forkId: string) => send("POST", `/api/forks/${enc(forkId)}/stop`),
+  withdrawForkMessage: (forkId: string, id: string) => send("DELETE", `/api/forks/${enc(forkId)}/messages/${enc(id)}`),
+  patchForkUiState: (forkId: string, messageId: string, patch: Record<string, unknown>) => send<{ message: ChatMessage }>("PATCH", `/api/forks/${enc(forkId)}/messages/${enc(messageId)}/ui-state`, { patch }),
+  compactFork: (forkId: string) => send<{ message: ChatMessage }>("POST", `/api/forks/${enc(forkId)}/compact`),
+  finishFork: (forkId: string, opts?: { note?: string; wakeFirstMate?: boolean; skipSummary?: boolean }) => send<{ fork: SessionFork; summary: string }>("POST", `/api/forks/${enc(forkId)}/finish`, opts ?? {}),
+  promoteFork: (forkId: string, opts?: { dispatch?: boolean; body?: string }) => send<{ fork: SessionFork; card: Card }>("POST", `/api/forks/${enc(forkId)}/promote`, opts ?? {}),
   getCardDetail: (cardId: string) => req<{ card: Card; entries: EntryRecord[]; initiative: Initiative | null; needsCards: Card[]; unblocksCards: Card[] }>(`/api/cards/${enc(cardId)}/summary`),
   getCardReview: (cardId: string, signal: AbortSignal) => req<{ promptId?: string; openui?: string; submittedState?: Record<string, unknown> }>(`/api/cards/${enc(cardId)}/summary?review=1`, { signal }),
   getWorkerLogs: (cardId: string) => req<{ workerLogs: ChatMessage[] }>(`/api/cards/${enc(cardId)}/worker-logs`),

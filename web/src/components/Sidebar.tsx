@@ -1,18 +1,18 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import { Check, Ellipsis, Globe, House, Inbox, Moon, Repeat, Search, Settings, Sun, X } from "lucide-react";
+import { Check, Ellipsis, GitFork, Globe, House, Inbox, Moon, Repeat, Search, Settings, Sun, X } from "lucide-react";
 import { cardStatus } from "../cardStatus.ts";
 import { useMateStream } from "../liveStream.ts";
-import type { CardSnapshot, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig } from "../types.ts";
+import type { CardSnapshot, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig, SessionFork } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
 import { FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
 
 export type NavView =
   | { kind: "inbox" } | { kind: "browser" } | { kind: "routines" } | { kind: "project"; projectId: string }
-  | { kind: "chat"; mateId: "firstmate" } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
+  | { kind: "chat"; mateId: "firstmate" } | { kind: "fork"; forkId: string } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
 
 interface Props {
-  view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: CardSnapshot[];
+  view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: CardSnapshot[]; forks: SessionFork[];
   repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
   diagnostics?: DiagnosticsReport; diagnosticsStale?: boolean; theme: "dark" | "light";
@@ -92,10 +92,35 @@ function HomeStatusBadge({ needsAttention, hasRunningCards }: { needsAttention: 
   return null;
 }
 
-export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigationPrefs, diagnostics, diagnosticsStale, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
+function ForkRow({ fork, active, onSelect }: { fork: SessionFork; active: boolean; onSelect: () => void }) {
+  const busy = useMateStream(`fork:${fork.id}`, (s) => !!s?.busy);
+  const subtitle = fork.project ? `${fork.project}${fork.branchName ? ` · ${fork.branchName}` : ""}` : null;
+  return (
+    <button
+      type="button"
+      data-fork-id={fork.id}
+      aria-current={active ? "page" : undefined}
+      title={[fork.title, subtitle].filter(Boolean).join(" · ")}
+      onClick={onSelect}
+      className={`fleet-press flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] cursor-pointer ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}
+    >
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <GitFork aria-hidden className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate leading-snug">{fork.title}</span>
+          {subtitle && <span className="block truncate text-[11px] font-normal leading-tight text-[var(--text-muted)]">{subtitle}</span>}
+        </span>
+      </span>
+      {busy && <StatusDot tone="ok" pulse />}
+    </button>
+  );
+}
+
+export function Sidebar({ view, onSelect, pulse, cards, forks, repos, hosts, navigationPrefs, diagnostics, diagnosticsStale, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
   const sidebarToggle = useSidebarToggleContext();
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox";
+  const activeForks = forks.filter((f) => f.status === "active");
   const needsAttention = cards.some((c) => c.holder === "firstmate" && cardStatus(c) === "held");
   const hasRunningCards = cards.some((c) => ["running", "in-review"].includes(cardStatus(c)));
   const issues = (diagnostics?.issues ?? []).filter((i) => i.severity === "error" || i.severity === "warn");
@@ -144,6 +169,22 @@ export function Sidebar({ view, onSelect, pulse, cards, repos, hosts, navigation
           {cards.some((c) => c.state === "held" && ("body" in c ? c.cardUi?.browserHandoff : c.browserHandoff)) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
         </button>
       </nav>
+
+      {activeForks.length > 0 && (
+        <div role="region" aria-label="Session forks" className="shrink-0 max-h-44 overflow-y-auto px-2.5 pb-2.5 space-y-1">
+          <div className="px-3 text-[12px] font-medium text-[var(--text-muted)]">Forks</div>
+          <div className="grid gap-0.5">
+            {activeForks.map((fork) => (
+              <ForkRow
+                key={fork.id}
+                fork={fork}
+                active={view.kind === "fork" && view.forkId === fork.id}
+                onSelect={() => onSelect({ kind: "fork", forkId: fork.id })}
+              />
+            ))}
+          </div>
+        </div>
+      )}
 
       <div data-sidebar-scroll="workspace" className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-2.5 py-1.5 space-y-1.5">
         <div className="flex items-center justify-between px-3">
