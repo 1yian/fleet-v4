@@ -74,7 +74,7 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
       <div className="p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="inline-grid size-8 place-items-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
+            <span className="inline-grid size-8 shrink-0 place-items-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
               <GitFork className="h-4 w-4" aria-hidden />
             </span>
             <div>
@@ -87,7 +87,7 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
             disabled={busy}
             aria-label="Close"
             onClick={onClose}
-            className="fleet-press inline-grid size-8 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
+            className="fleet-press inline-grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
           >
             <X className="h-4 w-4" aria-hidden />
           </button>
@@ -214,12 +214,12 @@ function FinishForkInner({ open, fork, onClose, onFinished }: {
     return () => dialog.close();
   }, [open]);
 
-  const finish = async (skipSummary = false) => {
+  const finish = async () => {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await api.finishFork(fork.id, { note: note.trim() || undefined, wakeFirstMate: !skipSummary && wakeFirstMate, skipSummary });
+      await api.finishFork(fork.id, { note: note.trim() || undefined, wakeFirstMate });
       onClose();
       onFinished();
     } catch (err) {
@@ -251,7 +251,7 @@ function FinishForkInner({ open, fork, onClose, onFinished }: {
             disabled={busy}
             aria-label="Close"
             onClick={onClose}
-            className="fleet-press inline-grid size-8 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
+            className="fleet-press inline-grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
           >
             <X className="h-4 w-4" aria-hidden />
           </button>
@@ -285,34 +285,24 @@ function FinishForkInner({ open, fork, onClose, onFinished }: {
 
         {error && <p role="alert" className="text-[12.5px] text-[var(--danger)]">{error}</p>}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
             disabled={busy}
-            onClick={() => void finish(true)}
-            className="text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] underline underline-offset-4 cursor-pointer disabled:opacity-40"
+            onClick={onClose}
+            className="fleet-press rounded-xl border border-[var(--border-subtle)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
           >
-            Archive without summary
+            Cancel
           </button>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onClose}
-              className="fleet-press rounded-xl border border-[var(--border-subtle)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void finish(false)}
-              className="fleet-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--text-primary)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--bg-canvas)] hover:opacity-90 cursor-pointer disabled:opacity-50"
-            >
-              <Check className="h-3.5 w-3.5" aria-hidden />
-              {busy ? "Summarizing..." : "Finish & hand back"}
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void finish()}
+            className="fleet-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--text-primary)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--bg-canvas)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+          >
+            <Check className="h-3.5 w-3.5" aria-hidden />
+            {busy ? "Summarizing..." : "Finish & hand back"}
+          </button>
         </div>
       </div>
     </dialog>

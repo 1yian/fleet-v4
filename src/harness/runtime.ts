@@ -1188,13 +1188,13 @@ export class FleetRuntime {
     }
   }
 
-  async finishInteractiveFork(forkId: string, opts?: { readonly note?: string; readonly wakeFirstMate?: boolean; readonly skipSummary?: boolean }): Promise<{ readonly fork: SessionFork; readonly summary: string }> {
+  async finishInteractiveFork(forkId: string, opts?: { readonly note?: string; readonly wakeFirstMate?: boolean }): Promise<{ readonly fork: SessionFork; readonly summary: string }> {
     const fork = this.cards.getFork(forkId);
     if (!fork) throw new InvalidCardAction("Fork not found.");
     if (fork.status === "archived") return { fork, summary: fork.handbackSummary };
     return this.transferFork(fork, async () => {
       const chatKey = this.forkChatKey(fork.id);
-      const summary = opts?.skipSummary ? "" : this.scrub(await summarizeForkDelta(this.router, fork, this.getChatHistory(chatKey), opts?.note));
+      const summary = this.scrub(await summarizeForkDelta(this.router, fork, this.getChatHistory(chatKey), opts?.note));
       if (fork.worktreePath && fork.project) {
         const repo = this.configStore.getRepo(fork.project);
         const host = this.configStore.get().hosts.find((h) => h.id === fork.host && h.enabled);
@@ -1204,26 +1204,24 @@ export class FleetRuntime {
         if (!removal.ok) throw new InvalidCardAction("Could not remove the worktree. Commit any unfinished changes or promote this fork to a card.");
       }
       const archived = this.cards.updateFork(fork.id, { status: "archived", handbackSummary: summary }) ?? fork;
-      if (summary) {
-        const archiveText = `Fork "${fork.title}" (${fork.id}) finished:\n${summary}`;
-        this.archiveChat("firstmate", "system", archiveText);
-        const parent = this.mateConversations.get("firstmate");
-        if (parent !== undefined) {
-          const refresh = this.refreshSections.get(String(parent)) ?? new Set();
-          refresh.add("history");
-          this.refreshSections.set(String(parent), refresh);
-        }
-        this.appendChatMessage("firstmate", {
-          id: `fork-handback-${fork.id}-${Date.now().toString(36)}`,
-          mateId: "firstmate",
-          role: "system",
-          text: summary,
-          ts: this.nextChatTs("firstmate"),
-          forkHandback: { forkId: fork.id, title: fork.title, project: fork.project, branchName: fork.branchName, cardId: fork.cardId },
-        });
-        if (opts?.wakeFirstMate) {
-          this.cards.enqueueSystemWake("firstmate", "fork.finished", `Interactive fork "${fork.title}" finished and requested follow-up:\n${summary}`, { forkId: fork.id }, { terminal: true, coalesce: false });
-        }
+      const archiveText = `Fork "${fork.title}" (${fork.id}) finished:\n${summary}`;
+      this.archiveChat("firstmate", "system", archiveText);
+      const parent = this.mateConversations.get("firstmate");
+      if (parent !== undefined) {
+        const refresh = this.refreshSections.get(String(parent)) ?? new Set();
+        refresh.add("history");
+        this.refreshSections.set(String(parent), refresh);
+      }
+      this.appendChatMessage("firstmate", {
+        id: `fork-handback-${fork.id}-${Date.now().toString(36)}`,
+        mateId: "firstmate",
+        role: "system",
+        text: summary,
+        ts: this.nextChatTs("firstmate"),
+        forkHandback: { forkId: fork.id, title: fork.title, project: fork.project, branchName: fork.branchName, cardId: fork.cardId },
+      });
+      if (opts?.wakeFirstMate) {
+        this.cards.enqueueSystemWake("firstmate", "fork.finished", `Interactive fork "${fork.title}" finished and requested follow-up:\n${summary}`, { forkId: fork.id }, { terminal: true, coalesce: false });
       }
       this.promptSnapshots.delete(fork.conversationId);
       return { fork: archived, summary };

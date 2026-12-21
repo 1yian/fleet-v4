@@ -71,7 +71,7 @@ export const api = {
   withdrawForkMessage: (forkId: string, id: string) => send("DELETE", `/api/forks/${enc(forkId)}/messages/${enc(id)}`),
   patchForkUiState: (forkId: string, messageId: string, patch: Record<string, unknown>) => send<{ message: ChatMessage }>("PATCH", `/api/forks/${enc(forkId)}/messages/${enc(messageId)}/ui-state`, { patch }),
   compactFork: (forkId: string) => send<{ message: ChatMessage }>("POST", `/api/forks/${enc(forkId)}/compact`),
-  finishFork: (forkId: string, opts?: { note?: string; wakeFirstMate?: boolean; skipSummary?: boolean }) => send<{ fork: SessionFork; summary: string }>("POST", `/api/forks/${enc(forkId)}/finish`, opts ?? {}),
+  finishFork: (forkId: string, opts?: { note?: string; wakeFirstMate?: boolean }) => send<{ fork: SessionFork; summary: string }>("POST", `/api/forks/${enc(forkId)}/finish`, opts ?? {}),
   promoteFork: (forkId: string, opts?: { dispatch?: boolean; body?: string }) => send<{ fork: SessionFork; card: Card }>("POST", `/api/forks/${enc(forkId)}/promote`, opts ?? {}),
   getCardDetail: (cardId: string) => req<{ card: Card; entries: EntryRecord[]; initiative: Initiative | null; needsCards: Card[]; unblocksCards: Card[] }>(`/api/cards/${enc(cardId)}/summary`),
   getCardReview: (cardId: string, signal: AbortSignal) => req<{ promptId?: string; openui?: string; submittedState?: Record<string, unknown> }>(`/api/cards/${enc(cardId)}/summary?review=1`, { signal }),

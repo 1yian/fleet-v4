@@ -1041,15 +1041,12 @@ export class CardStore {
   }
 
   createFork(input: {
-    readonly id?: string; readonly title: string; readonly parentConvId: string; readonly forkAt: number;
-    readonly conversationId: string; readonly optchatScope?: string; readonly project?: string | null;
+    readonly id: string; readonly title: string; readonly parentConvId: string; readonly forkAt: number;
+    readonly conversationId: string; readonly optchatScope: string; readonly project: string | null;
     readonly host?: string | null; readonly worktreePath?: string | null; readonly branchName?: string | null; readonly cardId?: string | null;
   }): SessionFork {
     return this.db.transaction(() => {
-      const now = Date.now(), count = (this.db.query("SELECT COUNT(*) as c FROM session_forks").get() as { c: number } | null)?.c ?? 0;
-      const candidate = input.id?.trim() || `f-${count + 1}`;
-      const id = this.db.query("SELECT 1 FROM session_forks WHERE id = ?").get(candidate) ? `f-${now.toString(36)}-${randomUUID().slice(0, 4)}` : candidate;
-      const optchatScope = input.optchatScope ?? `fork-${id}`;
+      const now = Date.now(), { id, optchatScope } = input;
       const title = input.title.trim().slice(0, 80) || "Session fork";
       this.db.query(`INSERT INTO session_forks (id, title, parent_conv_id, fork_at, conversation_id, optchat_scope, project, host, worktree_path, branch_name, card_id, status, handback_summary, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '', ?, ?)`)
         .run(id, title, input.parentConvId, input.forkAt, input.conversationId, optchatScope, input.project ?? null, input.host ?? null, input.worktreePath ?? null, input.branchName ?? null, input.cardId ?? null, now, now);

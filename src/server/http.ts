@@ -247,7 +247,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/forks\/([^/]+)\/stop$/u, async ({ m }) => { await runtime.stopFork(dec(m)); return json({ ok: true }); }],
     ["POST", /^\/api\/forks\/([^/]+)\/compact$/u, async ({ m }) => json({ message: await runtime.compactFork(dec(m)) })],
     ["POST", /^\/api\/forks\/([^/]+)\/finish$/u, async ({ req, m }) => {
-      const b = await readJson<{ note?: string; wakeFirstMate?: boolean; skipSummary?: boolean }>(req).catch(() => ({} as { note?: string; wakeFirstMate?: boolean; skipSummary?: boolean }));
+      const b = await readJson<{ note?: string; wakeFirstMate?: boolean }>(req);
       return json(await runtime.finishInteractiveFork(dec(m), b));
     }],
     ["POST", /^\/api\/forks\/([^/]+)\/promote$/u, async ({ req, m }) => {
