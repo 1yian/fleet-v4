@@ -11,13 +11,14 @@ export type DeployConfig = z.infer<typeof DeploySchema>;
 
 export const RepoConfigSchema = z.object({
   id: z.string().min(1), name: z.string().min(1), source: z.string().default(""), path: z.string().min(1),
-  hostId: z.string().default(""), cloneHostId: z.string().optional(), baseBranch: z.string().default("main"),
+  hostId: z.string().default(""), pinMachine: z.boolean().optional(), cloneHostId: z.string().optional(), baseBranch: z.string().default("main"),
   cowPaths: z.array(z.string()).default(["node_modules", ".venv", "target"]),
   startupScript: z.string().default(""),
   deploy: DeploySchema.optional(),
   lastSync: z.object({ at: z.number(), state: z.string() }).optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
+export const allowsWorker = (repo: RepoConfig, hostId: string | null) => !repo.pinMachine || repo.hostId === hostId;
 
 export const SourceConfigSchema = z.object({
   id: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
