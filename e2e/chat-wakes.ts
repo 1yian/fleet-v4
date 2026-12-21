@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
+import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage, LiveStreamState } from "../src/harness/runtime.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
@@ -21,6 +22,7 @@ const draft = "I will verify the build before reporting back.";
 const reply = "Release checks passed and the build is ready for review.";
 const releaseReply = Promise.withResolvers<void>();
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-wakes-"));
+new ConfigStore(home).update({ piTiersPath: join(home, "tiers.json") });
 let cardId: string;
 const start = async () => {
   const runtime = await createFleetInstance({
@@ -200,6 +202,8 @@ try {
   await page.waitForText("Verify the release checks");
   await page.waitForText(`id: "#${cardId.slice(2)}"`);
   await page.clickText(`${expanded} button`, "$ fleet models");
+  await page.waitForText("claude/claude-opus-5-6:low");
+  await page.clickText(`${expanded} button`, "Show full output");
   await page.waitForText("classifier:");
   await fixture.close();
   fixture = undefined;

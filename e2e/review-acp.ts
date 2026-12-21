@@ -26,7 +26,7 @@ try {
   mkdirSync(gate);
   writeFileSync(config, "agent: pi\nreview_agents:\n  reviewer: { agent: pi, model: tier/reviewer, effort: medium }\n");
   writeFileSync(join(gate, "input.txt"), "review fixture");
-  writeTiers(["claude/claude-opus-5-5:low"], ["claude/claude-sonnet-5-5:medium"]);
+  writeTiers(["claude/claude-sonnet-5-6:low"], ["claude/claude-sonnet-5-5:medium"]);
   const store = new ConfigStore(home);
   store.update({ piAuthPath, piTiersPath, reviewAcpHosts: [store.getLocalHost().id] });
   runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () => [], startScheduler: false });
@@ -80,9 +80,9 @@ try {
     assert.equal(updates.at(-2).sessionUpdate, "usage_update");
     return JSON.parse(updates.filter((event) => event.sessionUpdate === "agent_message_chunk").map((event) => event.content.text).join(""));
   };
-  assert.equal((await router.resolve("reviewer"))?.modelId, "claude-opus-5-5");
+  assert.equal((await router.resolve("reviewer"))?.modelId, "claude-sonnet-5-6");
   assert.deepEqual(await run(roles.reviewer.model, "review"), { provider: "anthropic", effort: "low", input: "review fixture" });
-  writeTiers(["openai-codex/gpt-6.2-sol:low"], ["claude/claude-sonnet-5-5:high"]);
+  writeTiers(["openai-codex/gpt-6.2-sol:low"], ["claude/claude-opus-5-6:high"]);
   assert.deepEqual(await run(roles.reviewer.model, "review"), { provider: codex, effort: "low", input: "review fixture" });
   assert.deepEqual(await run(roles.fixer.model, "fix"), { provider: "anthropic", effort: "high", output: "Exit 0\nfixed" });
   assert.equal(readFileSync(join(gate, "output.txt"), "utf8"), "fixed");

@@ -9,7 +9,24 @@ Open **Settings -> Models**. Model chains are grouped into four sections:
 
 Choose **Edit** on any tier card to change its chain. Use **Add model** to search connected models or filter by provider, adjust reasoning effort and account pinning with the controls on each step, and reorder models by dragging or using the keyboard arrow keys on the handle (or the move buttons). At startup, Fleet merges additional chat models from Pi's local catalog (`models.json` and `models-store.json` next to `piAuthPath`, read offline) into each built-in provider when their API and base URL match Fleet's native transport, keeping Fleet's built-in definitions intact. Automatic account selection respects grouped accounts, preferences and availability; pinning selects only the named account for that entry. If a chain with a pin has no eligible entry, Fleet does not silently substitute an arbitrary model. Unpinned Fleet chains retain Fleet's emergency fallback to an available model.
 
-Choose **Save chain** to apply the change. Changes take effect at the next selection, not mid-generation. Fleet-owned tiers update `fleet.yaml`, and **Reset to default** removes the Fleet override to reveal the inherited Pi `tiers.json` chain or Fleet's built-in chain (`visual` does not inherit from Pi `tiers.json` and always falls back to Fleet's built-in chain; `background` inherits `compact` from Pi `tiers.json` when present). The **Reviewer** tier updates Pi's `tiers.json` directly, and **Reset to default** restores the default reviewer chain (`openai-codex/gpt-6.2-sol:low`, `claude/claude-opus-5-5:low`) in `tiers.json`. If `fleet.yaml` still contains legacy overrides for `compact`, `dreaming`, `decisions`, `initiatives`, or `titles`, Fleet migrates them automatically into `background` on startup.
+## Built-in routes
+
+The first available step wins. Settings shows **Live** for the primary or **Failover** for a later step. These defaults do not replace saved preferences.
+
+| Tier | First choice | Fallbacks in order |
+| --- | --- | --- |
+| First Mate | Claude Opus 5.6 low | GPT-6.3 Astra high, Gemini 4 Neon medium, GPT-6.2 Sol low |
+| Quick | GPT-6.1 Terra high | Claude Haiku 5.5 xhigh, Qwen 3.8 Flash Next Coder high |
+| Standard | GPT-6.3 Astra medium | Claude Sonnet 5.6 high |
+| Deep and Visual | Claude Opus 5.6 high | GPT-6.3 Astra xhigh, Gemini 4 Neon high |
+| Reviewer | Claude Sonnet 5.6 low | GPT-6.2 Sol low, Gemini 4 Neon low |
+| Background | Claude Haiku 5.5 high | GPT-6.1 Terra high, Qwen 3.8 Flash Next Coder high, Claude Sonnet 5.6 medium, GPT-6.2 Sol medium |
+
+On connected Anthropic accounts, Fleet supplies `claude-opus-5-6` and `claude-sonnet-5-6` even if Pi's local catalog predates them. Each uses the matching 5.5 model's transport, effort levels, limits and prices only when no native or compatible cached 5.6 entry exists. Both 5.5 models remain selectable for rollback. Other providers still need their own matching catalog entry and connected account. Missing steps are skipped. For example, Astra 6.3 needs a compatible local Pi entry, and the Qwen step is inactive without a Strata provider.
+
+## Saving and resetting routes
+
+Choose **Save chain** to apply the change. Changes take effect at the next selection, not mid-generation. Fleet-owned tiers update `fleet.yaml`, and **Reset to default** removes the Fleet override to reveal the inherited Pi `tiers.json` chain or Fleet's built-in chain (`visual` does not inherit from Pi `tiers.json` and always falls back to Fleet's built-in chain; `background` inherits `compact` from Pi `tiers.json` when present). The **Reviewer** tier updates Pi's `tiers.json` directly, and **Reset to default** restores the default reviewer chain (`claude/claude-sonnet-5-6:low`, `openai-codex/gpt-6.2-sol:low`, `google-vertex/gemini-4-neon:low`) in `tiers.json`. If `fleet.yaml` still contains legacy overrides for `compact`, `dreaming`, `decisions`, `initiatives`, or `titles`, Fleet migrates them automatically into `background` on startup.
 
 Routing health refreshes every 15 seconds. The **Connected model accounts** list loads separately when you open Models. Usage is in-memory: recorded completions and the most recent recorded use since daemon startup, not provider billing totals. First Mate can inspect the same routing and health using `fleet models`; AXI has no routing mutation command.
 
