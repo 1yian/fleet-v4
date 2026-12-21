@@ -1406,10 +1406,14 @@ export class FleetRuntime {
     }
   }
   surfaceBrowserHandoff(cardId: string) {
-    const mateId = "firstmate", id = browserHandoffMessageId(cardId);
+    this.postInlineCard(cardId, browserHandoffMessageId(cardId));
+  }
+
+  private postInlineCard(cardId: string, id = `inbox-${crypto.randomUUID()}`) {
+    const mateId = "firstmate";
     if (this.getChatHistory(mateId).some(message => message.id === id)) return;
     const text = `root = Col([CardEmbed("${cardLabel(cardId)}")])`;
-    this.appendChatMessage(mateId, { id, mateId, role: "assistant", text, ts: this.nextChatTs(mateId) });
+    this.appendChatMessage(mateId, { id, mateId, role: "assistant", text, cardId, ts: this.nextChatTs(mateId) });
   }
 
   private nextChatTs(mateId: string) {
@@ -2115,13 +2119,14 @@ export class FleetRuntime {
     });
     for (const b of blocked.blockedCards) this.cards.addNeeds(b.id, [card.id]);
     if (args.ask) {
+      this.postInlineCard(card.id);
       await this.attachRowIcon(card);
       return {
         status: "surfaced",
         card: card.id,
         holder: card.holder,
         title: card.title,
-        message: `Created card ${cardLabel(card.id)} ("${card.title}", holder=captain). Use CardEmbed("${cardLabel(card.id)}") in your reply to show it inline. Revise in place with \`fleet card update '${cardLabel(card.id)}' ...\`, or start a worker with \`fleet card dispatch '${cardLabel(card.id)}' --project <id> --body "..."\`.`,
+        message: `Created card ${cardLabel(card.id)} ("${card.title}", holder=captain). Posted inline in chat. Revise in place with \`fleet card update '${cardLabel(card.id)}' ...\`, or start a worker with \`fleet card dispatch '${cardLabel(card.id)}' --project <id> --body "..."\`.`,
       };
     }
     if (args.dispatch) {
@@ -2139,7 +2144,7 @@ export class FleetRuntime {
       card: card.id,
       holder: card.holder,
       title: card.title,
-      message: `Created card ${cardLabel(card.id)} ("${card.title}", open, holder=${card.holder}). Surface to captain with \`fleet card ask '${cardLabel(card.id)}'\` and use CardEmbed("${cardLabel(card.id)}") in your reply, revise with \`fleet card update '${cardLabel(card.id)}' ...\`, or start a worker with \`fleet card dispatch '${cardLabel(card.id)}' --project <id> --body "..."\`.`,
+      message: `Created card ${cardLabel(card.id)} ("${card.title}", open, holder=${card.holder}). Surface to captain with \`fleet card ask '${cardLabel(card.id)}'\` (also posts inline in chat), revise with \`fleet card update '${cardLabel(card.id)}' ...\`, or start a worker with \`fleet card dispatch '${cardLabel(card.id)}' --project <id> --body "..."\`.`,
     };
   }
 
@@ -2334,13 +2339,14 @@ export class FleetRuntime {
         surfaceOnCard: true,
       })?.card ?? card;
     }
+    if (existing.holder !== "captain") this.postInlineCard(card.id);
     await this.attachRowIcon(card);
     return {
       status: "surfaced",
       card: card.id,
       holder: card.holder,
       title: card.title,
-      message: `Surfaced card ${cardLabel(card.id)} ("${card.title}") to captain Inbox. Use CardEmbed("${cardLabel(card.id)}") in your reply to show it inline.`,
+      message: `Surfaced card ${cardLabel(card.id)} ("${card.title}") to captain Inbox. Inbox cards appear inline automatically.`,
     };
   }
 

@@ -298,7 +298,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   if (/^c-[a-z0-9]/u.test(cardKey(sub))) return handleCardView(backend, bin, rest);
 
   if (sub === "create") {
-    const p = parseCardCmd(args, `${bin} card create [--title "..."] [--body "..."] [--project <id>] [--openui '...' | --file <path>] [--ask | --dispatch] [flags]`, "Create a Fleet card. Use CardEmbed(id) in your OpenUI reply to show it inline in chat; run `fleet card dispatch <id>` to start a worker.", {
+    const p = parseCardCmd(args, `${bin} card create [--title "..."] [--body "..."] [--project <id>] [--openui '...' | --file <path>] [--ask | --dispatch] [flags]`, "Create a Fleet card. --ask also posts it inline in chat; run `fleet card dispatch <id>` to start a worker.", {
       title: ["string", "Short title (required unless --body is given)"],
       body: ["string", "Brief worker instructions (locked decisions and ## Out of scope) or background notes"],
       project: ["string", "Project id"],
@@ -403,7 +403,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   }
 
   if (sub === "ask") {
-    const p = parseCardCmd(args, `${bin} card ask <card_id> [flags]`, "Put an existing card in the captain's Inbox for review or decision. Use CardEmbed(id) in your OpenUI reply to show it inline in chat.", {
+    const p = parseCardCmd(args, `${bin} card ask <card_id> [flags]`, "Put an existing card in the captain's Inbox for review or decision. The card also appears inline in chat automatically.", {
       title: ["string", "Optional updated title"],
       reply: ["string", "Answer to the captain's question or note shown directly inside the Inbox card"],
       "force-ask": ["boolean", "Bypass repeat-decision gate"],
