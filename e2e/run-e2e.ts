@@ -157,14 +157,14 @@ async function verifyFluidPlacement() {
       assert(decision?.value === (outcome === "answered" ? tier : "default") && decision.outcome === outcome && decision.fallbackCalls === 0, `Expected "${card.title}" tier decision ${outcome} without fallback, got ${JSON.stringify(decision)}`);
     };
     const parent = await runPlaced("Validate missing environment variables in the backup CLI");
-    expectRoute(parent, "default", "openai-codex/gpt-6.2-sol");
-    expectRoute(await runPlaced("Restyle the landing page and verify the mobile layout with screenshots"), "visual", "google-vertex/gemini-4-neon");
+    expectRoute(parent, "default", "openai-codex/gpt-6.3-astra");
+    expectRoute(await runPlaced("Restyle the landing page and verify the mobile layout with screenshots"), "visual", "anthropic/claude-opus-5-6");
     expectRoute(await runPlaced("Fix a typo in README.md"), "quick", "openai-codex/gpt-6.1-terra");
-    expectRoute(await runPlaced("Trace intermittent deadlocks across the job queue and database"), "deep", "openai-codex/gpt-6.2-astra");
-    expectRoute(await runPlaced("Fix a typo, or maybe rewrite the docs"), "default", "openai-codex/gpt-6.2-sol", "abstained");
+    expectRoute(await runPlaced("Trace intermittent deadlocks across the job queue and database"), "deep", "anthropic/claude-opus-5-6");
+    expectRoute(await runPlaced("Fix a typo, or maybe rewrite the docs"), "default", "openai-codex/gpt-6.3-astra", "abstained");
     const token = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
     const models = await runtime.executeAxi(token, ["models"]);
-    assert(models.exitCode === 0 && models.stdout.includes("Visual") && models.stdout.includes("claude/claude-opus-5-5:xhigh") && models.stdout.includes("Background"), "fleet models must expose Visual and Background chains");
+    assert(models.exitCode === 0 && models.stdout.includes("Visual") && models.stdout.includes("claude/claude-opus-5-6:high") && models.stdout.includes("claude/claude-sonnet-5-6:high") && models.stdout.includes("Background"), "fleet models must expose Visual and Background chains");
     console.log("PASS: Jev routes ordinary, visual, trivial and hard cards to default, visual, quick and deep; low confidence uses default; fleet models lists Visual & Background.");
     assert(parent.host === local.id && parent.state === "held", `Offline peer received work or report failed: host=${parent.host} state=${parent.state}`);
     const parentHead = fixture.git(parent.worktreePath!, "rev-parse", "HEAD");
@@ -1080,19 +1080,19 @@ async function run(webBuilt: boolean) {
 
       await page.clickText(`${reviewerCard} button`, "Edit");
       await page.clickText(`${reviewerCard} button`, "Reset to default");
-      await page.waitFor(`document.querySelector('${reviewerCard} ol li')?.textContent?.includes('GPT 6.2 Sol') && document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Low effort')`, "Reviewer reset to default");
+      await page.waitFor(`document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Claude Sonnet 5.6') && document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Low effort')`, "Reviewer reset to default");
       const resetPiDoc = JSON.parse(readFileSync(piTiersPath, "utf8")) as { tiers: Record<string, { chain: string[] }>; rules: unknown };
-      assert(JSON.stringify(resetPiDoc.tiers["reviewer"]?.chain) === JSON.stringify(["openai-codex/gpt-6.2-sol:low", "claude/claude-opus-5-5:low"]) && JSON.stringify(resetPiDoc.rules) === JSON.stringify(initialPiTiers.rules), "Reviewer reset must restore default chain in pi tiers.json while preserving cnp rule");
+      assert(JSON.stringify(resetPiDoc.tiers["reviewer"]?.chain) === JSON.stringify(["claude/claude-sonnet-5-6:low", "openai-codex/gpt-6.2-sol:low", "google-vertex/gemini-4-neon:low"]) && JSON.stringify(resetPiDoc.rules) === JSON.stringify(initialPiTiers.rules), "Reviewer reset must restore default chain in pi tiers.json while preserving cnp rule");
 
       await page.clickText(`${reviewerCard} button`, "Edit");
-      await page.selectOption(`${reviewerCard} [role="combobox"][aria-label="Account 2"]`, "anthropic");
+      await page.selectOption(`${reviewerCard} [role="combobox"][aria-label="Account 1"]`, "anthropic");
       await page.clickText(`${reviewerCard} button`, "Save chain");
       await page.waitFor(`!document.querySelector('${reviewerCard} [role="combobox"][aria-label="Account 2"]')`, "Reviewer pin saved");
       const pinnedPiDoc = JSON.parse(readFileSync(piTiersPath, "utf8")) as { tiers: Record<string, { chain: string[] }> };
-      assert(JSON.stringify(pinnedPiDoc.tiers["reviewer"]?.chain) === JSON.stringify(["openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"]), `Reviewer pinned account must save exact account in pi tiers.json: ${JSON.stringify(pinnedPiDoc.tiers["reviewer"]?.chain)}`);
+      assert(JSON.stringify(pinnedPiDoc.tiers["reviewer"]?.chain) === JSON.stringify(["anthropic/claude-sonnet-5-6:low", "openai-codex/gpt-6.2-sol:low", "google-vertex/gemini-4-neon:low"]), `Reviewer pinned account must save exact account in pi tiers.json: ${JSON.stringify(pinnedPiDoc.tiers["reviewer"]?.chain)}`);
       await page.clickText(`${reviewerCard} button`, "Edit");
-      assert(await reviewerAccount(1) === "Automatic", "Unpinned Sol row must stay Automatic alongside pinned row");
-      assert(await reviewerAccount(2) === "anthropic", "Genuinely pinned Reviewer account must show that account");
+      assert(await reviewerAccount(2) === "Automatic", "Unpinned Sol row must stay Automatic alongside pinned row");
+      assert(await reviewerAccount(1) === "anthropic", "Genuinely pinned Reviewer account must show that account");
       await page.clickText(`${reviewerCard} button`, "Reset to default");
       await page.waitFor(`!document.querySelector('${reviewerCard} [role="combobox"][aria-label="Account 1"]')`, "Reviewer pin reset to default");
 
@@ -1100,13 +1100,12 @@ async function run(webBuilt: boolean) {
       await page.clickText(`${reviewerCard} button`, "Add model");
       await page.fill(`${reviewerCard} input[aria-label="Search models"]`, "Astra");
       await page.clickText(`${reviewerCard} [aria-label="Available models"] button`, "GPT 6.2 Astra");
-      assert(await reviewerAccount(3) === "Automatic", "Newly added non-alias model in Reviewer must default to Automatic");
-      await page.clickSelector(`${reviewerCard} button[aria-label="Remove step 3"]`);
+      assert(await reviewerAccount(4) === "Automatic", "Newly added non-alias model in Reviewer must default to Automatic");
+      await page.clickSelector(`${reviewerCard} button[aria-label="Remove step 4"]`);
       await page.clickText(`${reviewerCard} button`, "Add model");
       await page.fill(`${reviewerCard} input[aria-label="Search models"]`, "Sonnet");
       await page.clickText(`${reviewerCard} [aria-label="Available models"] button`, "Claude Sonnet 5.5");
-      await page.clickSelector(`${reviewerCard} button[aria-label="Move step 3 earlier"]`);
-      await page.clickSelector(`${reviewerCard} button[aria-label="Move step 2 earlier"]`);
+      for (const step of [4, 3, 2]) await page.clickSelector(`${reviewerCard} button[aria-label="Move step ${step} earlier"]`);
       await page.clickText(`${reviewerCard} button`, "Save chain");
       await page.waitFor(`document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Claude Sonnet 5.5')`, "Reviewer add+reorder saved");
       const addedPiDoc = JSON.parse(readFileSync(piTiersPath, "utf8")) as { tiers: Record<string, { chain: string[] }> };
@@ -1128,9 +1127,9 @@ async function run(webBuilt: boolean) {
       await page.waitFor(`document.querySelector('${visualCard}')?.textContent?.includes('Medium effort')`, "Visual effort saved");
 
       await page.clickText(`${quickCard} button`, "Edit");
-      await page.selectOption(`${quickCard} [role="combobox"][aria-label="Reasoning effort 1"]`, "High");
+      await page.selectOption(`${quickCard} [role="combobox"][aria-label="Reasoning effort 1"]`, "Medium");
       await page.clickText(`${quickCard} button`, "Save chain");
-      await page.waitFor(`document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml') && document.querySelector('${quickCard} ol li')?.textContent?.includes('High effort')`, "Quick override saved with High effort on step 1");
+      await page.waitFor(`document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml') && document.querySelector('${quickCard} ol li')?.textContent?.includes('Medium effort')`, "Quick override saved with Medium effort on step 1");
       await page.clickText(`${quickCard} button`, "Edit");
       await page.clickText(`${quickCard} button`, "Reset to default");
       await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick reset to default");
@@ -1351,7 +1350,7 @@ async function run(webBuilt: boolean) {
         const reviewer = afterRestart.tiers.find((t) => t.id === "reviewer");
         const bg = afterRestart.tiers.find((t) => t.id === "background");
         assert(orch?.overridden && orch.chain.includes("openai-codex/gpt-6.2-astra:low") && orch.chain.indexOf("openai-codex/gpt-6.2-astra:low") === orch.chain.length - 2, `First Mate add+keyboard reorder must persist across restart: ${JSON.stringify(orch?.chain)}`);
-        assert(visual?.overridden && visual.chain[0] === "google-vertex/gemini-4-neon:medium", "Visual edit must persist across Fleet restart");
+        assert(visual?.overridden && visual.chain[0] === "claude/claude-opus-5-6:medium", "Visual edit must persist across Fleet restart");
         assert(quick && !quick.overridden, "Quick reset must persist across Fleet restart");
         assert(reviewer?.overridden && reviewer.source === "Pi tiers.json" && reviewer.chain[0] === "claude/claude-sonnet-5-5:low", `Reviewer edit in pi tiers.json must persist across Fleet restart: ${JSON.stringify(reviewer)}`);
         assert(bg?.overridden && bg.chain[0] === "openai-codex/gpt-5.6-terra:low", `Background reorder must persist across restart: ${JSON.stringify(bg?.chain)}`);

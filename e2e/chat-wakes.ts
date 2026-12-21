@@ -200,6 +200,8 @@ try {
   await page.waitForText("Verify the release checks");
   await page.waitForText(`id: "#${cardId.slice(2)}"`);
   await page.clickText(`${expanded} button`, "$ fleet models");
+  await page.waitForText("claude/claude-opus-5-6:low");
+  await page.clickText(`${expanded} button`, "Show full output");
   await page.waitForText("classifier:");
   await fixture.close();
   fixture = undefined;

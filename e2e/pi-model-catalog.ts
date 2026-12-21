@@ -46,26 +46,29 @@ try {
   runtime = await createFleetInstance({ fleetHome: home, startScheduler: false, peerDiscovery: () => [] });
   server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
   page = await CdpPage.launch({ userDataDir: join(home, "browser"), captureShots: shots });
-  await page.setViewport(1440, 900);
-  await page.goto(server.url.href);
-  await page.clickText("aside button", "Settings");
-  await page.clickText('nav[aria-label="Settings sections"] button', "Models");
-  await page.waitForSelector(quick);
-  await page.clickText(`${quick} button`, "Edit");
-  await page.clickText(`${quick} button`, "Add model");
+  const openPicker = async (browser: CdpPage, url: string) => {
+    await browser.setViewport(1440, 900);
+    await browser.goto(url);
+    await browser.clickText("aside button", "Settings");
+    await browser.clickText('nav[aria-label="Settings sections"] button', "Models");
+    await browser.clickText(`${quick} button`, "Edit");
+    await browser.clickText(`${quick} button`, "Add model");
+  };
+  await openPicker(page, server.url.href);
   for (const probe of ["Unsigned Catalog Probe", "Gateway Catalog Probe", "Unsupported Catalog Probe", "Compatible Deep Override", "Incompatible Sol Override"]) {
     await page.fill(search, probe);
     await page.waitForText("No connected models match");
     await page.fill(search, "Astra");
     await page.waitForText(title);
   }
-  if (shots) {
+  const capturePicker = async (browser: CdpPage, prefix: string) => {
     for (const [width, height] of [[1440, 900], [390, 844]] as const) {
-      await page.setViewport(width, height);
-      await page.eval(`document.querySelector(${JSON.stringify(picker)}).scrollIntoView({block:'center'})`);
-      await page.screenshot(`artifacts/pi-model-picker-${width}.png`);
+      await browser.setViewport(width, height);
+      await browser.eval(`document.querySelector(${JSON.stringify(picker)}).scrollIntoView({block:'center'})`);
+      await browser.screenshot(`artifacts/${prefix}-model-picker-${width}.png`);
     }
-  }
+  };
+  if (shots) await capturePicker(page, "pi");
   await page.clickText(`${picker} button`, title);
   for (const step of [4, 3, 2]) await page.clickSelector(`${quick} button[aria-label="Move step ${step} earlier"]`);
   await page.clickText(`${quick} button`, "Save chain");
@@ -73,7 +76,7 @@ try {
   const config = new ConfigStore(home).get();
   assert.match(config.tiers.quick?.chain?.[0] ?? "", /^openai-codex\/gpt-6\.3-astra:/u);
   assert.equal(config.tiers.deep, undefined);
-  assert.equal((await runtime.router.resolve("deep"))?.modelId, "gpt-6.2-astra");
+  assert.equal((await runtime.router.resolve("deep"))?.modelId, astra);
   assert.equal((await runtime.router.resolve("quick"))?.modelId, astra);
   runtime.router.accounts.put("openai-codex-2", credential);
   runtime.router.didSignIn("openai-codex-2");
@@ -102,8 +105,31 @@ try {
       assert.equal(deep.cost.output, 40);
     }
   }
+  runtime.router.accounts.put("anthropic-2", { type: "api_key", key: "fixture" });
+  runtime.router.didSignIn("anthropic-2");
+  const routing = await runtime.routingStatus();
+  const active = (id: string) => routing.tiers.find((tier) => tier.id === id)?.live;
+  assert.equal(active("orchestrator")?.model, "claude-opus-5-6");
+  assert.equal(active("orchestrator")?.effort, "low");
+  for (const tier of ["deep", "visual"]) {
+    assert.equal(active(tier)?.model, "claude-opus-5-6");
+    assert.equal(active(tier)?.effort, "high");
+  }
+  assert.equal(active("reviewer")?.model, "claude-sonnet-5-6");
+  assert.equal(active("reviewer")?.effort, "low");
+  assert.equal(active("quick")?.model, astra);
+  await openPicker(page, server.url.href);
+  for (const name of ["Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Opus 5.5", "Claude Sonnet 5.5"]) {
+    await page.fill(search, name);
+    await page.waitFor(`document.querySelector('${picker} button')?.textContent?.includes('${name}')`, name);
+  }
+  if (shots) {
+    await page.fill(search, "5.6");
+    await page.waitFor(`document.querySelector('${picker}').innerText.includes('Claude Sonnet 5.6')`, "Claude 5.6 model list");
+    await capturePicker(page, "claude");
+  }
   assert.deepEqual(page.errors, []);
-  console.info("Pi catalog: native cached Astra saves, incompatible models stay hidden, Deep stays on Fleet's 6.2, and native metadata is preserved");
+  console.info("Pi catalog: Astra saves, incompatible models stay hidden, and a new Anthropic account exposes Claude 5.6 offline with 5.5 available for rollback.");
 } finally {
   await page?.close();
   server?.stop(true);

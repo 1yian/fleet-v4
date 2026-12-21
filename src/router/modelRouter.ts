@@ -31,14 +31,15 @@ export interface AccountStatus {
 
 export type TierGroup = "firstmate" | "crew" | "review" | "background";
 export type TierStorage = "fleet" | "pi";
+const deepVisualChain = ["claude/claude-opus-5-6:high", "openai-codex/gpt-6.3-astra:xhigh", "google-vertex/gemini-4-neon:high"] as const;
 export const TIERS = {
-  orchestrator: { group: "firstmate", label: "First Mate", pi: "orchestrator", storage: "fleet", chain: ["anthropic/claude-sonnet-5-5:low", "openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"] },
-  quick: { group: "crew", label: "Quick", description: "Small, bounded chore with an obvious solution, such as a typo, rename, or simple documentation or config tweak.", pi: "quick", storage: "fleet", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
-  default: { group: "crew", label: "Standard", description: "Typical feature, bug fix, or scoped code change with clear requirements. Use this tier when the task is underspecified or between tiers.", pi: "default", storage: "fleet", chain: ["openai-codex/gpt-6.2-sol:medium", "anthropic/claude-sonnet-5-5:medium"] },
-  deep: { group: "crew", label: "Deep", description: "Complex architecture, subtle root-cause debugging, security, or multi-system design.", pi: "deep", storage: "fleet", chain: ["openai-codex/gpt-6.2-astra:medium", "anthropic/claude-opus-5-5:medium", "openai-codex/gpt-6.2-sol:high"] },
-  visual: { group: "crew", label: "Visual", description: "Work whose acceptance depends on visual quality or visual judgment: UI and UX, layout, styling, copy and design passes, landing pages and websites (including building the real site or app screens from approved designs, checked by screenshots), design systems, motion graphics, ads, video, or other creative media.", pi: null, storage: "fleet", chain: ["google-vertex/gemini-4-neon:high", "claude/claude-opus-5-5:xhigh", "openai-codex/gpt-6.2-astra:high"] },
-  reviewer: { group: "review", label: "Reviewer", description: "Code review by no-mistakes before a PR opens.", pi: "reviewer", storage: "pi", chain: ["openai-codex/gpt-6.2-sol:low", "claude/claude-opus-5-5:low"] },
-  background: { group: "background", label: "Background", pi: "compact", storage: "fleet", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
+  orchestrator: { group: "firstmate", label: "First Mate", pi: "orchestrator", storage: "fleet", chain: ["claude/claude-opus-5-6:low", "openai-codex/gpt-6.3-astra:high", "google-vertex/gemini-4-neon:medium", "openai-codex/gpt-6.2-sol:low"] },
+  quick: { group: "crew", label: "Quick", description: "Small, bounded chore with an obvious solution, such as a typo, rename, or simple documentation or config tweak.", pi: "quick", storage: "fleet", chain: ["openai-codex/gpt-6.1-terra:high", "claude/claude-haiku-5-5:xhigh", "strata/qwen3.8-flash-next-coder-iq1_m:high"] },
+  default: { group: "crew", label: "Standard", description: "Typical feature, bug fix, or scoped code change with clear requirements. Use this tier when the task is underspecified or between tiers.", pi: "default", storage: "fleet", chain: ["openai-codex/gpt-6.3-astra:medium", "claude/claude-sonnet-5-6:high"] },
+  deep: { group: "crew", label: "Deep", description: "Complex architecture, subtle root-cause debugging, security, or multi-system design.", pi: "deep", storage: "fleet", chain: deepVisualChain },
+  visual: { group: "crew", label: "Visual", description: "Work whose acceptance depends on visual quality or visual judgment: UI and UX, layout, styling, copy and design passes, landing pages and websites (including building the real site or app screens from approved designs, checked by screenshots), design systems, motion graphics, ads, video, or other creative media.", pi: null, storage: "fleet", chain: deepVisualChain },
+  reviewer: { group: "review", label: "Reviewer", description: "Code review by no-mistakes before a PR opens.", pi: "reviewer", storage: "pi", chain: ["claude/claude-sonnet-5-6:low", "openai-codex/gpt-6.2-sol:low", "google-vertex/gemini-4-neon:low"] },
+  background: { group: "background", label: "Background", pi: "compact", storage: "fleet", chain: ["claude/claude-haiku-5-5:high", "openai-codex/gpt-6.1-terra:high", "strata/qwen3.8-flash-next-coder-iq1_m:high", "anthropic/claude-sonnet-5-6:medium", "openai-codex/gpt-6.2-sol:medium"] },
 } as const satisfies Record<string, { readonly group: TierGroup; readonly label: string; readonly description?: string; readonly pi: string | null; readonly storage: TierStorage; readonly chain: readonly string[] }>;
 export type TierId = keyof typeof TIERS;
 export const reviewTiers = ["reviewer", "nm-fixer"] as const;
@@ -163,6 +164,13 @@ export class ModelRouter {
           provider: base.id, id, api: transport.api, baseUrl: transport.baseUrl,
           name, input, inputLimits, cost, reasoning, thinkingLevelMap, contextWindow, maxTokens, compat, promptCache,
         });
+      }
+      if (base.id === "anthropic") {
+        for (const family of ["opus", "sonnet"]) {
+          const id = `claude-${family}-5-6`;
+          const previous = builtins.find((m) => m.id === `claude-${family}-5-5`);
+          if (previous && !chatById.has(id)) chatById.set(id, { ...previous, id, name: modelName(id) });
+        }
       }
       const chatModels = [...chatById.values()];
       const provider: Provider = {
