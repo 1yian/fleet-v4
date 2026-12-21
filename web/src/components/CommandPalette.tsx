@@ -1,19 +1,19 @@
 import { cardKey, cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Cpu, FolderGit2, Globe, House, Inbox, Brain, Moon, Repeat, Search, Server, Settings, Sun } from "lucide-react";
-import type { CardSnapshot, RepoConfig } from "../types.ts";
+import { Cpu, FolderGit2, GitFork, Globe, House, Inbox, Brain, Moon, Repeat, Search, Server, Settings, Sun } from "lucide-react";
+import type { CardSnapshot, RepoConfig, SessionFork } from "../types.ts";
 import { cardStatus, CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph } from "./CardStatusGlyph.tsx";
 import { usePresence } from "./ui.tsx";
 import type { NavView } from "./Sidebar.tsx";
 
-interface Props { open: boolean; onClose: () => void; repos: RepoConfig[]; cards: CardSnapshot[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onToggleTheme: () => void; }
+interface Props { open: boolean; onClose: () => void; repos: RepoConfig[]; cards: CardSnapshot[]; forks: SessionFork[]; theme: "dark" | "light"; onSelect: (view: NavView) => void; onOpenForkDialog: () => void; onToggleTheme: () => void; }
 export function CommandPalette(props: Props) {
   const { mounted } = usePresence(props.open);
   return mounted ? <PaletteDialog {...props} /> : null;
 }
 
-function PaletteDialog({ open, onClose, repos, cards, theme, onSelect, onToggleTheme }: Props) {
+function PaletteDialog({ open, onClose, repos, cards, forks, theme, onSelect, onOpenForkDialog, onToggleTheme }: Props) {
   const [query, setQuery] = useState(""), [index, setIndex] = useState(0);
   const dialogRef = useRef<HTMLDialogElement>(null), inputRef = useRef<HTMLInputElement>(null), activeRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -33,6 +33,8 @@ function PaletteDialog({ open, onClose, repos, cards, theme, onSelect, onToggleT
     { id: "inbox", label: "Inbox", meta: "Decisions", icon: <Inbox className={ic} />, run: () => onSelect({ kind: "inbox" }) },
     { id: "routines", label: "Routines", meta: "Triggers", icon: <Repeat className={ic} />, run: () => onSelect({ kind: "routines" }) },
     { id: "browser", label: "Browser", meta: "First Mate", icon: <Globe className={ic} />, run: () => onSelect({ kind: "browser" }) },
+    { id: "fork-new", label: "Fork current session", meta: "Session", icon: <GitFork className={ic} />, run: onOpenForkDialog },
+    ...forks.map((f) => ({ id: `fork:${f.id}`, label: f.title, meta: `${f.status === "archived" ? "Archived fork" : "Fork"}${f.project ? ` · ${f.project}` : ""}`, icon: <GitFork className={ic} />, run: () => onSelect({ kind: "fork", forkId: f.id }) })),
     ...repos.map((r) => ({ id: `project:${r.id}`, label: r.name, meta: "Project", icon: <FolderGit2 className={ic} />, run: () => onSelect({ kind: "project", projectId: r.id }) })),
     { id: "s-general", label: "Settings: General & Health", meta: "Settings", icon: <Settings className={ic} />, run: () => onSelect({ kind: "settings", tab: "general" }) },
     { id: "s-projects", label: "Settings: Projects & Secrets", meta: "Settings", icon: <FolderGit2 className={ic} />, run: () => onSelect({ kind: "settings", tab: "projects" }) },

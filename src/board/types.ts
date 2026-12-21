@@ -68,9 +68,33 @@ export interface DeployWatch {
   commit: string; timeoutAt: number; endsAt: number | null; live: string | null;
   reason: "pending" | "landed" | "ended" | "unhealthy" | "timeout"; evidence: string;
 }
+export type SessionForkStatus = "active" | "archived";
+export interface CardForkMeta {
+  readonly parentConvId: string;
+  readonly forkAt: number;
+  readonly forkedAt: number;
+}
+export interface SessionFork {
+  readonly id: string;
+  readonly title: string;
+  readonly parentConvId: string;
+  readonly forkAt: number;
+  readonly conversationId: string;
+  readonly optchatScope: string;
+  readonly project: string | null;
+  readonly host: string | null;
+  readonly worktreePath: string | null;
+  readonly branchName: string | null;
+  readonly cardId: string | null;
+  readonly status: SessionForkStatus;
+  readonly handbackSummary: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
 export interface Card {
   readonly sharedBrowser?: boolean;
   readonly watch?: DeployWatch | null;
+  readonly forkMeta?: CardForkMeta | null;
   readonly id: string; readonly initiativeId: string | null; readonly initiativeSource: "auto" | "manual";
   readonly branchFrom: string | null; readonly mate: string; readonly title: string; readonly searchDescription: string; readonly body: string;
   readonly state: CardState; readonly holder: string; readonly project: string | null; readonly host: string | null; readonly needs: readonly string[];

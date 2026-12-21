@@ -69,7 +69,7 @@ async function startExtension(path: string, deliver: Deliver) {
   };
 }
 
-export async function loadMateExtensions(home: string, scrub: (text: string) => string, deliver: Deliver) {
+export async function loadMateExtensions(home: string, scrub: (text: string) => string, deliver: Deliver, isPrimaryMate?: (convId: string) => boolean) {
   const servers = readMcpServers(home);
   const hosts = (await Promise.all(extensionFiles(home).map((path) => startExtension(path, deliver).catch(() => {
     console.warn(`First Mate: could not load extension ${basename(path)}`);
@@ -90,6 +90,7 @@ export async function loadMateExtensions(home: string, scrub: (text: string) => 
     name: "mate-lifecycle",
     hooks: [hook(GenerationTask, {
       async afterTools(assistant, results, api, context) {
+        if (isPrimaryMate && !isPrimaryMate(String(api.conversationId))) return undefined;
         const [entry, ...output] = await Promise.all([assistant, ...results].map((id) => api.entry(id, context)));
         const message = entry?.model?.find((m) => m.role === "assistant");
         if (message) await turnEnd(assistant, message, results, output.flatMap((e) => e?.model?.filter((m) => m.role === "toolResult") ?? []));
