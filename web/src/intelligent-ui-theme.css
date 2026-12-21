@@ -23,10 +23,7 @@
 [data-fleet-openui] .openui-intelligent-card .fleet-prose {
   font-size: 14px;
   line-height: 1.6;
-}
-
-[data-fleet-openui] .openui-intelligent-card .fleet-prose p {
-  margin: 0.65em 0;
+  --fleet-prose-p-margin: 0.65em;
 }
 
 [data-fleet-openui] .openui-intelligent-markdown-code {

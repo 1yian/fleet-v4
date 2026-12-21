@@ -231,7 +231,7 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-prose { color: var(--chat-ink); overflow-wrap: break-word; }
 .fleet-prose > *:first-child { margin-top: 0; }
 .fleet-prose > *:last-child { margin-bottom: 0; }
-.fleet-prose p { margin: 0.9em 0; }
+.fleet-prose p { margin: var(--fleet-prose-p-margin, 0.9em) 0; }
 .fleet-prose :is(strong, b) { font-weight: 600; }
 .fleet-prose :is(h1, h2, h3, h4) { font-weight: 600; letter-spacing: -0.015em; color: var(--text-primary); }
 .fleet-prose h1 { font-size: 1.55em; line-height: 1.25; margin: 1.6rem 0 0.7rem; }

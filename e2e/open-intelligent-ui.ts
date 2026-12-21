@@ -542,7 +542,7 @@ try {
     cardUi: {
       promptId: "layout-audit-1",
       uiState: {},
-      openui: '$pick = "a"\n$tab = "email"\nroot = Col([Title("Clean preview heading", "lg"), Card([Row([Caption("Planned files"), Spacer(), Text("New src/discord/{types,gateway,store,openui,triage,bridge}.ts and hooks across runtime.ts, voice.ts, and SettingsView.tsx.")]), Table(["Surface", "Notes"], [["Fleet Workers", "Long multi-line technical description that wraps across several lines on a narrow mobile viewport to verify top alignment."]])]), Card([Form([RadioGroup($pick, [{value: "a", label: "Option A", description: "First option description."}, {value: "b", label: "Option B", description: "Second option description."}], "Pick one", "cards")])]), SegmentedControl($tab, [{value: "email", label: "Email to Cox"}, {value: "json", label: "Request log JSON"}, {value: "next", label: "PR #3228 & next steps"}], true)])',
+      openui: '$pick = "a"\n$tab = "email"\nroot = Col([Title("Clean preview heading", "lg"), Card([Markdown("First card paragraph.\\n\\nSecond card paragraph."), Row([Caption("Planned files"), Spacer(), Text("New src/discord/{types,gateway,store,openui,triage,bridge}.ts and hooks across runtime.ts, voice.ts, and SettingsView.tsx.")]), Table(["Surface", "Notes"], [["Fleet Workers", "Long multi-line technical description that wraps across several lines on a narrow mobile viewport to verify top alignment."]])]), Card([Form([RadioGroup($pick, [{value: "a", label: "Option A", description: "First option description."}, {value: "b", label: "Option B", description: "Second option description."}], "Pick one", "cards")])]), SegmentedControl($tab, [{value: "email", label: "Email to Cox"}, {value: "json", label: "Request log JSON"}, {value: "next", label: "PR #3228 & next steps"}], true)])',
     },
   });
   runtime.getChatHistory("firstmate").push({
@@ -580,10 +580,24 @@ try {
   const desktopMetrics = await layoutDialog.evaluate((dlg) => {
     const cards = Array.from(dlg.querySelectorAll<HTMLElement>(".openui-option-cards-card")).map((c) => Math.round(c.getBoundingClientRect().width));
     const cap = dlg.querySelector<HTMLElement>(".openui-intelligent-caption")!;
-    return { cards, capW: Math.round(cap.getBoundingClientRect().width) };
+    const cardParagraphs = Array.from(dlg.querySelectorAll<HTMLElement>(".openui-intelligent-card .fleet-prose p"));
+    const firstStyle = cardParagraphs[0] ? getComputedStyle(cardParagraphs[0]) : null;
+    const lastStyle = cardParagraphs.at(-1) ? getComputedStyle(cardParagraphs.at(-1)!) : null;
+    return {
+      cards,
+      capW: Math.round(cap.getBoundingClientRect().width),
+      pCount: cardParagraphs.length,
+      firstTop: firstStyle?.marginTop ?? null,
+      firstBottom: firstStyle ? parseFloat(firstStyle.marginBottom) : null,
+      lastBottom: lastStyle?.marginBottom ?? null,
+    };
   });
   assert(desktopMetrics.cards.length === 2 && desktopMetrics.cards.every((w) => w > 350), `2-option RadioGroup cards must fill desktop width via auto-fit, got ${desktopMetrics.cards}`);
   assert(desktopMetrics.capW >= 60, `Caption in Row must not crush on desktop, got ${desktopMetrics.capW}px`);
+  assert.equal(desktopMetrics.pCount, 2, "Card Markdown renders two paragraphs");
+  assert.equal(desktopMetrics.firstTop, "0px", "First paragraph inside card Markdown keeps zero top margin");
+  assert.equal(desktopMetrics.lastBottom, "0px", "Last paragraph inside card Markdown keeps zero bottom margin");
+  assert(desktopMetrics.firstBottom !== null && Math.abs(desktopMetrics.firstBottom - 9.1) < 0.5, `Card Markdown keeps 0.65em paragraph spacing, got ${desktopMetrics.firstBottom}px`);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);
   const mobileMetrics = await layoutDialog.evaluate((dlg) => {
