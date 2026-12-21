@@ -1,5 +1,5 @@
-import { Box, Code, Diff, Input, Markdown, Span, Text } from "../elements.ts";
-import { TextAttributes, type SyntaxStyle } from "@opentui/core";
+import { Box, Code, Diff, Input, Markdown, Span, Text, TextTable } from "../elements.ts";
+import { bold, fg, TextAttributes, type SyntaxStyle } from "@opentui/core";
 import type { ElementNode } from "@openuidev/lang-core";
 import { useRenderer } from "@opentui/react";
 import { useMemo, useState } from "react";
@@ -11,6 +11,9 @@ import type { AnnotatableBlock, OpenUiControl, ParsedOpenUi, PinnedNote } from "
 import { Media } from "./media.tsx";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
+
+const tableNumber = /^[-+−]?[$€£¥₹]?\s?\d[\d,]*(\.\d+)?\s?(%|[kKmMbB]|bn)?$/u;
+const tablePlaceholder = /^(?:n\/a|[-\u2013\u2014])?$/iu;
 
 function isElement(raw: unknown): raw is ElementNode {
   return Boolean(raw && typeof raw === "object" && (raw as ElementNode).type === "element");
@@ -649,30 +652,29 @@ export function OpenUiView(props: OpenUiViewProps) {
       }
 
       case "Table": {
-        const cols = Array.isArray(p["columns"]) ? p["columns"].map(String) : [];
-        const rows = Array.isArray(p["rows"]) ? (p["rows"] as unknown[]) : [];
+        const columns: string[] = Array.isArray(p["columns"]) ? p["columns"].map(String) : [];
+        if (!columns.length) return null;
+        const rows: unknown[][] = Array.isArray(p["rows"]) ? p["rows"].filter(Array.isArray) : [];
+        const cells = rows.map(row => columns.map((_, i) => displayCardRefs(String(row[i] ?? ""))));
+        const alignments = columns.map((_, i) => {
+          const values = cells.map(row => row[i]!.trim()).filter(value => !tablePlaceholder.test(value));
+          return values.length && values.every(value => tableNumber.test(value)) ? "right" : "left";
+        });
+        const text = fg(theme.text);
         return (
-          <Box key={key} flexDirection="column" width="100%">
-            <Box flexDirection="row" gap={2} border={["bottom"]} borderColor={theme.borderSubtle} customBorderChars={ThinRuleChars}>
-              {cols.map((col, ci) => (
-                <Text key={`${key}-h-${ci}`} fg={theme.textMuted} attributes={TextAttributes.BOLD} flexGrow={1}>
-                  {col}
-                </Text>
-              ))}
-            </Box>
-            {rows.map((row, ri) => {
-              const cells = Array.isArray(row) ? row : [];
-              return (
-                <Box key={`${key}-r-${ri}`} flexDirection="row" gap={2}>
-                  {cols.map((_, ci) => (
-                    <Text key={`${key}-c-${ri}-${ci}`} fg={theme.text} flexGrow={1} wrapMode="word">
-                      {displayCardRefs(String(cells[ci] ?? ""))}
-                    </Text>
-                  ))}
-                </Box>
-              );
-            })}
-          </Box>
+          <TextTable
+            key={key}
+            width="100%"
+            columnFitter="balanced"
+            columnAlignments={alignments}
+            cellPaddingX={1}
+            outerBorder={false}
+            borderColor={theme.border}
+            content={[
+              columns.map(col => [bold(text(col))]),
+              ...cells.map(row => row.map(value => [text(value)])),
+            ]}
+          />
         );
       }
 

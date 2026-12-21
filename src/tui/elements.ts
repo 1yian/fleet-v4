@@ -1,3 +1,5 @@
+import { TextTableRenderable, type TextTableOptions } from "@opentui/core";
+import { extend } from "@opentui/react";
 import type { JSX } from "@opentui/react/jsx-runtime";
 import { createElement } from "react";
 
@@ -16,3 +18,6 @@ export const ScrollBox = element("scrollbox");
 export const Span = element("span");
 export const Text = element("text");
 export const TextArea = element("textarea");
+
+extend({ "text-table": TextTableRenderable });
+export const TextTable = (props: TextTableOptions) => createElement<TextTableOptions>("text-table", props);

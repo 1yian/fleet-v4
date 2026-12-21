@@ -233,7 +233,26 @@ root = Col([Card([Title("Report export"), Text("Export the current report, inclu
   const decision = runtime.cards.listEntries(card.id).find(e => e.kind === "decision");
   assert.match(decision?.text ?? "", /Save this format\nFormat: JSON file/u);
   assert.equal(runtime.cards.get(card.id)?.holder, "firstmate");
-  console.log("PASS: Fleet PTY mouse navigation, theme and sidebar persistence, card previews, inline and expanded playback, WebM fallback, slash commands, live chat, annotations and decisions.");
+  runtime.getChatHistory("firstmate").push({
+    id: "table", mateId: "firstmate", role: "assistant", ts: Date.now(),
+    text: `root = Col([Card([Table(["Bucket", "Examples", "Count"], [["Scheduled routines & watches", "Daily monitor, overnight checks and post-merge deploy watches", 7], ["Chat", "Research", 123]])])])`,
+  });
+  await session(["--preview"], async ({ see, screen }) => {
+    await see("Research");
+    const lines = screen().split("\n");
+    const header = lines.findIndex(line => line.includes("Examples"));
+    const first = lines.findIndex(line => line.includes("Daily"));
+    const last = lines.findIndex(line => line.includes("Research"));
+    assert.ok(first === header + 2 && last > first + 2, screen());
+    assert.match(lines[header + 1]!, /─{3}/u);
+    assert.match(lines[last - 1]!, /─{3}/u);
+    assert.match(lines[first]!, / │ Daily/u);
+    assert.equal(lines[first]!.indexOf("Daily"), lines[header]!.indexOf("Examples"));
+    assert.equal(lines[last]!.indexOf("Research"), lines[header]!.indexOf("Examples"));
+    assert.equal(lines[first]!.indexOf("7"), lines[header]!.indexOf("Count") + 4);
+    assert.equal(lines[last]!.indexOf("123") + 2, lines[header]!.indexOf("Count") + 4);
+  }, 72);
+  console.log("PASS: Fleet PTY mouse navigation, theme and sidebar persistence, card previews, inline and expanded playback, WebM fallback, slash commands, live chat, annotations, decisions and wrapped tables.");
 } finally {
   release.resolve();
   await page?.close();
