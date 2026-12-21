@@ -4,7 +4,6 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { AssistantEntry, createRegistry, defineExtension, Harness, LiveDoc, type Conversation, type ConversationId, type EntryId, type Extension, type LiveState, type Submission, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -901,19 +900,17 @@ export class FleetRuntime {
     readonly conv: Conversation;
     readonly parentConvId: string;
     readonly forkAt: number;
-    readonly parentModel: { readonly provider: string; readonly modelId: string; readonly thinkingLevel: ModelThinkingLevel };
     readonly fresh: boolean;
   }> {
     const { conv: parent, agent } = await this.ensureMateConversation("firstmate");
     const forkAt = await lastSettledEntryId(parent);
-    const parentModel = { provider: agent.model.provider, modelId: agent.model.modelId, thinkingLevel: agent.thinkingLevel };
     if (forkAt !== null) {
       const child = await parent.fork(forkAt, { ownership: { kind: "ownerless" } }, BACKGROUND_CONTEXT);
       this.clonePromptSnapshots(String(parent.id), String(child.id));
-      return { conv: child, parentConvId: String(parent.id), forkAt: Number(forkAt), parentModel, fresh: false };
+      return { conv: child, parentConvId: String(parent.id), forkAt: Number(forkAt), fresh: false };
     }
     const child = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent }, BACKGROUND_CONTEXT);
-    return { conv: child, parentConvId: String(parent.id), forkAt: 0, parentModel, fresh: true };
+    return { conv: child, parentConvId: String(parent.id), forkAt: 0, fresh: true };
   }
 
   private forkChatKey = (forkId: string) => `fork:${forkId}`;
@@ -2063,7 +2060,7 @@ export class FleetRuntime {
     if (args.dispatch && args.fork) {
       const forked = await this.forkFirstMateConversation();
       forkedConversationId = String(forked.conv.id);
-      forkMeta = { parentConvId: forked.parentConvId, forkAt: forked.forkAt, forkedAt: Date.now(), ...(args.sameModel ? { sameModel: true } : {}), ...(args.tier ? { tier: args.tier } : {}), parentModel: forked.parentModel };
+      forkMeta = { parentConvId: forked.parentConvId, forkAt: forked.forkAt, forkedAt: Date.now() };
     }
 
     const state = args.dispatch ? undefined : "held";
@@ -2168,7 +2165,7 @@ export class FleetRuntime {
     if (args.fork) {
       const forked = await this.forkFirstMateConversation();
       forkedConversationId = String(forked.conv.id);
-      forkMeta = { parentConvId: forked.parentConvId, forkAt: forked.forkAt, forkedAt: Date.now(), ...(args.sameModel ? { sameModel: true } : {}), ...(args.tier ? { tier: args.tier } : {}), parentModel: forked.parentModel };
+      forkMeta = { parentConvId: forked.parentConvId, forkAt: forked.forkAt, forkedAt: Date.now() };
     }
     try {
       const updated = this.cards.dispatchExisting(existing.id, {
@@ -3110,10 +3107,7 @@ export class FleetRuntime {
       const title = displayCardRefs(card.title), brief = displayCardRefs(card.body);
       const provision = await provisionWorker(host, worktreePath, skillsFor("worker"), this.localBrowserError), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
       const forkMeta = card.forkMeta ?? null;
-      const targetTier = forkMeta?.tier ?? tierDec.value;
-      const sel = forkMeta?.sameModel && forkMeta.parentModel
-        ? await this.router.resolve("orchestrator", { stickyKey: `card:${card.id}`, override: { provider: forkMeta.parentModel.provider, modelId: forkMeta.parentModel.modelId, thinkingLevel: forkMeta.parentModel.thinkingLevel as ModelThinkingLevel } })
-        : await this.router.resolve(targetTier, { stickyKey: `card:${card.id}` });
+      const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
       let route = sel, modelLabel = `${sel.provider}/${sel.modelId}`;
@@ -3288,8 +3282,8 @@ export class FleetRuntime {
         }
         if (decision.action === "continue") {
           if (decision.fallback) {
-            const next = await this.router.resolve(targetTier, { stickyKey: `card:${card.id}` });
-            if (!next || (next.provider === route.provider && next.modelId === route.modelId)) throw new Error(`${message}; no other healthy model in the ${targetTier} tier.`);
+            const next = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
+            if (!next || (next.provider === route.provider && next.modelId === route.modelId)) throw new Error(`${message}; no other healthy model in the ${tierDec.value} tier.`);
             if (!stillRunning()) return;
             const livePreservePrefix = Boolean(this.conversationMeta.get(convKey)?.fork?.preservePrefix);
             await conv.configure({ maxTurns: null, ...agent, extensions: this.forkExtensionsFor("worker", livePreservePrefix), model: { provider: next.provider, modelId: next.modelId }, thinkingLevel: next.thinkingLevel }, BACKGROUND_CONTEXT);

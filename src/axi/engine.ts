@@ -28,7 +28,7 @@ export interface CreateCardAxiArgs {
   readonly branchFrom?: string; readonly needs?: readonly string[]; readonly blocks?: readonly string[]; readonly initiativeId?: string;
   readonly summary?: string; readonly openui?: string;
   readonly ask?: boolean; readonly dispatch?: boolean; readonly sharedBrowser?: boolean; readonly forceAsk?: boolean;
-  readonly fork?: boolean; readonly sameModel?: boolean; readonly tier?: string;
+  readonly fork?: boolean;
 }
 export interface UpdateCardAxiArgs {
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
@@ -38,7 +38,7 @@ export interface DispatchCardAxiArgs {
   readonly sharedBrowser?: boolean; readonly fromChat?: boolean;
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
   readonly branchFrom?: string; readonly needs?: readonly string[];
-  readonly fork?: boolean; readonly sameModel?: boolean; readonly tier?: string;
+  readonly fork?: boolean;
 }
 export interface CreateForkAxiArgs {
   readonly title?: string; readonly project?: string; readonly prompt?: string;
@@ -309,8 +309,6 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       ask: ["boolean", "Put the card in the captain's Inbox (holder=captain)"],
       dispatch: ["boolean", "Immediately dispatch a worker on this card"],
       fork: ["boolean", "Fork First Mate's live session context into the dispatched worker (preserves prefix cache)"],
-      "same-model": ["boolean", "With --fork, inherit First Mate's exact model instead of normal crew/background tier routing"],
-      tier: ["string", "With --fork, force a specific routing tier (background, quick, default, deep, visual)"],
       "shared-browser": sharedBrowserFlag,
       "force-ask": ["boolean", "Bypass repeat-decision gate when --ask is used"],
       ...CARD_VISUAL_FLAGS,
@@ -318,10 +316,6 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!p.ok) return p.res;
     if (p.f["shared-browser"] && !p.f.dispatch) return usageErr("--shared-browser requires --dispatch.", p.help);
     if (p.f.fork && !p.f.dispatch) return usageErr("--fork requires --dispatch.", p.help);
-    if ((p.f["same-model"] || p.f.tier) && !p.f.fork) return usageErr("--same-model and --tier require --fork.", p.help);
-    if (p.f["same-model"] && p.f.tier) return usageErr("Use either --same-model or --tier, not both.", p.help);
-    const tier = typeof p.f.tier === "string" ? p.f.tier.trim() : undefined;
-    if (tier && !["background", "quick", "default", "deep", "visual"].includes(tier)) return usageErr(`Invalid --tier '${tier}' (valid: background, quick, default, deep, visual).`, p.help);
     if (p.f.ask && p.f.dispatch) return usageErr("Use either --ask or --dispatch, not both.", p.help);
     const blocks = p.f.blocks as string[] | undefined;
     if (blocks?.length && p.f.dispatch) return usageErr("Cannot combine --blocks with --dispatch.", p.help);
@@ -348,8 +342,6 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       ask: Boolean(p.f.ask),
       dispatch: Boolean(p.f.dispatch),
       fork: Boolean(p.f.fork),
-      sameModel: Boolean(p.f["same-model"]),
-      tier,
       sharedBrowser: Boolean(p.f["shared-browser"]),
       forceAsk: Boolean(p.f["force-ask"]),
     });
@@ -384,8 +376,6 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     const p = parseCardCmd(args, `${bin} card dispatch <card_id> [--body "..."] [--project <id>] [--from-chat] [flags]`, "Dispatch a worker on an existing card (snapshots its approved visual plan and selections).", {
       body: ["string", "Short worker brief: locked decisions, review overrides and ## Out of scope"],
       fork: ["boolean", "Fork First Mate's live session context into the dispatched worker (preserves prefix cache)"],
-      "same-model": ["boolean", "With --fork, inherit First Mate's exact model instead of normal crew/background tier routing"],
-      tier: ["string", "With --fork, force a specific routing tier (background, quick, default, deep, visual)"],
       "shared-browser": sharedBrowserFlag,
       "from-chat": fromChatFlag,
       title: ["string", "Updated short title"],
@@ -395,10 +385,6 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     }, { repo: "project", need: "needs" });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
-    if ((p.f["same-model"] || p.f.tier) && !p.f.fork) return usageErr("--same-model and --tier require --fork.", p.help);
-    if (p.f["same-model"] && p.f.tier) return usageErr("Use either --same-model or --tier, not both.", p.help);
-    const tier = typeof p.f.tier === "string" ? p.f.tier.trim() : undefined;
-    if (tier && !["background", "quick", "default", "deep", "visual"].includes(tier)) return usageErr(`Invalid --tier '${tier}' (valid: background, quick, default, deep, visual).`, p.help);
     const reply = await backend.dispatchCard(principal, {
       sharedBrowser: Boolean(p.f["shared-browser"]),
       fromChat: Boolean(p.f["from-chat"]),
@@ -409,8 +395,6 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       branchFrom: p.f["branch-from"] as string | undefined,
       needs: p.f.needs as string[] | undefined,
       fork: Boolean(p.f.fork),
-      sameModel: Boolean(p.f["same-model"]),
-      tier,
     });
     return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message), `Run \`${bin} status\` to list configured projects`) : cardResult(reply);
   }

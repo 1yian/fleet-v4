@@ -65,7 +65,6 @@ export const api = {
   patchChatUiState: (mateId: string, messageId: string, patch: Record<string, unknown>) => send<{ message: ChatMessage }>("PATCH", `/api/chats/${enc(mateId)}/messages/${enc(messageId)}/ui-state`, { patch }),
   createFork: (input: { title?: string; project?: string | null; prompt?: string }) => send<{ fork: SessionFork }>("POST", "/api/forks", input),
   getFork: (forkId: string, page: { before?: string; from?: string } = {}) => req<{ fork: SessionFork; mateId: string; messages: ChatMessage[]; hasEarlier: boolean; reset?: boolean; serverTime: number; seq: number; stream: LiveStreamState }>(`/api/forks/${enc(forkId)}?${new URLSearchParams(page)}`),
-  renameFork: (forkId: string, title: string) => send<{ fork: SessionFork }>("PATCH", `/api/forks/${enc(forkId)}`, { title }),
   sendForkMessage: (forkId: string, text: string, whenBusy?: "steer" | "followUp", attachments?: string[], clientId?: string) => sendChatMessage<{ message: ChatMessage }>(`/api/forks/${enc(forkId)}/messages`, { text, whenBusy, attachments }, clientId),
   stopFork: (forkId: string) => send("POST", `/api/forks/${enc(forkId)}/stop`),
   withdrawForkMessage: (forkId: string, id: string) => send("DELETE", `/api/forks/${enc(forkId)}/messages/${enc(id)}`),

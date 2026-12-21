@@ -73,9 +73,6 @@ export interface CardForkMeta {
   readonly parentConvId: string;
   readonly forkAt: number;
   readonly forkedAt: number;
-  readonly sameModel?: boolean;
-  readonly tier?: string;
-  readonly parentModel?: { readonly provider: string; readonly modelId: string; readonly thinkingLevel: string };
 }
 export interface SessionFork {
   readonly id: string;

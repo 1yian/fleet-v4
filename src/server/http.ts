@@ -220,11 +220,6 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const messages = history.slice(start, end);
       return json({ fork, mateId: chatKey, messages, ...(cursor < 0 ? { reset: true } : {}), hasEarlier: start > 0, serverTime: Date.now(), seq: runtime.bus.seq, stream: runtime.getLiveStream(chatKey) });
     }],
-    ["PATCH", /^\/api\/forks\/([^/]+)$/u, async ({ req, m }) => {
-      const b = await readJson<{ title?: string }>(req);
-      const updated = runtime.cards.updateFork(dec(m), { title: b.title });
-      return updated ? json({ fork: updated }) : notFound("Fork not found");
-    }],
     ["GET", /^\/api\/forks\/([^/]+)\/messages\/receipt\/([0-9a-f]{32})$/u, ({ m }) => {
       const fork = runtime.cards.getFork(dec(m));
       if (!fork) return notFound("Fork not found");

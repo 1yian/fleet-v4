@@ -1068,19 +1068,13 @@ export class CardStore {
   }
 
   updateFork(id: string, patch: {
-    readonly title?: string; readonly project?: string | null; readonly host?: string | null;
-    readonly worktreePath?: string | null; readonly branchName?: string | null; readonly cardId?: string | null;
+    readonly cardId?: string | null;
     readonly status?: SessionForkStatus; readonly handbackSummary?: string;
   }): SessionFork | null {
     return this.db.transaction(() => {
       const existing = this.getFork(id);
       if (!existing) return null;
       const cols: Record<string, string | number | null> = {};
-      if (patch.title !== undefined) cols.title = patch.title.trim().slice(0, 80) || existing.title;
-      if (patch.project !== undefined) cols.project = patch.project;
-      if (patch.host !== undefined) cols.host = patch.host;
-      if (patch.worktreePath !== undefined) cols.worktree_path = patch.worktreePath;
-      if (patch.branchName !== undefined) cols.branch_name = patch.branchName;
       if (patch.cardId !== undefined) cols.card_id = patch.cardId;
       if (patch.status !== undefined) cols.status = patch.status;
       if (patch.handbackSummary !== undefined) cols.handback_summary = patch.handbackSummary;

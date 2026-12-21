@@ -47,7 +47,6 @@ try {
   let resumedForkWorkerZoomOk = false;
   let compactedWorkerCaptainZoomOk = false;
   let preCompactedPromotedHandoffOk = false;
-  let sameModelWorkerProvider = "";
   let defaultForkWorkerProvider = "";
   let slowCompactStarted = false;
   let autoCompactAborted = false;
@@ -185,15 +184,6 @@ try {
               preCompactedPromotedHandoffOk = ctx.messages.some((m) => m.role === "toolResult" && m.toolName === "captain_zoom" && !m.isError && JSON.stringify(m.content).includes("Let us design PKCE token rotation"));
               return fauxAssistantMessage([
                 fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Verified pre-compacted promoted worker"' }),
-              ], { stopReason: "toolUse" });
-            }
-            return fauxAssistantMessage("Reported done.");
-          }
-          if (userText.includes("[Session Fork - Autonomous Worker Handoff]") && userText.includes("Same model cache audit")) {
-            sameModelWorkerProvider = ctx.provider;
-            if (toolResults === 0) {
-              return fauxAssistantMessage([
-                fauxToolCall("bash", { command: 'fleet-worker report --status done --summary "Completed same-model forked audit"' }),
               ], { stopReason: "toolUse" });
             }
             return fauxAssistantMessage("Reported done.");
@@ -351,17 +341,6 @@ try {
     const autoFinished = await runtime.finishInteractiveFork(autoCompactFork.id, { note: "Closed during auto-compaction", wakeFirstMate: false });
     assert.equal(autoFinished.fork.status, "archived");
     assert(autoCompactAborted, "Finishing an interactive fork must cancel in-flight background auto-compaction");
-
-    const sameModelAxi = await runtime.executeAxi(runtime.getOperatorToken(), [
-      "card", "create", "--title", "Same model fork", "--project", "demo-app",
-      "--body", "Same model cache audit", "--dispatch", "--fork", "--same-model",
-    ]);
-    assert.equal(sameModelAxi.exitCode, 0, sameModelAxi.stdout);
-    await waitUntil(
-      () => runtime.cards.list().find((c) => c.title === "Same model fork" && c.state === "held" && c.holder === "firstmate"),
-      "same-model forked worker finishes",
-    );
-    assert.equal(sameModelWorkerProvider, "anthropic", "--same-model override should inherit First Mate's exact provider/model");
 
     const projFork = await runtime.createInteractiveFork({ project: "demo-app", title: "Project fork promote" });
     assert(projFork.worktreePath && projFork.branchName, "Project-bound interactive fork must provision isolated worktree and branch");
