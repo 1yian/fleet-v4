@@ -78,6 +78,7 @@ export interface AxiBackend {
   readonly listForks?: (all?: boolean) => readonly SessionFork[];
   readonly finishFork?: (args: FinishForkAxiArgs) => Promise<ActionReply>;
   readonly promoteFork?: (args: PromoteForkAxiArgs) => Promise<ActionReply>;
+  readonly discord?: (args: readonly string[]) => Promise<{ readonly ok: boolean; readonly data?: Record<string, unknown>; readonly error?: string }>;
   readonly renameBranch: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, name: string) => Promise<void>;
   readonly workerReport: (principal: Extract<AxiPrincipal, { readonly role: "worker" }>, report: WorkerReport) => Promise<ActionReply> | ActionReply;
   readonly dreamerAlert: (principal: Extract<AxiPrincipal, { readonly role: "dreamer" }>, prompt: string) => Promise<string>;
@@ -542,7 +543,7 @@ async function runMateForkAxi(backend: AxiBackend, bin: string, rest: readonly s
 }
 
 async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, forks, projects and machines\ncommands:\n  card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | models | accounts | status | skill [name [file]] | setup <action>`;
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, forks, projects and machines\ncommands:\n  card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | discord <status|channels|history|react> | models | accounts | status | skill [name [file]] | setup <action>`;
   if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects and machines", [`Run \`${bin} card list\` or \`${bin} card <id>\` to inspect cards`, `Run \`${bin} fork create [--project <id>]\` to open an interactive session fork`, `Run \`${bin} card create --title "..." --ask\` to create a visual Plan Card`, `Run \`${bin} card dispatch <id> --project <id> --body "..."\` to start a worker`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
@@ -563,6 +564,13 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     try { return ok(backend.trigger(op, id, { ...spec, maxFires, timeoutMs })); }
     catch (err) { return usageErr(String(err), p.help); }
   }
+  if (cmd === "discord") {
+    const discordHelp = `usage: ${bin} discord <status|channels|history|react>\ndescription: Inspect Discord channels/history or react with emojis through the Discord bridge\nexamples:\n  ${bin} discord status\n  ${bin} discord channels\n  ${bin} discord history <channel_id> [--limit 20]\n  ${bin} discord react <channel_id> <message_id> <emoji>`;
+    if (rest[0] === "--help" || rest[0] === "-h" || rest[0] === "help") return ok(discordHelp);
+    if (!backend.discord) return cmdErr("Discord bridge is unavailable.");
+    const res = await backend.discord(rest);
+    return res.ok ? ok(res.data ?? { status: "ok" }) : cmdErr(res.error ?? "Discord command failed", discordHelp);
+  }
   if (cmd === "models") { const p = parseCmd(rest, `${bin} models`, "Show current routing and health (read-only)", {}); return !p.ok ? p.res : p.pos.length || !backend.getModels ? usageErr("Read-only command", p.help) : ok(await backend.getModels()); }
   if (cmd === "accounts") { const p = parseCmd(rest, `${bin} accounts [list|status]`, "List account status (read-only)", {}); return !p.ok ? p.res : p.pos.length > 1 || (p.pos[0] && !["list", "status"].includes(p.pos[0])) ? usageErr("Read-only command", p.help) : ok({ accounts: await backend.getAccounts() }); }
   if (cmd === "setup") {
@@ -576,7 +584,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, project: f.project as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
     return reply.status === "failed" ? cmdErr(reply.message) : ok({ ...reply, action });
   }
-  return usageErr(`unknown command '${cmd}' (valid: card, fork, trigger, models, accounts, status, skill, setup)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, fork, trigger, discord, models, accounts, status, skill, setup)`, topHelp);
 }
 
 async function runForkAxi(principal: Extract<AxiPrincipal, { readonly role: "fork" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {

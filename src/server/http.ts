@@ -15,7 +15,7 @@ import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
 import { parseSecretHttpUrl, SecretInputError } from "../security/secretStore.ts";
 import { attachmentRoute, InvalidAttachment, maxFileBytes, resolveAttachments } from "./attachments.ts";
-import { voiceService } from "./voice.ts";
+import { DiscordConfigPatchSchema } from "../discord/types.ts";
 
 const SourceInputSchema = SourceConfigSchema.omit({ secrets: true }).extend({
   id: SourceConfigSchema.shape.id.optional(),
@@ -99,7 +99,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
   const signIn = new AccountSignIn(runtime.router, runtime.scrubber.scrubText);
   const snapshotCard = createCardSnapshotter();
 
-  const voice = voiceService(runtime);
+  const voice = runtime.voice;
   const trustedVoiceOrigin = (() => { try { const parsed = new URL(process.env.FLEET_VOICE_ORIGIN ?? ""); return parsed.protocol === "https:" || (parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)) ? parsed.origin : undefined; } catch { return undefined; } })();
   const cardDetailPath = /^\/api\/cards\/([^/]+)(?:\/(summary|diff|worker-logs))?$/u;
   type Ctx = { req: Request; url: URL; m: RegExpExecArray; cardReview: boolean };
@@ -116,6 +116,19 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["GET", /^\/api\/voice\/route$/u, () => json({ route: voice.route() })],
     ["POST", /^\/api\/voice$/u, async ({ req }) => { await voice.change(await req.json()); return json({ ok: true }); }],
     ["POST", /^\/api\/voice\/transcribe$/u, async ({ req }) => json(await voice.transcribe(req))],
+    ["GET", /^\/api\/discord$/u, () => json(runtime.discord.status())],
+    ["PUT", /^\/api\/discord$/u, async ({ req }) => {
+      const parsed = DiscordConfigPatchSchema.safeParse(await req.json());
+      if (!parsed.success) return json({ error: "Invalid Discord settings" }, 400);
+      return json(await runtime.discord.updateConfig(parsed.data));
+    }],
+    ["POST", /^\/api\/discord\/token$/u, async ({ req }) => {
+      const parsed = z.object({ token: z.string() }).safeParse(await req.json());
+      if (!parsed.success) return json({ error: "Token string is required" }, 400);
+      try { return json(await runtime.discord.setToken(parsed.data.token)); }
+      catch (err) { if (err instanceof SecretInputError) return json({ error: err.message }, 400); throw err; }
+    }],
+    ["POST", /^\/api\/discord\/reconnect$/u, async () => json(await runtime.discord.reconnect())],
     ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],
     ["PUT", /^\/api\/models\/(\w+)$/u, async ({ req, m }) => {
       const tier = dec(m); if (!Object.hasOwn(TIERS, tier)) return notFound();
@@ -481,9 +494,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (origin === null) try { origin = new URL(req.headers.get("referer") ?? "").origin; } catch {}
         if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
       }
+      const discordRoute = /^\/api\/discord(?:\/|$)/u.test(url.pathname) && req.method !== "GET";
       const accountRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/"));
       const cardReview = url.searchParams.get("review") === "1" && cardDetailPath.exec(url.pathname)?.[2] === "summary";
-      const privateRoute = accountRoute || cardReview;
+      const privateRoute = accountRoute || cardReview || discordRoute;
       const routeMethod = req.method === "HEAD" && url.pathname.startsWith("/api/attachments/") ? "GET" : req.method;
       if (privateRoute || attachments) {
         let origin = req.headers.get("origin");
@@ -491,7 +505,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
         if (req.method === "OPTIONS") return new Response(null, { status: 204 });
         if (attachments) return attachmentRoute(req, attachments[1]);
-        if (accountRoute && req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
+        if ((accountRoute || discordRoute) && req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
       }
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
       try {
@@ -516,7 +530,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         return notFound();
       } catch (err) {
         if (voiceRoute) return Response.json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, { status: 422 });
-        if (privateRoute) return Response.json({ error: cardReview ? "Card review failed" : "Account request failed" }, { status: 500 });
+        if (privateRoute) return Response.json({ error: cardReview ? "Card review failed" : discordRoute ? runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) : "Account request failed" }, { status: 500 });
         if (err instanceof InvalidAttachment || err instanceof InvalidCardAction) return json({ error: err.message }, 400);
         return json({ error: runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) }, 500);
       }

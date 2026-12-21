@@ -19,7 +19,11 @@ const changeSchema = z.discriminatedUnion("action", [
 export type VoiceChange = z.infer<typeof changeSchema>;
 const cudaWheel = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe_cpp_native_cu12-0.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl";
 const maxAudioBytes = 25_000_000;
-const audioExtensions = { "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/wav": "wav" };
+const audioExtensions: Record<string, string> = {
+  "audio/webm": "webm", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/ogg": "ogg", "audio/opus": "ogg",
+  "audio/wav": "wav", "audio/x-wav": "wav", "audio/mpeg": "mp3", "audio/flac": "flac",
+};
+const groqApiBase = () => (process.env.FLEET_GROQ_API_BASE || "https://api.groq.com/openai/v1").replace(/\/+$/u, "");
 const gpuFn = 'fleet_gpu() { command -v nvidia-smi >/dev/null 2>&1 || return 0; if [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && [ -z "$CUDA_VISIBLE_DEVICES" ]; then return 0; fi; rows="$(nvidia-smi --query-gpu=index,uuid,name,memory.total --format=csv,noheader,nounits 2>/dev/null || true)"; [ -n "$rows" ] || return 0; first="${CUDA_VISIBLE_DEVICES-}"; first="${first%%,*}"; echo "$rows" | { count=0; picked=0; bestname=""; bestmem=""; while IFS= read -r l; do rest="${l#*, }"; uuid="${rest%%, *}"; rest="${rest#*, }"; mem="${rest##*, }"; name="${rest%, *}"; case "$mem" in ""|*[!0-9]*) continue ;; esac; count=$((count+1)); pick=1; case "$first" in ""|*[!0-9]*) if [ -n "$first" ]; then [ "$uuid" = "$first" ] || pick=0; fi ;; esac; if [ "$pick" = 1 ]; then picked=$((picked+1)); if [ -z "$bestmem" ] || [ "$mem" -lt "$bestmem" ]; then bestname="$name"; bestmem="$mem"; fi; fi; done; case "$first" in ""|*[!0-9]*) ;; *) [ "$first" -lt "$count" ] || picked=0 ;; esac; if [ "$picked" -eq 1 ]; then echo "$bestname, $bestmem"; elif [ "$picked" -gt 1 ]; then echo "Smallest of $picked GPUs, $bestmem"; fi; }; return 0; }';
 const cudaAvailable = 'test "$(uname -s):$(uname -m)" = Linux:x86_64 && test "$(nvidia-smi 2>/dev/null | sed -n "s/.*CUDA Version: *\\([0-9]*\\).*/\\1/p" | head -1)" -ge 12 2>/dev/null && test -n "$(fleet_gpu)"';
 const decode = `import array, subprocess, sys, transcribe_cpp as t
@@ -160,15 +164,12 @@ export function voiceService(runtime: FleetRuntime) {
       });
     }
   }
-  async function transcribe(req: Request) {
-    const type = req.headers.get("content-type")?.split(";")[0] ?? "";
-    const extension = audioExtensions[type as keyof typeof audioExtensions];
-    if (!Object.hasOwn(audioExtensions, type)) throw Error("Unsupported recording format. Try a different browser.");
-    if (Number(req.headers.get("content-length")) > maxAudioBytes) throw Error("Record a clip smaller than 25 MB.");
-    const audio = await req.blob();
+  async function transcribeAudio(audio: Blob, contentType: string) {
+    const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+    const extension = Object.hasOwn(audioExtensions, type) ? audioExtensions[type] : undefined;
+    if (!extension) throw Error("Unsupported recording format. Try a different browser.");
     if (!audio.size || audio.size > maxAudioBytes) throw Error("Record a non-empty clip smaller than 25 MB.");
     const snap = snapshot();
-    if (req.headers.get("x-voice-route") !== snap.route) throw Error("Voice settings changed. Refresh and record again.");
     let text: string;
     if (snap.provider === "groq") {
       const key = runtime.secretStore.getGroqKey();
@@ -177,7 +178,7 @@ export function voiceService(runtime: FleetRuntime) {
       data.set("model", "whisper-large-v3-turbo");
       data.set("language", "en");
       data.set("file", new File([audio], `clip.${extension}`, { type }));
-      const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: data, signal: AbortSignal.timeout(90_000) });
+      const response = await fetch(`${groqApiBase()}/audio/transcriptions`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: data, signal: AbortSignal.timeout(90_000) });
       if (!response.ok) throw Error(response.status === 401 ? "Groq rejected the API key. Update it in Settings > Voice." : `Groq transcription failed (${response.status}). Try again.`);
       text = z.object({ text: z.string() }).parse(await response.json()).text;
     } else {
@@ -187,6 +188,16 @@ export function voiceService(runtime: FleetRuntime) {
     if (!text.trim()) throw Error("No speech detected. Try recording again.");
     return { text: text.trim() };
   }
-  return { status, route: () => snapshot().route, revision: () => revision, change, transcribe };
+  async function transcribe(req: Request) {
+    const type = req.headers.get("content-type")?.split(";")[0] ?? "";
+    if (!Object.hasOwn(audioExtensions, type)) throw Error("Unsupported recording format. Try a different browser.");
+    if (Number(req.headers.get("content-length")) > maxAudioBytes) throw Error("Record a clip smaller than 25 MB.");
+    const audio = await req.blob();
+    if (!audio.size || audio.size > maxAudioBytes) throw Error("Record a non-empty clip smaller than 25 MB.");
+    const snap = snapshot();
+    if (req.headers.get("x-voice-route") !== snap.route) throw Error("Voice settings changed. Refresh and record again.");
+    return transcribeAudio(audio, type);
+  }
+  return { status, route: () => snapshot().route, revision: () => revision, change, transcribe, transcribeAudio };
 }
 export type VoiceStatus = Awaited<ReturnType<ReturnType<typeof voiceService>["status"]>>;

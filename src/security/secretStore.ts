@@ -7,6 +7,7 @@ type SecretEntry = { readonly value: string; readonly updatedAt: number };
 type SecretVault = Record<string, Record<string, SecretEntry>>;
 const maskSecret = (v: string) => (v.length <= 4 ? "••••" : `••••${v.slice(-4)}`);
 const isGroqKey = (value: unknown): value is string => typeof value === "string" && value.length <= 512 && /^gsk_[A-Za-z0-9._~+/-]+=*$/u.test(value);
+const isDiscordToken = (value: unknown): value is string => typeof value === "string" && value.length >= 20 && value.length <= 512 && !/\s/u.test(value) && !LONE_SURROGATE.test(value);
 
 export function parseSecretHttpUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -72,11 +73,12 @@ export class SecretStore {
   readonly secretsDir: string;
   readonly vaultPath: string;
   private readonly sourcesPath: string;
-  private readonly groqKeyPath: string;
+  private readonly servicesPath: string;
   private vault: SecretVault = {};
   private sourceVault = new Map<string, SecretEntry>();
   private readonly leases = new Set<ReadonlyArray<{ readonly name: string; readonly value: string }>>();
   private groqKey: string | undefined;
+  private discordToken: string | undefined;
   private revision = 0;
   private readonly epoch = crypto.randomUUID();
 
@@ -84,17 +86,20 @@ export class SecretStore {
     this.secretsDir = join(fleetHome, "secrets");
     this.vaultPath = join(this.secretsDir, "vault.json");
     this.sourcesPath = join(this.secretsDir, "sources.json");
-    this.groqKeyPath = join(this.secretsDir, "services.json");
+    this.servicesPath = join(this.secretsDir, "services.json");
     mkdirSync(this.secretsDir, { recursive: true, mode: 0o700 });
     try { chmodSync(this.secretsDir, 0o700); } catch {}
     if (existsSync(this.vaultPath)) this.vault = loadVault(this.vaultPath);
     if (existsSync(this.sourcesPath)) {
       try { const parsed = JSON.parse(readFileSync(this.sourcesPath, "utf8")) as Record<string, SecretEntry>; if (parsed && typeof parsed === "object") this.sourceVault = new Map(Object.entries(parsed)); } catch {}
     }
-    if (existsSync(this.groqKeyPath)) {
+    if (existsSync(this.servicesPath)) {
       try {
-        const parsed: unknown = JSON.parse(readFileSync(this.groqKeyPath, "utf8"));
-        if (parsed && typeof parsed === "object" && "GROQ_API_KEY" in parsed && isGroqKey(parsed.GROQ_API_KEY)) this.groqKey = parsed.GROQ_API_KEY;
+        const parsed: unknown = JSON.parse(readFileSync(this.servicesPath, "utf8"));
+        if (parsed && typeof parsed === "object") {
+          if ("GROQ_API_KEY" in parsed && isGroqKey(parsed.GROQ_API_KEY)) this.groqKey = parsed.GROQ_API_KEY;
+          if ("DISCORD_BOT_TOKEN" in parsed && isDiscordToken(parsed.DISCORD_BOT_TOKEN)) this.discordToken = parsed.DISCORD_BOT_TOKEN;
+        }
       } catch {}
     }
   }
@@ -135,17 +140,13 @@ export class SecretStore {
 
   getSourceEnv = (linked: readonly string[]): Record<string, string> => Object.fromEntries(linked.flatMap((name) => { const entry = this.sourceVault.get(name); return entry ? [[name, entry.value]] : []; }));
 
+  private persistServices(groqKey: string | undefined, discordToken: string | undefined) {
+    writeAtomic(this.servicesPath, JSON.stringify({ GROQ_API_KEY: groqKey, DISCORD_BOT_TOKEN: discordToken }, null, 2));
+  }
+
   setGroqKey(value: string | undefined) {
     if (value !== undefined && !isGroqKey(value)) throw Error("Enter a valid Groq API key beginning with gsk_.");
-    const staged = `${this.groqKeyPath}.${process.pid}.tmp`;
-    try {
-      writeFileSync(staged, JSON.stringify({ GROQ_API_KEY: value }, null, 2), { mode: 0o600 });
-      chmodSync(staged, 0o600);
-      renameSync(staged, this.groqKeyPath);
-    } catch (error) {
-      rmSync(staged, { force: true });
-      throw error;
-    }
+    this.persistServices(value, this.discordToken);
     this.groqKey = value;
     this.revision++;
   }
@@ -153,6 +154,15 @@ export class SecretStore {
   getGroqKey = () => this.groqKey;
 
   getGroqKeyRevision = () => `${this.epoch}:${this.revision}`;
+
+  setDiscordToken(value: string | undefined) {
+    const clean = value?.trim() || undefined;
+    if (clean !== undefined && !isDiscordToken(clean)) throw new SecretInputError("Enter a valid Discord bot token.");
+    this.persistServices(this.groqKey, clean);
+    this.discordToken = clean;
+  }
+
+  getDiscordToken = () => this.discordToken;
 
   set(scope: string, name: string, value: string): SecretMeta {
     const cleanScope = scope.trim() || "global", cleanName = name.trim();
@@ -194,6 +204,7 @@ export class SecretStore {
     ...[...this.sourceVault].map(([name, e]) => ({ name, value: e.value })),
     ...[...this.leases].flat().filter(({ value }) => value.length >= 4),
     ...(this.groqKey ? [{ name: "GROQ_API_KEY", value: this.groqKey }] : []),
+    ...(this.discordToken ? [{ name: "DISCORD_BOT_TOKEN", value: this.discordToken }] : []),
   ]
     .sort((a, b) => b.value.length - a.value.length);
 }

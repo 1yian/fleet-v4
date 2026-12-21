@@ -41,6 +41,7 @@ export class DiagnosticsEngine {
   setServerAddress(host: string, port: number) { this.serverAddress = { host, port }; }
   private addr() { const cfg = this.deps.configStore.get(); return { host: this.serverAddress?.host ?? cfg.host, port: this.serverAddress?.port ?? cfg.port }; }
   getLocalApiUrl() { const { host, port } = this.addr(); return `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`; }
+  getLastServerUrls() { return { localUrl: this.getLocalApiUrl(), tailscaleUrl: this.lastReport?.server.tailscaleUrl ?? null }; }
   getRemoteApiUrl() { const { host, port } = this.addr(), ts = getLocalTailscaleInfo(); return (host === "0.0.0.0" || host === ts.ip) && ts.ip ? `http://${ts.ip}:${port}` : host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0" ? `http://${host}:${port}` : `http://127.0.0.1:${port}`; }
   private signatureIn = (cfg: ReturnType<ConfigStore["get"]>, hostId: string): string => {
     const host = cfg.hosts.find((h) => h.id === hostId);

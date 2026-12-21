@@ -20,7 +20,7 @@ async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
   } catch { process.stdout.write(`error: Fleet daemon unreachable at ${apiUrl}\nhelp: Start Fleet with \`fleet daemon start\` or \`fleet up\`\n`); return 1; }
 }
 
-const AXI_COMMANDS = new Set(["trigger", "models", "card", "fork", "setup", "status"]);
+const AXI_COMMANDS = new Set(["trigger", "discord", "models", "card", "fork", "setup", "status"]);
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -34,7 +34,7 @@ async function main(): Promise<void> {
     return;
   }
   if (cmd === "tui") return (await import("./tui/index.ts")).runTui(args.slice(1));
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | tui | review-acp install | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | models | status | setup"); return; }
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | tui | review-acp install | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | discord | models | status | setup"); return; }
   if (cmd === "lock") {
     const slots = args.indexOf("--slots"), maxSlots = Math.max(1, Number(slots >= 0 ? args[slots + 1] : 2) || 2), dashIdx = args.indexOf("--"), cmdParts = dashIdx >= 0 ? args.slice(dashIdx + 1) : args.slice(1);
     if (!cmdParts.length) { console.error("Usage: fleet lock --slots N -- <command>"); process.exit(1); }

@@ -142,6 +142,14 @@ fleet trigger show t-12345678
 - Events replay from a persisted cursor: `card.done`, `card.canceled`, `card.closed` (either), `card.held`, `card.failed`, and `merge.landed` (a merged worker report). Filter on exact `project=`, `holder=`, and `mate=` values.
 - Open **Routines** in the sidebar to inspect watches. A **One time** (`at:`) routine is hidden once it fires, expires, or reaches its scheduled time, even if it is paused. Hiding it does not delete it. Use `fleet trigger show <id>` for recent results, and `pause`, `resume`, or `rm` to manage your watches. Paused event triggers skip events received while paused.
 
+## Discord bridge
+
+Configure the bridge in **Settings > Discord**. Create a bot in the Discord Developer Portal with **Message Content Intent** enabled, paste its token (saved write-only in Fleet's secret store and scrubbed from agent output), invite the bot to your servers, and enter your **Captain Discord User ID**. Access is strictly captain-only: Fleet ignores messages and interactions from all other Discord users everywhere.
+
+- **Chat and voice**: Direct Messages always trigger First Mate. Server channels default to `@mention` or reply, with per-channel overrides for `always`, `mention`, or `off` and a configurable channel context window (0-100 recent messages). Native Discord voice memos and audio attachments are transcribed through Fleet's configured voice pipeline (`Settings > Voice`).
+- **Presence**: First Mate controls its own Discord presence with no mechanical status reactions. It can reply normally, react with an emoji via `fleet discord react <channel_id> <message_id> <emoji>`, read earlier messages via `fleet discord history <channel_id> [--limit N]`, inspect state via `fleet discord status` and `fleet discord channels`, or call `yield()` to stay silent.
+- **Inbox cards and sync**: Mirror captain-held Inbox decision cards to **Captain DM**, a **Dedicated channel**, or **Off**. Mirrored cards support interactive buttons, selects, reply modals, reply-to-message answers, and snooze, with an **Open in Fleet** link for videos, screenshots, write-only secrets, and browser takeover. Proactive First Mate updates mirror to the configured Inbox channel (or Captain DM) without mirroring routine Web UI chat turns.
+
 ## Architecture
 
 See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
@@ -153,6 +161,7 @@ See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 - **Worktrees, SSH Placement & Secrets (`src/runner/`, `src/security/`)**: Local and SSH multi-machine worker placement with host-pinned worktree resume, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
 - **Memory & Dreaming (`src/memory/`)**: Global `memory_summary.md` + `MEMORY.md` handbooks, immediate captain remember/forget overrides, and First Mate read-only proactive Dreamer checkpoints (14-day rolling).
 - **Browser (`src/browser/`)**: First Mate uses a persistent signed-in Chrome through a CDP proxy. See [Browser delegation](#browser-delegation) for worker sessions and captain takeover.
+- **Discord (`src/discord/`)**: Captain-only Discord Gateway bridge, OpenUI-to-Discord card mirror, and SQLite state store. See [Discord bridge](#discord-bridge).
 - **Web App (`web/`)**: Three-pane Linear/ChatGPT React 19 + Tailwind v4 UI with one [Open Intelligent UI](docs/openui.md) renderer for streamed mate chat, embedded cards, and Inbox reviews with persistent `ui_state`, `Cmd+K` palette, dark/light themes, and mobile slide-over drawer.
 
 ## End-to-End Verification
