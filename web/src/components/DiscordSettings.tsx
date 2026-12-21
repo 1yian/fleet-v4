@@ -3,7 +3,13 @@ import { ExternalLink, RefreshCw, Trash2 } from "lucide-react";
 import type { DiscordChannelMode, DiscordConfig, DiscordInboxTarget, DiscordStatus } from "../../../src/discord/types.ts";
 import { api } from "../api.ts";
 import type { BootstrapPayload } from "../types.ts";
-import { Badge, Button, errorMessage, Input, Select, SettingRow, SettingSection, StatusDot } from "./ui.tsx";
+import { Badge, Button, errorMessage, Input, Select, SettingRow, SettingSection, StatusDot } from "./ui";
+
+const CHANNEL_MODES = [
+  { value: "mention", label: "@mention or reply" },
+  { value: "always", label: "Always listen" },
+  { value: "off", label: "Off" },
+] as const;
 
 const STATE_TONE: Record<DiscordStatus["state"], { tone: "ok" | "warn" | "danger" | "neutral"; label: string }> = {
   connected: { tone: "ok", label: "Connected" },
@@ -162,12 +168,9 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
           aria-label="Default server channel mode"
           disabled={busy}
           value={status.config.defaultMode}
-          onChange={(e) => void patchConfig({ defaultMode: e.target.value as DiscordChannelMode }, "Updated default server mode.")}
-        >
-          <option value="mention">@mention or reply (default)</option>
-          <option value="always">Always listen</option>
-          <option value="off">Off</option>
-        </Select>
+          options={CHANNEL_MODES}
+          onValueChange={(value) => void patchConfig({ defaultMode: value as DiscordChannelMode }, "Updated default server mode.")}
+        />
       </SettingRow>
 
       <SettingRow label="Inbox decision cards" description="Where Fleet mirrors Inbox cards with interactive Discord buttons and selects.">
@@ -175,12 +178,13 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
           aria-label="Inbox decision cards"
           disabled={busy}
           value={status.config.inboxTarget}
-          onChange={(e) => void patchConfig({ inboxTarget: e.target.value as DiscordInboxTarget }, "Updated Inbox target.")}
-        >
-          <option value="dm">Captain DM</option>
-          <option value="channel">Dedicated channel</option>
-          <option value="off">Off</option>
-        </Select>
+          options={[
+            { value: "dm", label: "Captain DM" },
+            { value: "channel", label: "Dedicated channel" },
+            { value: "off", label: "Off" },
+          ]}
+          onValueChange={(value) => void patchConfig({ inboxTarget: value as DiscordInboxTarget }, "Updated Inbox target.")}
+        />
       </SettingRow>
 
       {status.config.inboxTarget === "channel" && <SettingRow label="Inbox channel" description="Choose a channel from a connected server or enter a channel ID." vertical>
@@ -194,16 +198,13 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
           {allChannels.length > 0 && <Select
             aria-label="Select Inbox channel"
             className="min-w-44"
-            value={allChannels.some((c) => c.id === inboxChannelId) ? inboxChannelId : ""}
-            onChange={(e) => {
-              const id = e.target.value;
-              setInboxChannelId(id);
-              if (id) void patchConfig({ inboxChannelId: id }, "Saved Inbox channel.");
-            }}
-          >
-            <option value="">Choose channel...</option>
-            {allChannels.map((c) => <option key={c.id} value={c.id}>#{c.name} ({c.guildName})</option>)}
-          </Select>}
+            value={allChannels.some((c) => c.id === inboxChannelId) ? inboxChannelId : "choose"}
+            options={[
+              { value: "choose", label: "Choose channel...", disabled: true },
+              ...allChannels.map((c) => ({ value: c.id, label: `#${c.name} (${c.guildName})` })),
+            ]}
+            onValueChange={(id) => void patchConfig({ inboxChannelId: id }, "Saved Inbox channel.")}
+          />}
           <Input
             aria-label="Inbox channel ID"
             className="min-w-44 flex-1 font-mono text-[12px]"
@@ -242,25 +243,20 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
 
     {status && <SettingSection title="Channel overrides" description="Override the trigger mode for specific channels.">
       {allChannels.map((ch) => {
-        const current = overrides[ch.id]?.mode ?? "";
+        const current = overrides[ch.id]?.mode ?? "default";
         return <SettingRow key={ch.id} label={`#${ch.name}`} description={`${ch.guildName} · ${ch.id}`}>
           <Select
             aria-label={`Mode for #${ch.name}`}
             disabled={busy}
             value={current}
-            onChange={(e) => {
+            options={[{ value: "default", label: `Default (${status.config.defaultMode})` }, ...CHANNEL_MODES]}
+            onValueChange={(value) => {
               const nextChannels = { ...overrides };
-              const val = e.target.value as DiscordChannelMode | "";
-              if (!val) delete nextChannels[ch.id];
-              else nextChannels[ch.id] = { ...nextChannels[ch.id], mode: val };
+              if (value === "default") delete nextChannels[ch.id];
+              else nextChannels[ch.id] = { mode: value as DiscordChannelMode };
               void patchConfig({ channels: nextChannels }, `Updated #${ch.name}.`);
             }}
-          >
-            <option value="">Default ({status.config.defaultMode})</option>
-            <option value="mention">@mention or reply</option>
-            <option value="always">Always listen</option>
-            <option value="off">Off</option>
-          </Select>
+          />
         </SettingRow>;
       })}
 
@@ -300,11 +296,7 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
             value={manualChannelId}
             onChange={(e) => setManualChannelId(e.target.value)}
           />
-          <Select aria-label="Channel override mode" value={manualMode} onChange={(e) => setManualMode(e.target.value as DiscordChannelMode)}>
-            <option value="always">Always listen</option>
-            <option value="mention">@mention or reply</option>
-            <option value="off">Off</option>
-          </Select>
+          <Select aria-label="Channel override mode" value={manualMode} options={CHANNEL_MODES} onValueChange={(value) => setManualMode(value as DiscordChannelMode)} />
           <Button type="submit" size="xs" disabled={busy || !manualChannelId.trim()}>Add override</Button>
         </form>
       </div>

@@ -516,14 +516,11 @@ root = Card([
   assert(btnCbLinks.some((b) => b["style"] === 5 && b["label"] === "Open Docs"), "Submitted card interaction response must keep OpenUrl link buttons");
   assert.equal(runtime.cards.get(created.id)?.holder, "firstmate", "Button click must resolve card to firstmate");
 
-  const card2 = runtime.cards.create({
-    title: "Second approval card",
-    body: "Reply directly in Discord to test message reply resolution",
-    mate: "firstmate",
-    state: "held",
-    holder: "captain",
-    cardUi: { summary: "Confirm ship date", uiState: {} },
-  });
+  const mateToken = runtime.mintAxiToken({ role: "mate", mateId: "firstmate" });
+  const asked = await runtime.executeAxi(mateToken, ["card", "create", "--ask", "--title", "Second approval card", "--summary", "Confirm ship date"]);
+  assert.equal(asked.exitCode, 0, asked.stdout);
+  const card2 = runtime.cards.listInbox("active").find((card) => card.title === "Second approval card");
+  assert(card2);
   const card2Post = await waitFor(() => posted.find((p) => p.channelId === INBOX_CH && p.id !== cardPost.id && p.embeds?.length), "Second Inbox card posted");
   runtime.cards.snooze(card2.id, Date.now() + 3_600_000, "Deferred 1 hour");
   await waitFor(() => edited.find((e) => e.messageId === card2Post.id && JSON.stringify(e.payload).includes("Unsnooze")), "Snooze edits Discord card");
@@ -556,6 +553,9 @@ root = Card([
   await waitFor(() => runtime.cards.get(card2.id)?.holder === "firstmate", "Discord reply to mirrored card resolves card");
   await waitFor(() => posted.filter((p) => p.content?.includes("Got your card decision")).length >= 2, "Card 2 decision ack posted");
 
+  assert.deepEqual(posted.filter((p) => p.channelId === INBOX_CH && p.content).map((p) => p.content), [
+    "Got your card decision.", "Got your card decision.",
+  ], "Inline Web card previews must not generate extra Discord messages alongside the interactive cards");
   const postedBeforeWeb = posted.length;
   await runtime.sendChatMessage("firstmate", "web ui only question", "followUp", undefined, "abcdef0123456789abcdef0123456789");
   const noClientRes = await fleetApi("/api/chats/firstmate/messages", "POST", { text: "web ui only question" });
@@ -599,6 +599,14 @@ root = Card([
     await page.screenshot({ path: "artifacts/discord-settings-mobile-light.png" });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: "artifacts/discord-settings-desktop-light.png" });
+    await page.getByRole("combobox", { name: "Mode for #general" }).click();
+    await page.getByRole("option", { name: "Default (mention)" }).click();
+    await page.getByText("Updated #general.").waitFor();
+    assert.equal(runtime.configStore.get().discord.channels[GENERAL_CH], undefined);
+    await page.getByRole("combobox", { name: "Inbox decision cards" }).click();
+    await page.getByRole("option", { name: "Captain DM" }).click();
+    await page.getByText("Updated Inbox target.").waitFor();
+    assert.equal(runtime.configStore.get().discord.inboxTarget, "dm");
   } finally {
     await browser.close();
   }

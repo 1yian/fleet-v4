@@ -685,7 +685,7 @@ export class DiscordBridge {
   private async handleOutboundChat(msg: ChatMessage): Promise<void> {
     const gw = this.gateway;
     if (!gw || this.stopped) return;
-    if (msg.role !== "assistant" || isBackgroundMessage(msg)) return;
+    if (msg.role !== "assistant" || msg.cardId || isBackgroundMessage(msg)) return;
     if (this.store.isDelivered(msg.id)) return;
 
     const origin = msg.replyTo ? this.store.getOrigin(msg.replyTo) : null;
