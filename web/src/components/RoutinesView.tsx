@@ -2,7 +2,7 @@ import { cardLabel, displayCardRefs } from "../../../src/board/cardIds.ts";
 import { useEffect, useState } from "react";
 import { ChevronRight, Radio, Timer } from "lucide-react";
 import type { TriggerSummary } from "../types.ts";
-import { Badge, PageFrame } from "./ui.tsx";
+import { Badge, PageFrame } from "./ui";
 
 const events: Record<string, string> = {
   "merge.landed": "When a merge lands",

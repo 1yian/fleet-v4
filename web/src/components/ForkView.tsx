@@ -4,7 +4,7 @@ import { ArrowLeft, Check, Ellipsis, FolderGit2, GitFork, Minimize2, Sparkles, X
 import { api } from "../api.ts";
 import type { Card, ChatMessage, RepoConfig, SessionFork } from "../types.ts";
 import { ChatView } from "./ChatView.tsx";
-import { errorMessage, SidebarOpenButton, usePresence } from "./ui.tsx";
+import { Button, Checkbox, Dialog, IconButton, Input, Select, SidebarOpenButton, Textarea, errorMessage, usePresence } from "./ui";
 
 export function ForkSessionDialog(props: {
   open: boolean;
@@ -27,7 +27,6 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
@@ -37,10 +36,6 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
     setTitle("");
     setError(null);
     setBusy(false);
-    const dialog = dialogRef.current!;
-    dialog.showModal();
-    promptRef.current?.focus();
-    return () => dialog.close();
   }, [open]);
 
   const submit = async () => {
@@ -63,14 +58,7 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      inert={!open}
-      aria-label="Fork session"
-      onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}
-      onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}
-      className="fleet-dialog fixed inset-x-0 top-[min(14dvh,6rem)] mx-auto w-[calc(100%-2rem)] max-w-[480px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/45"
-    >
+    <Dialog open={open} onDismiss={onClose} busy={busy} initialFocus={promptRef} aria-label="Fork session" className="max-w-[480px]">
       <div className="p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -82,15 +70,13 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
               <p className="text-[12.5px] text-[var(--text-muted)]">Start a parallel 1-on-1 chat with First Mate’s full context.</p>
             </div>
           </div>
-          <button
-            type="button"
+          <IconButton size="sm"
             disabled={busy}
             aria-label="Close"
             onClick={onClose}
-            className="fleet-press inline-grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
           >
             <X className="h-4 w-4" aria-hidden />
-          </button>
+          </IconButton>
         </div>
 
         <form
@@ -104,25 +90,24 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
             <label htmlFor="fork-project" className="block text-[12.5px] font-medium text-[var(--text-secondary)]">
               Project worktree <span className="font-normal text-[var(--text-muted)]">(optional)</span>
             </label>
-            <select
+            <Select
               id="fork-project"
               value={project}
               disabled={busy}
-              onChange={(e) => setProject(e.target.value)}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-base sm:text-[13.5px] text-[var(--text-primary)] focus:border-[var(--border-strong)] focus:outline-none"
-            >
-              <option value="">No project (chat only)</option>
-              {repos.map((r) => (
-                <option key={r.id} value={r.id}>{r.name}</option>
-              ))}
-            </select>
+              onValueChange={setProject}
+              options={[
+                { value: "", label: "No project (chat only)" },
+                ...repos.map(repo => ({ value: repo.id, label: repo.name })),
+              ]}
+              className="h-auto w-full rounded-xl py-2 text-base sm:text-[13.5px]"
+            />
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="fork-prompt" className="block text-[12.5px] font-medium text-[var(--text-secondary)]">
               First message <span className="font-normal text-[var(--text-muted)]">(optional)</span>
             </label>
-            <textarea
+            <Textarea variant="dialog"
               ref={promptRef}
               id="fork-prompt"
               rows={3}
@@ -136,7 +121,7 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
                 }
               }}
               placeholder="What should this forked session focus on?"
-              className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-base sm:text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+              className="resize-none py-2.5"
             />
           </div>
 
@@ -144,40 +129,37 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
             <label htmlFor="fork-title" className="block text-[12.5px] font-medium text-[var(--text-secondary)]">
               Title <span className="font-normal text-[var(--text-muted)]">(auto-named if blank)</span>
             </label>
-            <input
+            <Input variant="dialog"
               id="fork-title"
               type="text"
               value={title}
               disabled={busy}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Auto-named from topic"
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-base sm:text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+              className="h-auto py-2"
             />
           </div>
 
           {error && <p role="alert" className="text-[12.5px] text-[var(--danger)]">{error}</p>}
 
           <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
+            <Button
               disabled={busy}
-              onClick={onClose}
-              className="fleet-press rounded-xl border border-[var(--border-subtle)] px-3.5 py-2 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
+              onClick={onClose} className="h-auto rounded-xl text-[13px] px-3.5 py-2 text-[var(--text-secondary)]"
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button variant="primary"
               type="submit"
-              disabled={busy}
-              className="fleet-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--text-primary)] px-4 py-2 text-[13px] font-medium text-[var(--bg-canvas)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+              disabled={busy} className="h-auto rounded-xl text-[13px] gap-1.5 px-4 py-2"
             >
               <GitFork className="h-3.5 w-3.5" aria-hidden />
               {busy ? (project ? "Creating worktree..." : "Forking...") : "Fork session"}
-            </button>
+            </Button>
           </div>
         </form>
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -201,7 +183,6 @@ function FinishForkInner({ open, fork, onClose, onFinished }: {
   const [wakeFirstMate, setWakeFirstMate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDialogElement>(null);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -209,9 +190,6 @@ function FinishForkInner({ open, fork, onClose, onFinished }: {
     setWakeFirstMate(false);
     setError(null);
     setBusy(false);
-    const dialog = dialogRef.current!;
-    dialog.showModal();
-    return () => dialog.close();
   }, [open]);
 
   const finish = async () => {
@@ -230,14 +208,7 @@ function FinishForkInner({ open, fork, onClose, onFinished }: {
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      inert={!open}
-      aria-label="Finish forked session"
-      onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}
-      onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}
-      className="fleet-dialog fixed inset-x-0 top-[min(16dvh,7rem)] mx-auto w-[calc(100%-2rem)] max-w-[440px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop:bg-black/45"
-    >
+    <Dialog open={open} onDismiss={onClose} busy={busy} aria-label="Finish forked session" className="top-[min(16dvh,7rem)] max-w-[440px]">
       <div className="p-5 space-y-4">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -246,66 +217,54 @@ function FinishForkInner({ open, fork, onClose, onFinished }: {
               Archives <span className="text-[var(--text-secondary)] font-medium">{fork.title}</span> and posts a concise summary to First Mate’s timeline.
             </p>
           </div>
-          <button
-            type="button"
+          <IconButton size="sm"
             disabled={busy}
             aria-label="Close"
             onClick={onClose}
-            className="fleet-press inline-grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
           >
             <X className="h-4 w-4" aria-hidden />
-          </button>
+          </IconButton>
         </div>
 
         <div className="space-y-1.5">
           <label htmlFor="finish-fork-note" className="block text-[12.5px] font-medium text-[var(--text-secondary)]">
             Closing note <span className="font-normal text-[var(--text-muted)]">(optional)</span>
           </label>
-          <textarea
+          <Textarea variant="dialog"
             id="finish-fork-note"
             rows={2}
             value={note}
             disabled={busy}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Any final context or next steps to pass back"
-            className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-base sm:text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+            className="resize-none py-2"
           />
         </div>
 
         <label className="flex items-center gap-2.5 text-[13px] text-[var(--text-secondary)] cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={wakeFirstMate}
-            disabled={busy}
-            onChange={(e) => setWakeFirstMate(e.target.checked)}
-            className="size-4 rounded border-[var(--border-strong)] accent-[var(--brand)] cursor-pointer"
-          />
+          <Checkbox checked={wakeFirstMate} disabled={busy} onCheckedChange={checked => setWakeFirstMate(checked === true)} />
           <span>Wake First Mate to act on this</span>
         </label>
 
         {error && <p role="alert" className="text-[12.5px] text-[var(--danger)]">{error}</p>}
 
         <div className="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
+          <Button
             disabled={busy}
-            onClick={onClose}
-            className="fleet-press rounded-xl border border-[var(--border-subtle)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
+            onClick={onClose} className="h-auto rounded-xl text-[13px] px-3 py-1.5 text-[var(--text-secondary)]"
           >
             Cancel
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button variant="primary"
             disabled={busy}
-            onClick={() => void finish()}
-            className="fleet-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--text-primary)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--bg-canvas)] hover:opacity-90 cursor-pointer disabled:opacity-50"
+            onClick={() => void finish()} className="h-auto rounded-xl text-[13px] gap-1.5 px-3.5 py-1.5"
           >
             <Check className="h-3.5 w-3.5" aria-hidden />
             {busy ? "Summarizing..." : "Finish & hand back"}
-          </button>
+          </Button>
         </div>
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -332,9 +291,8 @@ function ForkActionsMenu({ fork, busy, onCompact, onPromote }: {
   const close = () => { trigger.current?.focus(); setOpen(false); };
   return (
     <div ref={root} className="relative shrink-0" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
-      <button
+      <IconButton
         ref={trigger}
-        type="button"
         disabled={busy}
         title="Fork actions"
         aria-label="Fork actions"
@@ -342,10 +300,9 @@ function ForkActionsMenu({ fork, busy, onCompact, onPromote }: {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen((v) => !v)}
-        className="fleet-press inline-grid size-[44px] sm:size-8 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
       >
         <Ellipsis className="h-4 w-4" aria-hidden />
-      </button>
+      </IconButton>
       {open && (
         <div
           ref={menu}
@@ -355,36 +312,30 @@ function ForkActionsMenu({ fork, busy, onCompact, onPromote }: {
           onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }}
           className="fleet-menu absolute right-0 top-full z-30 mt-1 min-w-[196px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-popover)]"
         >
-          <button
-            type="button"
+          <Button variant="menu"
             role="menuitem"
             disabled={busy}
             onClick={() => { close(); onCompact(); }}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             <Minimize2 className="h-3.5 w-3.5 shrink-0" aria-hidden /> Compact OptChat
-          </button>
+          </Button>
           {!fork.cardId && (
-            <button
-              type="button"
+            <Button variant="menu"
               role="menuitem"
               disabled={busy}
               onClick={() => { close(); onPromote(false); }}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden /> Promote to card
-            </button>
+            </Button>
           )}
           {!fork.cardId && fork.project && (
-            <button
-              type="button"
+            <Button variant="menu"
               role="menuitem"
               disabled={busy}
               onClick={() => { close(); onPromote(true); }}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden /> Hand off to worker card
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -486,14 +437,12 @@ export function ForkView({
             <header className={`min-h-14 sm:h-14 shrink-0 px-4 sm:px-7 py-2 sm:py-0 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <SidebarOpenButton />
-                <button
-                  type="button"
+                <IconButton
                   onClick={onBack}
                   aria-label="Back to Home"
-                  className="fleet-press inline-grid size-[44px] sm:size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <ArrowLeft className="h-4 w-4" aria-hidden />
-                </button>
+                </IconButton>
                 <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <GitFork className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
@@ -510,13 +459,12 @@ export function ForkView({
                       </span>
                     )}
                     {fork.cardId && (
-                      <button
-                        type="button"
+                      <Button variant="plain"
                         onClick={() => onOpenCard(fork.cardId!)}
-                        className="fleet-press shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                        className="fleet-press shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       >
                         {cardLabel(fork.cardId)}
-                      </button>
+                      </Button>
                     )}
                     {!isActive && (
                       <span className="shrink-0 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[11.5px] text-[var(--text-muted)]">Archived</span>
@@ -526,15 +474,14 @@ export function ForkView({
               </div>
               {isActive && (
                 <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
+                  <Button variant="plain"
                     disabled={busy}
                     onClick={() => setFinishOpen(true)}
-                    className="fleet-press inline-flex h-9 sm:h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
+                    className="fleet-press inline-flex h-9 sm:h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden />
                     <span>Finish</span>
-                  </button>
+                  </Button>
                   <ForkActionsMenu fork={fork} busy={busy} onCompact={() => void handleCompact()} onPromote={(dispatch) => void handlePromote(dispatch)} />
                 </div>
               )}

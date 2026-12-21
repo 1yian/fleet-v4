@@ -1,5 +1,11 @@
-import { createContext, createRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { createContext, createRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { ChevronRight } from "lucide-react";
+import { Button } from "./button.tsx";
+
+export { Button, IconButton } from "./button.tsx";
+export { Checkbox, FileInput, Input, Textarea } from "./fields.tsx";
+export { Select } from "./select.tsx";
+export { Dialog } from "./dialog.tsx";
 
 export const errorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -136,9 +142,8 @@ export function SidebarOpenButton() {
   const ctx = useSidebarToggleContext();
   if (!ctx || !ctx.collapsed) return null;
   return (
-    <button
+    <Button variant="plain"
       ref={ctx.header.button}
-      type="button"
       onClick={ctx.toggle}
       title="Open sidebar (Cmd+B)"
       aria-label="Open sidebar"
@@ -147,7 +152,7 @@ export function SidebarOpenButton() {
       className={`fleet-press fleet-sidebar-toggle hidden md:inline-flex items-center justify-center rounded-lg p-1.5 cursor-pointer${ctx.flightHidden ? "" : " hover:bg-[var(--bg-hover)]"}`}
     >
       <FleetMark theme={ctx.theme} svgRef={ctx.header.mark} className={`h-[23px] w-[23px] shrink-0${ctx.flightHidden ? " opacity-0" : ""}`} />
-    </button>
+    </Button>
   );
 }
 
@@ -202,45 +207,21 @@ export function SegmentedControl<T extends string>({ options, value, onChange, a
       {thumb.ready && <span aria-hidden="true" className="absolute top-0.5 bottom-0.5 rounded-[9px] bg-[var(--bg-segment-thumb)] shadow-[var(--shadow-card)] pointer-events-none" style={{ width: thumb.width, transform: `translateX(${thumb.left - 2}px)`, transition: "transform 240ms var(--ease-enter), width 240ms var(--ease-enter)" }} />}
       {options.map((opt) => {
         const active = opt.value === value;
-        return <button key={opt.value} ref={(el) => { itemRefs.current[opt.value] = el; }} type="button" role="tab" aria-selected={active} onClick={() => onChange(opt.value)} className={`relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-150 cursor-pointer px-3 py-1 text-[12.5px] ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}>{opt.label}</button>;
+        return <Button variant="plain" key={opt.value} ref={(el) => { itemRefs.current[opt.value] = el; }} role="tab" aria-selected={active} onClick={() => onChange(opt.value)} className={`relative z-10 inline-flex items-center gap-1.5 rounded-[9px] font-medium transition-colors duration-150 cursor-pointer px-3 py-1 text-[12.5px] ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}>{opt.label}</Button>;
       })}
     </div>
   );
 }
 
-type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-type ButtonSize = "xs" | "sm";
 type Tone = "neutral" | "ok" | "warn" | "danger" | "info" | "brand";
-const BTN_V: Record<ButtonVariant, string> = {
-  primary: "bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] border border-transparent",
-  secondary: "bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]",
-  ghost: "bg-transparent text-[var(--text-secondary)] border border-transparent hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-  danger: "bg-transparent text-[var(--danger)] border border-[var(--border-subtle)] hover:bg-[var(--danger-soft)] hover:border-transparent",
-};
-const BTN_S: Record<ButtonSize, string> = { xs: "h-8 px-3 text-[13px] rounded-lg gap-1.5", sm: "h-9 px-3.5 text-[13.5px] rounded-lg gap-2" };
 const BADGE_T: Record<Tone, string> = { neutral: "bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]", ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-transparent", warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-transparent", danger: "bg-[var(--danger-soft)] text-[var(--danger)] border-transparent", info: "bg-[var(--info-soft)] text-[var(--info)] border-transparent", brand: "bg-[var(--brand-soft)] text-[var(--brand)] border-[var(--brand-border)]" };
 const DOT_T: Record<Tone, string> = { neutral: "bg-[var(--text-muted)]", ok: "bg-[var(--ok)]", warn: "bg-[var(--warn)]", danger: "bg-[var(--danger)]", info: "bg-[var(--info)]", brand: "bg-[var(--brand)]" };
-const FIELD_BASE = "rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none transition-colors";
-const FIELD_CLS = `text-[14px] ${FIELD_BASE}`;
-
-export const Button = ({ variant = "secondary", size = "sm", className = "", type = "button", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; size?: ButtonSize; ref?: Ref<HTMLButtonElement> }) => (
-  <button type={type} className={`fleet-press inline-flex items-center justify-center font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] ${BTN_V[variant]} ${BTN_S[size]} ${className}`} {...props} />
-);
 export const Badge = ({ tone = "neutral", className = "", children }: { tone?: Tone; className?: string; children: ReactNode }) => (
   <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] font-medium leading-5 whitespace-nowrap ${BADGE_T[tone]} ${className}`}>{children}</span>
 );
 export const StatusDot = ({ tone = "neutral", pulse = false }: { tone?: Tone; pulse?: boolean }) => (
   <span className={`inline-block h-2 w-2 rounded-full shrink-0 ${DOT_T[tone]} ${pulse ? "animate-pulse-soft" : ""}`} />
 );
-export const Input = ({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) => <input className={`h-9 w-full px-3 ${FIELD_CLS} ${className}`} {...props} />;
-export const Select = ({ className = "", ...props }: SelectHTMLAttributes<HTMLSelectElement>) => (
-  <span className={`relative inline-flex items-center text-[14px] ${className}`}>
-    <select className={`h-9 w-full appearance-none pl-3 pr-8 text-[inherit] cursor-pointer ${FIELD_BASE}`} {...props} />
-    <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
-  </span>
-);
-export const Textarea = ({ className = "", ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) => <textarea className={`w-full p-3 ${FIELD_CLS} ${className}`} {...props} />;
-
 export const SettingSection = ({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) => (
   <section className="space-y-3">
     <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">

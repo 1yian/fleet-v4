@@ -16,7 +16,7 @@ import { RoutinesView } from "./components/RoutinesView.tsx";
 import { CardDetailView } from "./components/CardDetailView.tsx";
 import { publishStream, retireStream } from "./liveStream.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
-import { errorMessage, FleetMark, SidebarToggleContext, useSidebarToggle } from "./components/ui.tsx";
+import { Button, Dialog, FleetMark, IconButton, SidebarToggleContext, errorMessage, useSidebarToggle } from "./components/ui";
 
 const BrowserView = lazy(() => import("./components/BrowserView.tsx"));
 const SettingsView = lazy(() => import("./components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })));
@@ -298,7 +298,7 @@ export function App() {
   const toggleTheme = () => changeTheme(theme === "dark" ? "light" : "dark");
   const held = data.cards.filter((c): c is DecisionCard => "body" in c && c.state === "held" && c.holder === "captain");
   const inbox = held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= data.inboxNow), snoozed = held.filter((c) => c.snoozeUntil && c.snoozeUntil > data.inboxNow);
-  const afkPill = presence.afk && <button type="button" data-afk-action aria-label="AFK mode: I'm back" title="AFK mode · I'm back" onClick={() => void presence.change({ action: "back" })} className="fleet-press cursor-pointer rounded-full bg-[var(--bg-active)] px-2 py-0.5 text-[11px] font-medium tracking-wide text-[var(--text-secondary)] hover:text-[var(--text-primary)]">AFK</button>;
+  const afkPill = presence.afk && <Button variant="plain" data-afk-action aria-label="AFK mode: I'm back" title="AFK mode · I'm back" onClick={() => void presence.change({ action: "back" })} className="fleet-press rounded-full bg-[var(--bg-active)] px-2 py-0.5 text-[11px] font-medium tracking-wide text-[var(--text-secondary)] hover:text-[var(--text-primary)]">AFK</Button>;
   const sharedSidebarProps = {
     afkPill,
     view, onSelect: selectView, pulse: data.pulse, cards: data.cards, forks: data.forks ?? [],
@@ -313,23 +313,23 @@ export function App() {
         <div data-ready className="h-dvh w-full overflow-hidden flex flex-col md:flex-row bg-[var(--bg-chrome)] text-[var(--text-primary)]">
           <div className="md:hidden h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <button ref={mobile.trigger} type="button" onClick={mobile.open} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobile.modal} className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Menu className="h-5 w-5" /></button>
+              <IconButton size="auto" ref={mobile.trigger} onClick={mobile.open} aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobile.modal} className="size-[44px] text-[var(--text-secondary)]"><Menu className="h-5 w-5" /></IconButton>
               <FleetMark theme={theme} />
               <span className="text-[15px] font-semibold tracking-tight [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
             </div>
             <div className="flex items-center gap-2">
               {afkPill}
-              {data.pulse.needsYou > 0 && <button type="button" onClick={() => selectView({ kind: "inbox" })} className="rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--warn)] cursor-pointer">{data.pulse.needsYou} inbox</button>}
-              <button type="button" onClick={openPalette} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
+              {data.pulse.needsYou > 0 && <Button variant="plain" onClick={() => selectView({ kind: "inbox" })} className="rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--warn)]">{data.pulse.needsYou} inbox</Button>}
+              <IconButton size="auto" onClick={openPalette} aria-label="Open command palette" aria-haspopup="dialog" className="size-[44px]"><Search className="h-5 w-5" /></IconButton>
             </div>
           </div>
           {sidebarToggle.collapsed && presence.afk && <div className="hidden md:block fixed bottom-4 left-4 z-10">{afkPill}</div>}
           {presence.error && <div role="alert" className="fixed top-4 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-[var(--danger-soft)] text-[var(--danger)] px-4 py-2 text-sm">Could not change AFK mode. Try again.</div>}
           <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={openPalette} onCollapse={sidebarToggle.toggle} />
           {mobile.state !== "closed" && (
-            <dialog ref={mobile.dialog} data-state={mobile.state} inert={!mobile.modal} aria-hidden={mobile.modal ? undefined : true} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); closeMobileNav(); }} onClick={(e) => { if (e.target === e.currentTarget) closeMobileNav(); }} className="fleet-mobile-drawer fixed inset-0 m-0 h-dvh w-full max-h-none max-w-none overflow-hidden bg-transparent text-[var(--text-primary)] backdrop:bg-transparent">
+            <Dialog ref={mobile.dialog} variant="drawer" data-state={mobile.state} open={mobile.modal} aria-hidden={mobile.modal ? undefined : true} aria-label="Navigation" onDismiss={closeMobileNav}>
               <Sidebar {...sharedSidebarProps} onCollapse={closeMobileNav} mobile onOpenPalette={openPalette} />
-            </dialog>
+            </Dialog>
           )}
           <main className={`flex-1 min-w-0 min-h-0 h-full overflow-hidden md:py-1.5 md:pr-1.5 ${sidebarToggle.collapsed ? "md:pl-1.5" : ""}`}>
             <div className="h-full w-full overflow-hidden bg-[var(--bg-canvas)] md:rounded-2xl md:border md:border-[var(--border-hairline)]">

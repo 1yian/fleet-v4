@@ -19,7 +19,7 @@ import { DeferringCards } from "../deferralLock.ts";
 import type { DecisionCard, InboxRowIcon } from "../types.ts";
 import { BrowserCard } from "./BrowserCard.tsx";
 import { DecisionCardSurface, SNOOZE_PRESETS } from "./DecisionCardSurface.tsx";
-import { PageFrame, SegmentedControl, usePresence } from "./ui.tsx";
+import { Button, IconButton, PageFrame, SegmentedControl, usePresence } from "./ui";
 
 const ROW_ICON_GLYPHS: Record<InboxRowIcon, typeof Check> = {
   approve: Check,
@@ -138,9 +138,8 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
     const snooze = kind === "snooze", bringBack = snooze && snoozedTab;
     const open = openPopover === kind;
     return (
-      <button
+      <IconButton size="auto"
         ref={snooze ? snoozeTriggerRef : menuTriggerRef}
-        type="button"
         disabled={busy || (snooze && deferring)}
         title={label}
         aria-label={label}
@@ -150,7 +149,7 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
       >
         <Icon aria-hidden className="h-4 w-4" />
         {snooze && <span className="sr-only">{label}</span>}
-      </button>
+      </IconButton>
     );
   };
 
@@ -171,17 +170,16 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
 
   const controls = <div ref={actionsRef} className="relative flex items-center justify-between sm:justify-end gap-2 shrink-0">
     {card.cardUi?.browserHandoff ?
-      <button type="button" onClick={openRow} aria-haspopup="dialog" className="cursor-pointer font-mono text-xs text-[var(--text-muted)] hover:underline">{cardLabel(card.id)}</button> :
-      <button
-        type="button"
+      <Button variant="plain" onClick={openRow} aria-haspopup="dialog" className="font-mono text-xs text-[var(--text-muted)] hover:underline">{cardLabel(card.id)}</Button> :
+      <Button variant="plain"
         disabled={busy}
         aria-haspopup="dialog"
         onClick={openRow}
-        className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50 cursor-pointer"
+        className="fleet-press inline-flex min-h-[38px] sm:min-h-0 min-w-[104px] sm:min-w-[118px] max-w-[190px] items-center justify-center gap-1.5 rounded-full border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-3.5 py-1.5 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] disabled:opacity-50"
       >
         {Glyph && <Glyph aria-hidden data-row-icon={icon} className="h-3.5 w-3.5 shrink-0" strokeWidth={icon === "approve" ? 2.4 : 2} />}
         <span className="truncate">Open</span>
-      </button>}
+      </Button>}
     <div className="inline-flex items-center gap-0.5">
       {trigger("snooze", snoozedTab ? "Bring back now" : "Not now", snoozedTab ? RotateCcw : Moon)}
       {trigger("menu", "More actions", MoreVertical)}
@@ -190,23 +188,23 @@ function InboxRow({ card, snoozedTab, first, last, openPopover, onOpen, onToggle
     {popover("snooze", () => <>
       <div className="px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">Deferral only - keeps card held, wakes no agent</div>
       {SNOOZE_PRESETS.map((p) => (
-        <button key={p.label} type="button" disabled={deferring} className={itemClass} onClick={() => void runSnooze(p.durationMs(), p.reason)}>
+        <Button variant="plain" key={p.label} disabled={deferring} className={itemClass} onClick={() => void runSnooze(p.durationMs(), p.reason)}>
           {p.label}
-        </button>
+        </Button>
       ))}
     </>)}
 
     {popover("menu", () => <>
-      <button type="button" className={itemClass} onClick={() => { onTogglePopover(null); onOpenCard(card.id); }}>
+      <Button variant="plain" className={itemClass} onClick={() => { onTogglePopover(null); onOpenCard(card.id); }}>
         Details
-      </button>
-      <button type="button" className={itemClass} disabled={busy || deferring} onClick={() => {
+      </Button>
+      <Button variant="plain" className={itemClass} disabled={busy || deferring} onClick={() => {
         if (snoozedTab) return void runUnsnooze();
         snoozeTriggerRef.current?.focus();
         onTogglePopover("snooze");
       }}>
         {snoozedTab ? "Bring back now" : "Snooze"}
-      </button>
+      </Button>
     </>)}
   </div>;
 
@@ -330,15 +328,14 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
               )}
             </h2>
 
-            <button
-              type="button"
+            <Button variant="plain"
               disabled={refreshing}
               onClick={() => void handleRefresh()}
               className={`fleet-press self-start sm:self-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium cursor-pointer ${refreshFailed ? "border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger)]" : "border-[var(--border-hairline)] bg-[var(--inbox-refresh-bg)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)]"}`}
             >
               <span>{refreshFailed ? "Refresh failed - retry" : formatUpdatedAgo(updatedAt, now)}</span>
               <RefreshCw aria-hidden className={`h-3 w-3 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
-            </button>
+            </Button>
           </div>
 
           <section className="space-y-3">
@@ -405,10 +402,9 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
 
             {list.length > 0 && (
               <div>
-                <button
-                  type="button"
+                <Button variant="plain"
                   onClick={() => setCollapsed((v) => !v)}
-                  className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   {collapsed ? (
                     <ChevronDown aria-hidden className="h-4 w-4" />
@@ -420,7 +416,7 @@ export function InboxView({ inbox, snoozed, updatedAt, refreshFailed, ...actions
                       ? `Show ${list.length} ${list.length === 1 ? "card" : "cards"}`
                       : "Show less"}
                   </span>
-                </button>
+                </Button>
               </div>
             )}
           </section>

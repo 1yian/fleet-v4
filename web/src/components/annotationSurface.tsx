@@ -4,6 +4,7 @@ import { Check, Pin, Trash2, X } from "lucide-react";
 import { readSourceTarget } from "@openuidev/react-lang";
 import type { VisualAnnotation } from "../types.ts";
 import { DialogHost } from "./CardDialog.tsx";
+import { Button, IconButton, Input } from "./ui";
 
 type Point = { x: number; y: number };
 export type PendingPin = Omit<VisualAnnotation, "id" | "comment"> & { anchor?: Point };
@@ -200,9 +201,8 @@ function DomAnnotationOverlay({ review, rootRef, hoverBox }: {
         />
       )}
       {dots.map((d) => (
-        <button
+        <Button variant="plain"
           key={d.id}
-          type="button"
           data-fleet-pin-ui
           title={d.label}
           aria-label={`Annotation ${d.num}: ${d.label}`}
@@ -211,7 +211,7 @@ function DomAnnotationOverlay({ review, rootRef, hoverBox }: {
           style={{ left: d.left, top: d.top }}
         >
           {d.num}
-        </button>
+        </Button>
       ))}
     </>
   );
@@ -309,10 +309,10 @@ function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, on
           </div>
           {pendingPin.quote && <div className="mt-1 text-[11.5px] text-[var(--text-muted)] line-clamp-2 italic">"{pendingPin.quote}"</div>}
         </div>
-        <button type="button" aria-label="Cancel pin" onClick={onCancel} className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"><X className="h-3.5 w-3.5" /></button>
+        <IconButton size="auto" aria-label="Cancel pin" onClick={onCancel} className="rounded p-1"><X className="h-3.5 w-3.5" /></IconButton>
       </div>
       <div className="flex items-center gap-2">
-        <input
+        <Input
           autoFocus
           aria-label="Annotation comment"
           value={draft}
@@ -321,11 +321,11 @@ function PinComposer({ pendingPin, pinNumber, draft, onDraftChange, onCommit, on
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onCommit(); }
           }}
           placeholder="Add a note... (Enter)"
-          className="flex-1 min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--brand)]"
+          className="h-auto min-w-0 flex-1 bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12.5px] focus:border-[var(--brand)]"
         />
-        <button type="button" disabled={!draft.trim()} onClick={onCommit} className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand)] px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-40 cursor-pointer shrink-0">
+        <Button variant="plain" disabled={!draft.trim()} onClick={onCommit} className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand)] px-3 py-1.5 text-[12px] font-medium text-white shrink-0">
           <Check className="h-3.5 w-3.5" /> Add pin
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -341,8 +341,7 @@ export function AnnotateToggle({
   onChange: (next: boolean) => void;
 }) {
   return (
-    <button
-      type="button"
+    <Button variant="plain"
       role="switch"
       aria-label="Annotate"
       title="Annotate"
@@ -368,7 +367,7 @@ export function AnnotateToggle({
           }`}
         />
       </span>
-    </button>
+    </Button>
   );
 }
 
@@ -380,7 +379,7 @@ export function AnnotationsTray({ review }: { review: Review }) {
       {pins.length > 1 && (
         <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)] px-0.5">
           <span>{pins.length} annotations ready to send together</span>
-          <button type="button" onClick={() => setPins([])} className="hover:text-[var(--text-primary)] underline underline-offset-2 cursor-pointer">Clear all</button>
+          <Button variant="link" onClick={() => setPins([])} className="hover:text-[var(--text-primary)] underline-offset-2">Clear all</Button>
         </div>
       )}
       {pins.map((pin, idx) => (
@@ -397,7 +396,7 @@ export function AnnotationsTray({ review }: { review: Review }) {
               {pin.quote && <div className="text-[11px] text-[var(--text-muted)] mt-0.5 line-clamp-1 italic">"{pin.quote}"</div>}
             </div>
           </div>
-          <button type="button" aria-label={`Remove pin ${idx + 1}`} onClick={(e) => { e.stopPropagation(); setPins((prev) => prev.filter((p) => p.id !== pin.id)); }} className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"><Trash2 className="h-3.5 w-3.5" /></button>
+          <IconButton size="auto" aria-label={`Remove pin ${idx + 1}`} onClick={(e) => { e.stopPropagation(); setPins((prev) => prev.filter((p) => p.id !== pin.id)); }} className="rounded p-1 hover:text-[var(--danger)]"><Trash2 className="h-3.5 w-3.5" /></IconButton>
         </div>
       ))}
     </div>

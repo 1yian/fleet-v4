@@ -6,7 +6,7 @@ import { isClosed, navigationTree, type NavNode } from "../navigationTree.ts";
 import { CARD_STATUS_LABELS } from "../cardStatus.ts";
 import { CardStatusGlyph, WatchLabel } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
-import { Chevron, Collapsible } from "./ui.tsx";
+import { Button, Chevron, Collapsible, IconButton } from "./ui";
 
 const STORAGE_KEY = "fleet-navigation-v1", SHOW_CLOSED_KEY = "show-closed-cards", CLOSED_PAGE_SIZE = 10;
 
@@ -44,7 +44,7 @@ function RelatedBadge({ needs, onSelect }: { needs: NonNullable<NavNode["prerequ
       <Hourglass size={11} className="shrink-0" aria-hidden /><span>{blocked ? "Blocked by" : "Needs"}</span>
       {needs.map(({ id, title, exists, problem }, i) => {
         const label = `${displayCardRefs(title)}${problem ? ` (${problem})` : exists ? "" : " (not on board)"}`;
-        return <span key={id} className="whitespace-nowrap" title={label}>{exists ? <button type="button" aria-label={`Open prerequisite ${cardLabel(id)}: ${label}`} onClick={() => onSelect({ kind: "card", cardId: id })} className="cursor-pointer underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:decoration-current">{cardLabel(id)}</button> : cardLabel(id)}{i < needs.length - 1 ? "," : ""}</span>;
+        return <span key={id} className="whitespace-nowrap" title={label}>{exists ? <Button variant="link" aria-label={`Open prerequisite ${cardLabel(id)}: ${label}`} onClick={() => onSelect({ kind: "card", cardId: id })} className="decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:decoration-current">{cardLabel(id)}</Button> : cardLabel(id)}{i < needs.length - 1 ? "," : ""}</span>;
       })}
     </div>
   );
@@ -90,13 +90,13 @@ export const MateTree = memo(function MateTree({ cards, repos, hosts, view, onSe
       <Collapsible open={expanded}>
         <ul inert={!expanded} className="ml-2 pl-1 border-l border-[var(--border-hairline)] space-y-0.5 pt-0.5">
           {children.map(row)}
-          {children.length < n.children.length && <li><button type="button" onClick={() => setClosedLimits((p) => ({ ...p, [historyKey]: (p[historyKey] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))} className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer">Show older…</button></li>}
+          {children.length < n.children.length && <li><Button variant="plain" onClick={() => setClosedLimits((p) => ({ ...p, [historyKey]: (p[historyKey] ?? CLOSED_PAGE_SIZE) + CLOSED_PAGE_SIZE }))} className="w-full rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]">Show older…</Button></li>}
         </ul>
       </Collapsible>
     );
   };
   const toggleBtn = (n: NavNode, expanded: boolean, prefix = "") => (
-    <button type="button" aria-expanded={expanded} aria-label={`${expanded ? "Collapse" : "Expand"} ${prefix}${n.title}`} onClick={() => save(n.key, !expanded)} className="self-stretch pl-1 pr-2 shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"><Chevron open={expanded} size={14} /></button>
+    <IconButton size="auto" aria-expanded={expanded} aria-label={`${expanded ? "Collapse" : "Expand"} ${prefix}${n.title}`} onClick={() => save(n.key, !expanded)} className="self-stretch pl-1 pr-2 shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"><Chevron open={expanded} size={14} /></IconButton>
   );
 
   function row(n: NavNode): ReactNode {
@@ -110,7 +110,7 @@ export const MateTree = memo(function MateTree({ cards, repos, hosts, view, onSe
       return (
         <li key={n.key} data-card-id={card.id} className={`relative flex flex-col ${isClosed(card) ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]"}`}>
           <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg hover:bg-[var(--bg-hover)] ${active ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]" : ""}`}>
-            <button type="button" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} style={{ paddingLeft: dotInset(rail?.depth ?? 0), paddingTop: ROW_PADDING_TOP }} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 pb-1.5 pr-2 text-left text-[13.5px] cursor-pointer rounded-lg">
+            <Button variant="plain" aria-current={active ? "page" : undefined} onClick={() => onSelect({ kind: "card", cardId: card.id })} title={tooltip} style={{ paddingLeft: dotInset(rail?.depth ?? 0), paddingTop: ROW_PADDING_TOP }} className="flex min-w-0 items-start gap-1.5 min-h-[44px] md:min-h-0 pb-1.5 pr-2 text-left text-[13.5px] rounded-lg">
               <span style={{ marginTop: DOT_MARGIN_TOP }} className="flex shrink-0"><CardStatusGlyph status={status} /></span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-1.5 leading-snug"><span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere]">{displayCardRefs(n.title)}</span>{(status === "running" || status === "in-review") && <CardTime since={card.createdAt} tooltip={tooltip} text={status === "in-review" ? "In review" : undefined} />}</span>
@@ -119,7 +119,7 @@ export const MateTree = memo(function MateTree({ cards, repos, hosts, view, onSe
                 {detail && <span className="mt-0.5 block truncate text-[11px] leading-tight font-normal text-[var(--text-muted)]">{detail}</span>}
                 {waiting && waiting !== detail && <span className="sr-only">{waiting}</span>}
               </span>
-            </button>
+            </Button>
           </div>
           {rail && <DependencyRail rail={rail} />}
           {!prerequisite && !!needs.length && <RelatedBadge needs={needs} onSelect={onSelect} />}
@@ -133,11 +133,11 @@ export const MateTree = memo(function MateTree({ cards, repos, hosts, view, onSe
     return (
       <li key={n.key}>
         <div className={`flex items-center rounded-lg hover:bg-[var(--bg-hover)] transition-colors duration-150 ${active ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium" : "text-[var(--text-secondary)]"}`}>
-          <button type="button" onClick={() => (target ? onSelect(target) : save(n.key, !expanded))} aria-current={active ? "page" : undefined} aria-expanded={target ? undefined : expanded} data-project-id={project?.id ?? undefined} title={[n.title, machine].filter(Boolean).join(" · ")} className={`fleet-press flex flex-1 min-w-0 items-center gap-1.5 px-2 text-left text-[13.5px] cursor-pointer py-2 font-medium`}>
+          <Button variant="plain" onClick={() => (target ? onSelect(target) : save(n.key, !expanded))} aria-current={active ? "page" : undefined} aria-expanded={target ? undefined : expanded} data-project-id={project?.id ?? undefined} title={[n.title, machine].filter(Boolean).join(" · ")} className={`fleet-press flex flex-1 min-w-0 items-center gap-1.5 px-2 text-left text-[13.5px] cursor-pointer py-2 font-medium`}>
             <span className={`truncate ${machine ? "shrink-0 max-w-[65%]" : ""}`}>{n.title}</span>
             {machine && <span className="truncate font-normal text-[11px] text-[var(--text-muted)]">{machine}</span>}
             {!target && <span className="ml-auto shrink-0 text-[var(--text-muted)]"><Chevron open={expanded} size={14} /></span>}
-          </button>
+          </Button>
           {target && n.children.length > 0 && toggleBtn(n, expanded, "project ")}
         </div>
         {renderChildren(n, expanded)}

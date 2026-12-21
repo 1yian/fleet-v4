@@ -2,6 +2,7 @@ import { Paperclip, X } from 'lucide-react';
 import { useRef, type DragEvent, type ClipboardEvent } from 'react';
 import { fileSize, imagePreview, type Attachment } from '../../../src/attachments.ts';
 import type { useComposerDraft } from '../composerDrafts.ts';
+import { FileInput, IconButton, Input } from "./ui";
 
 type Composer = ReturnType<typeof useComposerDraft>;
 export function attachmentEvents(upload: Composer['upload']) {
@@ -23,7 +24,7 @@ export function AttachmentChips({files,remove}: {files?: Attachment[]; remove?: 
     return <span key={f.id} className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs">
       {imagePreview(f.type) && <img src={url} alt="" loading="lazy" className="h-8 w-8 rounded object-cover" />}
       <a href={url} download={f.name}>{f.name} · {fileSize(f.size)}</a>
-      {remove && <button type="button" aria-label={`Remove ${f.name}`} onClick={() => remove(f.id)}><X size={14}/></button>}
+      {remove && <IconButton size="auto" className="text-current" aria-label={`Remove ${f.name}`} onClick={() => remove(f.id)}><X size={14}/></IconButton>}
     </span>;
   })}</div> : null;
 }
@@ -33,14 +34,14 @@ export function ReplyField({composer, label, placeholder}: {composer: Composer; 
     <AttachmentChips files={draft.files} remove={remove}/>
     <div className="flex items-center gap-2">
       <AttachmentPicker composer={composer}/>
-      <input aria-label={label} ref={restoreCursor} value={draft.text} onChange={e => setDraft(e.target.value)} placeholder={placeholder}
-        className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"/>
+      <Input variant="inline" aria-label={label} ref={restoreCursor} value={draft.text} onChange={e => setDraft(e.target.value)} placeholder={placeholder}
+        className="text-[13.5px]"/>
     </div>
   </div>;
 }
 export function AttachmentPicker({composer}: {composer: Composer}) {
   const input = useRef<HTMLInputElement>(null);
-  return <><input hidden ref={input} type="file" multiple onChange={e => { void composer.upload([...e.target.files ?? []]); e.target.value = ''; }}/>
-    <button type="button" className="rounded p-1 hover:bg-[var(--bg-hover)]" aria-label="Attach files" title="Attach files" onClick={() => input.current?.click()}><Paperclip size={17}/></button>
+  return <><FileInput ref={input} multiple onChange={e => { void composer.upload([...e.target.files ?? []]); e.target.value = ''; }}/>
+    <IconButton size="auto" className="rounded p-1 text-current" aria-label="Attach files" title="Attach files" onClick={() => input.current?.click()}><Paperclip size={17}/></IconButton>
     {!!composer.draft.uploading && <small role="status">Uploading…</small>}{composer.draft.error && <small role="alert">{composer.draft.error}</small>}</>;
 }

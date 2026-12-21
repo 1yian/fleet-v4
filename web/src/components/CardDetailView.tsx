@@ -13,7 +13,7 @@ import { CardDialog } from "./CardDialog.tsx";
 import { ChatCard, ChatCardPreview, ChatView } from "./ChatView.tsx";
 import { CardRefreshNotice, DecisionCardSurface, decisionDraftKey, submittedCardState, useDecisionDraft } from "./DecisionCardSurface.tsx";
 import { OpenUiSurface } from "./OpenUiSurface.tsx";
-import { SidebarOpenButton } from "./ui.tsx";
+import { Button, IconButton, SidebarOpenButton } from "./ui";
 
 interface Props {
   cardId: string; initialCard?: CardSnapshot; refreshTick: number;
@@ -156,12 +156,12 @@ function CardActionsMenu({ busy, onCancel }: { busy: boolean; onCancel: () => vo
   const close = () => { trigger.current?.focus(); setOpen(false); };
   return (
     <div ref={root} className="relative shrink-0" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
-      <button ref={trigger} type="button" disabled={busy} title="Card actions" aria-label="Card actions" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((v) => !v)} className="fleet-press inline-grid size-[44px] sm:size-8 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"><Ellipsis className="h-4 w-4" aria-hidden="true" /></button>
+      <IconButton ref={trigger} disabled={busy} title="Card actions" aria-label="Card actions" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((v) => !v)}><Ellipsis className="h-4 w-4" aria-hidden="true" /></IconButton>
       {open && (
         <div ref={menu} id={id} role="menu" aria-label="Card actions" onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }} className="fleet-menu absolute right-0 top-full z-30 mt-1 min-w-[152px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-popover)]">
-          <button type="button" role="menuitem" disabled={busy} onClick={() => { close(); onCancel(); }} className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] focus:bg-[var(--danger-soft)] disabled:opacity-40">
+          <Button variant="menu" role="menuitem" disabled={busy} onClick={() => { close(); onCancel(); }} className="font-medium text-[var(--danger)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] focus:bg-[var(--danger-soft)]">
             <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Cancel card
-          </button>
+          </Button>
         </div>
       )}
     </div>
@@ -246,7 +246,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
   const messages = useMemo(() => card ? mergeCardMessages(card, entries, conversationId ? rows : [], workerChat?.messages ?? []) : [], [card, entries, conversationId, rows, workerChat]);
 
   if (!card) return <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">
-    {failed ? <p role="alert">Could not load {cardLabel(cardId)}. <button className="underline" onClick={retry}>Try again</button> or <button className="underline" onClick={onBack}>return home</button>.</p> : <p role="status">Loading {cardLabel(cardId)}...</p>}
+    {failed ? <p role="alert">Could not load {cardLabel(cardId)}. <Button variant="link" onClick={retry}>Try again</Button> or <Button variant="link" onClick={onBack}>return home</Button>.</p> : <p role="status">Loading {cardLabel(cardId)}...</p>}
   </div>;
 
   const isOpen = card.state !== "done" && card.state !== "canceled";
@@ -311,7 +311,7 @@ export function CardDetailView({ cardId, initialCard, refreshTick, onBack, onSno
           <header className={`min-h-14 sm:h-14 shrink-0 px-4 sm:px-7 py-2 sm:py-0 flex items-center justify-between gap-2 border-b transition-colors duration-200 ${scrolled ? "border-[var(--border-hairline)]" : "border-transparent"}`}>
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <SidebarOpenButton />
-              <button type="button" onClick={onBack} aria-label="Back to Home" className="fleet-press inline-grid size-[44px] sm:size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><ArrowLeft className="h-4 w-4" /></button>
+              <IconButton onClick={onBack} aria-label="Back to Home"><ArrowLeft className="h-4 w-4" /></IconButton>
               <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="font-mono text-[12px] text-[var(--text-muted)] shrink-0">{cardLabel(card.id)}</span>

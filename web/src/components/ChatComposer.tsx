@@ -4,6 +4,7 @@ import { ArrowUp } from "lucide-react";
 import type { useComposerDraft } from "../composerDrafts.ts";
 import { AttachmentChips, AttachmentPicker } from "./Attachments.tsx";
 import { VoiceMic, type VoiceMicHandle, type VoicePhase } from "./VoiceMic.tsx";
+import { Button } from "./ui";
 
 const sendButtonStyle = "fleet-press fleet-send grid size-[44px] sm:size-9 shrink-0 place-items-center rounded-full bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer";
 
@@ -49,7 +50,7 @@ export function ChatComposer({ composer, runtime, label, busy, notice, submit, s
       <div className="ml-auto"><VoiceMic onText={composer.appendTranscript} onPhase={setVoice} sendControl={voiceMic} onSendText={(text) => deliverVoice.current?.(text)} /></div>
       {voiceSend && busy && <ComposerPrimitive.Cancel aria-label="Stop reply" title="Stop reply (Esc)" className="fleet-press grid size-11 sm:size-9 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">{stopIcon}</ComposerPrimitive.Cancel>}
       {stopping ? <ComposerPrimitive.Cancel aria-label="Stop" aria-keyshortcuts="Escape" title="Stop (Esc)" className={sendButtonStyle}>{stopIcon}</ComposerPrimitive.Cancel>
-        : voiceSend || filesOnly ? <button type="submit" disabled={!voiceSend && (dictating || !!draft.uploading)} aria-label={voiceSend ? "Send dictated message" : "Send message"} aria-keyshortcuts="Enter" title={voiceSend ? "Stop recording and send (Enter)" : "Send message (Enter)"} className={sendButtonStyle}>{sendIcon}</button>
+        : voiceSend || filesOnly ? <Button variant="plain" type="submit" disabled={!voiceSend && (dictating || !!draft.uploading)} aria-label={voiceSend ? "Send dictated message" : "Send message"} aria-keyshortcuts="Enter" title={voiceSend ? "Stop recording and send (Enter)" : "Send message (Enter)"} className={sendButtonStyle}>{sendIcon}</Button>
         : <ComposerPrimitive.Send disabled={!canSend || !!draft.uploading} aria-label="Send message" aria-keyshortcuts="Enter" title={busy ? "Steer after the current step (Enter) · Stop (Esc)" : "Send message (Enter)"} className={sendButtonStyle}>{sendIcon}</ComposerPrimitive.Send>}
     </div>
   </ComposerPrimitive.Root>;

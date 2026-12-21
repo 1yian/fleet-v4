@@ -111,7 +111,11 @@ export class CdpPage {
   };
   fill = (sel: string, value: string, ms = 15_000) => this.waitFor<boolean>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; el.focus(); const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, "value").set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`, `fill ${sel}`, ms).then(() => {});
   pressEnter = (sel: string) => this.eval(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) throw new Error("Missing element for Enter"); el.focus(); el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true })); })()`).then(() => {});
-  selectOption = (sel: string, value: string, ms = 15_000) => this.waitFor<boolean>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`, `select ${sel}=${value}`, ms).then(() => {});
+  async selectOption(sel: string, label: string) {
+    await this.pressEnter(sel);
+    await this.clickText('[role="listbox"] [role="option"]', label);
+    await this.waitFor(`document.querySelector(${JSON.stringify(sel)})?.textContent.trim() === ${JSON.stringify(label)} && !document.querySelector('[role="listbox"]')`, `select ${label}`);
+  }
 
   async screenshot(filePath: string): Promise<void> {
     if (!this.captureShots) return;

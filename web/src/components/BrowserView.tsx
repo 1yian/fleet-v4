@@ -3,9 +3,8 @@ import { ArrowLeft, ArrowRight, Globe, Keyboard, LoaderCircle, Monitor, Plus, Ro
 import type { BrowserCommand, BrowserInput } from "../../../src/browser/session.ts";
 import { useScreencast } from "../useScreencast.ts";
 import { api } from "../api.ts";
-import { errorMessage, SidebarOpenButton } from "./ui.tsx";
+import { Button, IconButton, Input, SidebarOpenButton, Textarea, errorMessage } from "./ui";
 
-const iconButton = "fleet-press grid size-9 md:size-8 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)] disabled:opacity-45";
 const primary = "fleet-press shrink-0 rounded-lg bg-[var(--accent-bg)] px-3 py-2 text-[13px] font-medium leading-5 text-[var(--accent-fg)] enabled:hover:bg-[var(--accent-hover)] enabled:cursor-pointer disabled:opacity-50";
 const flags = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => Number(e.altKey) + (e.ctrlKey || e.metaKey ? 2 : 0) + (e.shiftKey ? 8 : 0);
 type NativeInput<T = BrowserInput> = T extends unknown ? Omit<T, "surface"> : never;
@@ -112,7 +111,7 @@ export default function BrowserView() {
       <SidebarOpenButton />
       <h1 className="text-[16px] font-semibold tracking-tight max-[355px]:hidden">Browser</h1>
       <span className={`ml-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1 text-[11.5px] font-medium ${control ? "bg-[var(--ok-soft)] text-[var(--ok)]" : state?.handoff ? "bg-[var(--warn-soft)] text-[var(--warn)]" : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"}`}><span className="size-1.5 rounded-full bg-current" />{status}</span>
-      {(control || !state?.handoff) && <button className={primary} disabled={busy || !state} onClick={() => void run(() => control ? api.handBackBrowser() : api.takeBrowser())}>{control ? "Done (hand back)" : "Take control"}</button>}
+      {(control || !state?.handoff) && <Button variant="plain" className={primary} disabled={busy || !state} onClick={() => void run(() => control ? api.handBackBrowser() : api.takeBrowser())}>{control ? "Done (hand back)" : "Take control"}</Button>}
     </header>
     {state?.handoff && <div className="max-h-24 shrink-0 overflow-auto bg-[var(--warn-soft)] px-4 py-2 text-[13px] wrap-anywhere text-[var(--warn)]">
       {state.handoff.note}
@@ -125,27 +124,27 @@ export default function BrowserView() {
             <Globe className="size-3.5 shrink-0 text-[var(--text-muted)]" /><span className="truncate">{tab.url === "about:blank" ? "New tab" : tab.title || tab.url}</span>
           </div>)}
         </div>
-        <button disabled className={iconButton} title="New tab"><Plus size={17} /></button>
+        <IconButton size="toolbar" disabled title="New tab"><Plus size={17} /></IconButton>
       </div>
       <div className="flex items-center gap-0.5 px-2 py-2 md:px-3">
-        <button disabled className={iconButton} title="Back"><ArrowLeft size={17} /></button>
-        <button disabled className={iconButton} title="Forward"><ArrowRight size={17} /></button>
-        <button disabled className={iconButton} title="Reload"><RotateCw size={15} /></button>
-        <input aria-label="Address" readOnly className="mx-1 h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[16px] text-[var(--text-secondary)] md:text-[13px]" value={active?.url === "about:blank" ? "" : active?.url ?? ""} placeholder="Enter a URL" />
-        <button disabled className={iconButton} title="Phone viewport"><Smartphone size={17} /></button>
+        <IconButton size="toolbar" disabled title="Back"><ArrowLeft size={17} /></IconButton>
+        <IconButton size="toolbar" disabled title="Forward"><ArrowRight size={17} /></IconButton>
+        <IconButton size="toolbar" disabled title="Reload"><RotateCw size={15} /></IconButton>
+        <Input aria-label="Address" readOnly className="mx-1 min-w-0 flex-1 rounded-xl bg-[var(--bg-surface)] text-[16px] text-[var(--text-secondary)] md:text-[13px]" value={active?.url === "about:blank" ? "" : active?.url ?? ""} placeholder="Enter a URL" />
+        <IconButton size="toolbar" disabled title="Phone viewport"><Smartphone size={17} /></IconButton>
       </div>
     </div>}
     {control && <div className="flex shrink-0 items-center justify-end gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-chrome)] px-3 py-1">
       {zoom && <span className="mr-auto text-xs text-[var(--text-muted)]">Drag to pan</span>}
-      <button disabled={!live} className={`${iconButton} w-auto! border border-[var(--border-hairline)] px-3 text-[13px]`} onClick={() => send({ type: "key", key: "Escape", modifiers: 0 })}>Esc</button>
-      <button disabled={!live} title="Show keyboard" className={`${iconButton} md:hidden`} onClick={() => keyboard.current?.focus()}><Keyboard size={18} /></button>
-      <button disabled={!live} title={zoom ? "Fit to screen" : "Zoom in"} className={iconButton} onClick={() => zoom ? resetZoom() : setZoom(true)}>{zoom ? <ZoomOut size={18} /> : <ZoomIn size={18} />}</button>
-      <button disabled={!live || busy} className={iconButton} title={state.mobile ? "Desktop viewport" : "Phone viewport"} onClick={() => command({ action: "viewport", surface: state.surface, mobile: !state.mobile })}>{state.mobile ? <Monitor size={17} /> : <Smartphone size={17} />}</button>
+      <Button variant="plain" disabled={!live} className="fleet-press h-9 md:h-8 shrink-0 rounded-lg border border-[var(--border-hairline)] px-3 text-[13px] text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)]" onClick={() => send({ type: "key", key: "Escape", modifiers: 0 })}>Esc</Button>
+      <IconButton size="toolbar" disabled={!live} title="Show keyboard" className="md:hidden" onClick={() => keyboard.current?.focus()}><Keyboard size={18} /></IconButton>
+      <IconButton size="toolbar" disabled={!live} title={zoom ? "Fit to screen" : "Zoom in"} onClick={() => zoom ? resetZoom() : setZoom(true)}>{zoom ? <ZoomOut size={18} /> : <ZoomIn size={18} />}</IconButton>
+      <IconButton size="toolbar" disabled={!live || busy} title={state.mobile ? "Desktop viewport" : "Phone viewport"} onClick={() => command({ action: "viewport", surface: state.surface, mobile: !state.mobile })}>{state.mobile ? <Monitor size={17} /> : <Smartphone size={17} />}</IconButton>
     </div>}
-    {error && <div role="alert" className="flex items-center gap-2 bg-[var(--danger-soft)] px-4 py-1 text-[13px] text-[var(--danger)]">{error}<button onClick={() => setError(undefined)} className={`${iconButton} ml-auto`} title="Dismiss"><X size={15} /></button></div>}
+    {error && <div role="alert" className="flex items-center gap-2 bg-[var(--danger-soft)] px-4 py-1 text-[13px] text-[var(--danger)]">{error}<IconButton size="toolbar" onClick={() => setError(undefined)} className="ml-auto" title="Dismiss"><X size={15} /></IconButton></div>}
     <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-inset)] p-2 md:p-4" onKeyDown={key} onPaste={(e) => { if (canDrive && live) { e.preventDefault(); const text = e.clipboardData.getData("text/plain"); if (text) send({ type: "text", text }); } }}>
       <canvas style={zoom ? { transform: `translate(${pan.x}px, ${pan.y}px) scale(2.5)` } : undefined} ref={canvas} aria-label="Live browser" tabIndex={canDrive ? 0 : -1} className={`${live ? "block" : "hidden"} max-h-full max-w-full rounded-md shadow-[var(--shadow-card)] ${canDrive ? "touch-none" : "pointer-events-none"}`} onPointerDown={(e) => pointer(e, "down")} onPointerMove={(e) => pointer(e, "move")} onPointerUp={(e) => pointer(e, "up")} onPointerCancel={(e) => pointer(e, "up")} onContextMenu={(e) => e.preventDefault()} />
-      <textarea ref={keyboard} aria-label="Type in browser" tabIndex={-1} disabled={!canDrive} className="pointer-events-none absolute top-0 left-1/2 size-px text-[16px] opacity-0" autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false} onFocus={(e) => { e.currentTarget.value = " "; }} onCompositionStart={() => { composing.current = shown.current; }} onCompositionEnd={(e) => {
+      <Textarea variant="capture" ref={keyboard} aria-label="Type in browser" tabIndex={-1} disabled={!canDrive} autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false} onFocus={(e) => { e.currentTarget.value = " "; }} onCompositionStart={() => { composing.current = shown.current; }} onCompositionEnd={(e) => {
         const started = composing.current;
         composing.current = undefined;
         if (e.data && started === shown.current) send({ type: "text", text: e.data });
@@ -159,7 +158,7 @@ export default function BrowserView() {
         e.currentTarget.value = " ";
       }} />
       {!live && <div role="status" className="flex max-w-sm flex-col items-center gap-3 text-center text-[13px] text-[var(--text-muted)]">
-        {failed ? <><Globe size={24} /><p>{disconnected ? "Connection lost. Reconnecting to Fleet..." : state?.displayError ?? state?.error}</p><button className={primary} onClick={() => control && state.displayError ? command({ action: "viewport", surface: state.surface, mobile: state.mobile }) : retry()}>Retry</button>{control && !state?.displayError && <button className="cursor-pointer underline" onClick={() => command({ action: "restart" })}>Restart browser</button>}</> : ready && !active && !control ? <><Globe size={24} />No tabs open</> : <><LoaderCircle size={22} className="animate-spin" />{canDrive ? "Connecting to Chrome..." : ready ? "Connecting to tab..." : "Starting browser..."}</>}
+        {failed ? <><Globe size={24} /><p>{disconnected ? "Connection lost. Reconnecting to Fleet..." : state?.displayError ?? state?.error}</p><Button variant="plain" className={primary} onClick={() => control && state.displayError ? command({ action: "viewport", surface: state.surface, mobile: state.mobile }) : retry()}>Retry</Button>{control && !state?.displayError && <Button variant="link" onClick={() => command({ action: "restart" })}>Restart browser</Button>}</> : ready && !active && !control ? <><Globe size={24} />No tabs open</> : <><LoaderCircle size={22} className="animate-spin" />{canDrive ? "Connecting to Chrome..." : ready ? "Connecting to tab..." : "Starting browser..."}</>}
       </div>}
     </div>
   </section>;

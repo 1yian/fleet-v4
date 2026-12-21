@@ -7,14 +7,14 @@ import { isClosed } from "../navigationTree.ts";
 import type { CardSnapshot, FleetConfig, SecretMeta } from "../types.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import type { NavView } from "./Sidebar.tsx";
-import { Button, errorMessage, SettingSection, SidebarOpenButton, Textarea } from "./ui.tsx";
+import { Button, SettingSection, SidebarOpenButton, Textarea, errorMessage } from "./ui";
 
 interface NavProps { onSelect: (view: NavView) => void; }
 
 const WorkspaceCards = ({ title, empty, cards, onSelect }: { title: string; empty: string; cards: CardSnapshot[]; onSelect: NavProps["onSelect"] }) => (
   <SettingSection title={`${title} · ${cards.length}`}>
     {cards.length === 0 && <p className="p-4 text-[var(--text-muted)]">{empty}</p>}
-    {cards.map((c) => <button key={c.id} type="button" className="w-full px-4 py-2.5 flex justify-between gap-3 text-left hover:bg-[var(--bg-hover)] cursor-pointer transition-colors" onClick={() => onSelect({ kind: "card", cardId: c.id })}><span className="text-[var(--text-primary)]">{displayCardRefs(c.title)}</span><CardStatusLabel card={c} /></button>)}
+    {cards.map((c) => <Button variant="plain" key={c.id} className="w-full px-4 py-2.5 flex justify-between gap-3 text-left hover:bg-[var(--bg-hover)] transition-colors" onClick={() => onSelect({ kind: "card", cardId: c.id })}><span className="text-[var(--text-primary)]">{displayCardRefs(c.title)}</span><CardStatusLabel card={c} /></Button>)}
   </SettingSection>
 );
 

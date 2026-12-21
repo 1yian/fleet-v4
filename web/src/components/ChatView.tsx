@@ -18,7 +18,7 @@ import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { CardHeading, CardRefreshNotice, DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { CopyButton, MarkdownProse } from "./MarkdownProse.tsx";
-import { Chevron, Collapsible, ShimmerText, SidebarOpenButton, StatusDot, WorkingSignal } from "./ui.tsx";
+import { Button, Chevron, Collapsible, IconButton, ShimmerText, SidebarOpenButton, StatusDot, WorkingSignal } from "./ui";
 import { browserHandoffMessageId, chatCopyText as msgCopyText, isBackgroundMessage } from "../../../src/harness/chatTranscript.ts";
 
 interface ChatProps {
@@ -41,7 +41,7 @@ function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSna
   const { card, failed, readOnly, retry } = useCardDetail(snapshot.id, snapshot.updatedAt, "body" in snapshot ? snapshot : undefined);
   if (card) return <DecisionCardSurface card={card} onDismiss={onDismiss} readOnly={readOnly} notice={readOnly && <CardRefreshNotice retry={failed ? retry : undefined} />} {...actions} />;
   return <CardDialog title={displayCardRefs(snapshot.title)} header={<CardHeading card={snapshot} headingId="loading-card-title" />} onClose={onDismiss}>
-    {failed ? <p role="alert">Could not load this card. <button className="underline" onClick={retry}>Try again</button></p> : <p role="status">Loading card...</p>}
+    {failed ? <p role="alert">Could not load this card. <Button variant="link" onClick={retry}>Try again</Button></p> : <p role="status">Loading card...</p>}
   </CardDialog>;
 }
 
@@ -52,7 +52,7 @@ export function ChatCard({ card, onOpen, pendingPins = 0 }: { card: CardSnapshot
   return <ChatCardPreview heading={heading} onOpen={open}>
     <CardHeading card={card} headingId={heading} preview />
     {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
-    {pendingPins > 0 && <button type="button" aria-haspopup="dialog" onClick={open} className="fleet-press mt-2 cursor-pointer rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{pendingPins} pending pin{pendingPins === 1 ? "" : "s"}</button>}
+    {pendingPins > 0 && <Button variant="plain" aria-haspopup="dialog" onClick={open} className="fleet-press mt-2 rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{pendingPins} pending pin{pendingPins === 1 ? "" : "s"}</Button>}
   </ChatCardPreview>;
 }
 
@@ -61,7 +61,7 @@ export function ChatCardPreview({ heading, onOpen, children }: { heading: string
     if (event.target instanceof Element && !event.target.closest("a, button")) onOpen();
   }} className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--border-strong)] sm:gap-5 sm:px-5">
     <div className="min-w-0 flex-1">{children}</div>
-    <button type="button" aria-haspopup="dialog" onClick={onOpen} className="cursor-pointer rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</button>
+    <Button variant="plain" aria-haspopup="dialog" onClick={onOpen} className="rounded-lg border border-[var(--inbox-pill-border)] bg-[var(--inbox-pill-bg)] px-4 py-2 text-[13px] font-semibold leading-snug text-[var(--inbox-pill-fg)] transition-colors group-hover:bg-[var(--inbox-pill-hover)]">Open</Button>
   </article>;
 }
 
@@ -74,17 +74,17 @@ function ToolDetails({ tool }: { tool: ChatToolTrace }) {
   const [full, setFull] = useState(false);
   return <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-inset)] p-3 space-y-2.5">
     {tool.input && <div><div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">{tool.name === "bash" ? "Command" : "Input"}</div><pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words max-h-52 overflow-y-auto">{tool.input}</pre></div>}
-    {tool.output && <div><div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">Output</div><pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">{full || tool.output.length <= 1600 ? tool.output : `${tool.output.slice(0, 1600)}...`}</pre>{tool.output.length > 1600 && <button type="button" className="mt-1.5 text-xs underline text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer" onClick={() => setFull((v) => !v)}>{full ? "Show less" : "Show full output"}</button>}</div>}
+    {tool.output && <div><div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-1">Output</div><pre className="m-0 font-mono text-[12.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">{full || tool.output.length <= 1600 ? tool.output : `${tool.output.slice(0, 1600)}...`}</pre>{tool.output.length > 1600 && <Button variant="link" className="mt-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-secondary)]" onClick={() => setFull((v) => !v)}>{full ? "Show less" : "Show full output"}</Button>}</div>}
   </div>;
 }
 
 function ToolStepItem({ tool }: { tool: ChatToolTrace }) {
   const [expanded, setExpanded] = useState(false), hasDetails = Boolean(tool.input || tool.output);
   return <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden transition-colors">
-    <button type="button" disabled={!hasDetails} onClick={() => hasDetails && setExpanded((v) => !v)} className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:cursor-default">
+    <Button variant="plain" disabled={!hasDetails} onClick={() => hasDetails && setExpanded((v) => !v)} className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] transition-colors disabled:cursor-default">
       <div className="flex items-center gap-2 min-w-0">{tool.status === "running" ? <StatusDot tone="brand" pulse /> : tool.name === "bash" ? <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" /> : <Wrench className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />}<ShimmerText active={tool.status === "running"} className="font-mono text-[12.5px] text-[var(--text-primary)] truncate">{tool.summary || tool.name}</ShimmerText></div>
       <div className="flex items-center gap-2 shrink-0">{tool.durationMs !== undefined && <span className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums">{fmtDur(tool.durationMs)}</span>}{tool.status !== "running" && <StatusDot tone={tool.status === "error" ? "danger" : "ok"} />}{hasDetails && <Chevron open={expanded} className="text-[var(--text-muted)]" />}</div>
-    </button>
+    </Button>
     {hasDetails && <Collapsible open={expanded}><div className={expanded ? undefined : "invisible"}><ToolDetails tool={tool} /></div></Collapsible>}
   </div>;
 }
@@ -160,12 +160,12 @@ function ActivityDrawer({ background = [], trace, choiceId, mateName, live, loca
     </div>;
   });
   return <div data-activity-drawer={live ? "live" : "history"} className={trace ? "mb-2.5" : undefined}>
-    <button type="button" onClick={toggle} aria-expanded={open} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-left text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer ${time ? "w-[calc(100%+1.25rem)]" : "max-w-full"}`}>
+    <Button variant="plain" onClick={toggle} aria-expanded={open} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 -ml-2.5 text-left text-[13.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer ${time ? "w-[calc(100%+1.25rem)]" : "max-w-full"}`}>
       {live ? <WorkingSignal /> : <Chevron open={open} />}
       <ShimmerText active={Boolean(live)} className="truncate">{label}</ShimmerText>
       {live && <Chevron open={open} />}
       {time && <span className="ml-auto max-w-[52%] shrink-0 truncate pl-1.5 text-[11.5px] font-normal tabular-nums">{time}</span>}
-    </button>
+    </Button>
     <Collapsible open={open}>{state !== "initial" && <div className={`pt-2 pb-1 ml-1 pl-3.5 border-l border-[var(--border-subtle)] space-y-2.5 ${open ? "" : "invisible"}`}>
       {background.map((msg) => <Fragment key={msg.id}>
         {msg.fleetWake && <FleetWakeRow msg={msg} wake={msg.fleetWake} mateName={mateName} />}
@@ -224,7 +224,7 @@ const messageKey = (m: ChatMessage) => m.clientId ?? m.id;
 type OptimisticSend = { message: ChatMessage & { clientId: string }; thinkingSince: number };
 function WithdrawButton({ id }: { id: string }) {
   const aui = useAui();
-  return <button type="button" className="ml-2 underline" onClick={() => aui.thread().composer().queueItem({ id }).remove()}>Remove</button>;
+  return <Button variant="link" className="ml-2" onClick={() => aui.thread().composer().queueItem({ id }).remove()}>Remove</Button>;
 }
 const MessageRow = memo(function MessageRow({ msg, background, mateName, animate, last, onOpenCard, onChatUiState, onSend, sentFiles, worker }: { sentFiles?: ReadonlyMap<string, Attachment[]>; msg: ChatMessage; background?: ChatMessage[]; mateName: string; animate: boolean; last: boolean; worker?: boolean } & Pick<ChatProps, "onOpenCard" | "onChatUiState"> & { onSend?: SubmitChat }) {
   const enter = animate ? "fleet-msg-enter" : "";
@@ -238,12 +238,12 @@ const MessageRow = memo(function MessageRow({ msg, background, mateName, animate
           <span aria-hidden className="opacity-50">·</span>
           <span className="font-medium text-[var(--text-primary)]">{hb.title}</span>
           {hb.project && <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px]">{hb.project}{hb.branchName ? ` · ${hb.branchName}` : ""}</span>}
-          {hb.cardId && onOpenCard && <button type="button" onClick={() => onOpenCard(hb.cardId!)} className="rounded-full border border-[var(--border-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer">{cardLabel(hb.cardId)}</button>}
+          {hb.cardId && onOpenCard && <Button variant="plain" onClick={() => onOpenCard(hb.cardId!)} className="rounded-full border border-[var(--border-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">{cardLabel(hb.cardId)}</Button>}
         </div>
         <MarkdownProse text={msg.text} />
       </article></>;
     }
-    return <>{drawer}<div className={`flex justify-center ${enter}`}><button type="button" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default cursor-pointer"><span className="break-words">{displayCardRefs(msg.text)}</span></button></div></>;
+    return <>{drawer}<div className={`flex justify-center ${enter}`}><Button variant="plain" disabled={!msg.cardId || !onOpenCard} onClick={() => msg.cardId && onOpenCard?.(msg.cardId)} className="fleet-press inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1 text-left text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] disabled:cursor-default"><span className="break-words">{displayCardRefs(msg.text)}</span></Button></div></>;
   }
   if (msg.role === "user") {
     const reply = msg.cardReply;
@@ -558,9 +558,9 @@ export function ChatView(p: ChatProps) {
         </div>
         {isFirstMate && (p.onOpenSettings || p.onFork) && (
           <div className="flex shrink-0 items-center gap-1">
-            {p.onOpenSettings && issues.length > 0 && <button type="button" onClick={() => p.onOpenSettings!("general")} aria-label={issueLabel} title={issueLabel} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)] cursor-pointer"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issueLabel}</span></button>}
-            {p.onFork && <button type="button" onClick={p.onFork} title="Fork session into parallel 1-on-1 chat" aria-label="Fork session" className="fleet-press inline-flex size-9 @min-[28rem]:h-8 @min-[28rem]:w-auto items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] @min-[28rem]:px-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer"><GitFork aria-hidden="true" className="size-3.5" /><span className="hidden @min-[28rem]:inline">Fork</span></button>}
-            {p.onOpenSettings && <button type="button" onClick={() => p.onOpenSettings!("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></button>}
+            {p.onOpenSettings && issues.length > 0 && <Button variant="plain" onClick={() => p.onOpenSettings!("general")} aria-label={issueLabel} title={issueLabel} className="fleet-press inline-flex items-center gap-1.5 rounded-lg px-1.5 @min-[28rem]:px-2.5 py-1.5 text-[13px] text-[var(--warn)] hover:bg-[var(--warn-soft)]"><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /><span className="hidden @min-[28rem]:inline">{issueLabel}</span></Button>}
+            {p.onFork && <Button variant="plain" onClick={p.onFork} title="Fork session into parallel 1-on-1 chat" aria-label="Fork session" className="fleet-press inline-flex size-9 @min-[28rem]:h-8 @min-[28rem]:w-auto items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] @min-[28rem]:px-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"><GitFork aria-hidden="true" className="size-3.5" /><span className="hidden @min-[28rem]:inline">Fork</span></Button>}
+            {p.onOpenSettings && <Button variant="plain" onClick={() => p.onOpenSettings!("projects")} title={`${projectLabel} · ${machineLabel} - project settings`} aria-label="Open project settings" className="fleet-press inline-flex h-11 md:h-8 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"><SlidersHorizontal aria-hidden="true" className="hidden size-3.5 @min-[24rem]:block" /><span className="whitespace-nowrap text-left leading-tight"><span className="block @min-[28rem]:inline">{projectLabel}</span><span className="hidden @min-[28rem]:inline"> · </span>{machineLabel}</span></Button>}
           </div>
         )}
       </header>
@@ -572,7 +572,7 @@ export function ChatView(p: ChatProps) {
             <h2 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[var(--text-primary)]">{isFirstMate ? "What are we working on, captain?" : p.mateName}</h2>
             {isFirstMate ? (
               projectCount === 0
-                ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">No projects connected yet. Tell me a repo name or URL to clone one in, or <button type="button" onClick={() => p.onOpenSettings?.("projects")} className="text-[var(--text-primary)] underline underline-offset-4 hover:text-[var(--brand)] transition-colors cursor-pointer">configure in Settings</button>.</p>
+                ? <p className="text-[15px] text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">No projects connected yet. Tell me a repo name or URL to clone one in, or <Button variant="link" onClick={() => p.onOpenSettings?.("projects")} className="text-[var(--text-primary)] underline-offset-4 hover:text-[var(--brand)] transition-colors">configure in Settings</Button>.</p>
                 : <p className="text-[14.5px] text-[var(--text-muted)]">{projectLabel} across {machineLabel}.</p>
             ) : (
               <p className="text-[14.5px] text-[var(--text-muted)]">Start a conversation with {p.mateName}.</p>
@@ -581,7 +581,7 @@ export function ChatView(p: ChatProps) {
         )
       ) : <ThreadPrimitive.Viewport ref={scrollRef} autoScroll={false} scrollToBottomOnRunStart={false} scrollToBottomOnInitialize={false} scrollToBottomOnThreadSwitch={false} onScroll={(e) => onTranscriptScroll(e.currentTarget)} style={{ overflowAnchor: stick.isAtBottom ? "none" : "auto" }} tabIndex={0} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-none px-5 sm:px-7 flex flex-col">
         <div ref={contentRef} className="fleet-transcript mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
-          {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <button type="button" onClick={() => loadEarlier(true)} className="cursor-pointer underline underline-offset-4">Retry</button></p>}
+          {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <Button variant="link" onClick={() => loadEarlier(true)} className="underline-offset-4">Retry</Button></p>}
           <ActivityTranscript key={streamKey}>
             <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">
               <FleetOpenUiHost.Provider value={worker ? {} : { card: (id) => embedCard(id, message.id) }}>{rowById.get(message.id)?.element}</FleetOpenUiHost.Provider>
@@ -590,13 +590,13 @@ export function ChatView(p: ChatProps) {
           <div className="h-1" />
         </div>
         <div className="sticky bottom-0 z-20 h-0 shrink-0 self-center">
-          <button type="button" onClick={jumpToLatest} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></button>
+          <IconButton size="auto" onClick={jumpToLatest} data-visible={showScrollBottom ? "true" : "false"} inert={!showScrollBottom} aria-hidden={!showScrollBottom} aria-label="Jump to latest" title="Jump to latest" className="fleet-scroll-btn fleet-press absolute left-1/2 -top-16 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]" style={{ boxShadow: "var(--shadow-floating)" }}><ArrowDown className="h-4 w-4" /></IconButton>
         </div>
       </ThreadPrimitive.Viewport>}
       {canCompose && <div ref={dock} className="relative w-full shrink-0">
         <div className={isEmpty ? undefined : "fleet-composer-fade px-5 sm:px-7 pb-5 pt-4 -mt-6"}>{composer}</div>
       </div>}
-      {onSend && isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] cursor-pointer">{prompt}</button>)}</div>}
+      {onSend && isEmpty && isFirstMate && <div className="fleet-prompts flex w-full max-w-[var(--chat-max-w)] flex-wrap items-center justify-center gap-2 pt-1">{prompts.map((prompt) => <Button variant="plain" key={prompt} onClick={() => { setSendError(undefined); void submit(prompt).catch((err) => setSendError(sendFailureMessage(err, "Message not sent. Try again."))); }} className="fleet-press rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]">{prompt}</Button>)}</div>}
     </div>
   </ThreadPrimitive.Root>
     {openCard && onCardRefresh && onSnoozeCard && onCardUiState && <ChatCardDialog key={openCard.id} snapshot={openCard} onDismiss={() => setOpenId(undefined)} onRefresh={() => { setFollowSubmission(true); return onCardRefresh(); }} onSnooze={onSnoozeCard} onUnsnooze={onUnsnoozeCard} onUiStateChange={onCardUiState} onOpenCard={onOpenCard} />}

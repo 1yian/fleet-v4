@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Loader2, Mic, Square, X } from "lucide-react";
+import { Button, IconButton } from "./ui";
 
 export const microphoneHelp = "Microphone access requires HTTPS or localhost. Open Fleet using its HTTPS address, for example a Tailscale HTTPS address.";
 
@@ -116,7 +117,7 @@ export function VoiceMic({ onText, onSendText, onPhase, sendControl, label = "Di
       <div className="h-full origin-left rounded-full bg-[var(--danger)] transition-transform duration-100 motion-reduce:transition-none" style={{ transform: `scaleX(${level})` }} />
     </div>}
     {state === "transcribing" && <span role="status" className="text-xs">Transcribing</span>}
-    <button type="button" aria-label={buttonLabel} title={buttonLabel} aria-disabled={state === "opening" || state === "transcribing"}
+    <Button variant="plain" aria-label={buttonLabel} title={buttonLabel} aria-disabled={state === "opening" || state === "transcribing"}
       onPointerDown={e => {
         if (!e.isPrimary) return;
         suppressClick.current = false;
@@ -141,7 +142,7 @@ export function VoiceMic({ onText, onSendText, onPhase, sendControl, label = "Di
         if (state === "recording") finish(false);
         else if (state === "idle") void record();
       }}
-      className={`fleet-press inline-flex h-11 sm:h-9 items-center justify-center gap-2 rounded-full hover:bg-[var(--bg-hover)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand)] ${onSendText ? "touch-none select-none [-webkit-touch-callout:none]" : ""} ${label !== "Dictate message" && state === "idle" ? "px-3 text-sm" : "w-11 sm:w-9"}`}>{recording ? <Square size={16} className="fill-current text-[var(--danger)]" /> : state === "idle" || state === "awaiting-release" ? <Mic size={18} /> : <Loader2 size={16} className="animate-spin" />}{label !== "Dictate message" && state === "idle" && label}</button>
-    {state !== "idle" && <button aria-label="Cancel dictation" title="Cancel dictation" type="button" className={`fleet-press grid size-11 sm:size-9 place-items-center rounded-full hover:bg-[var(--bg-hover)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand)] ${onSendText ? "order-first" : ""}`} onClick={cancel}><X size={16} /></button>}
+      className={`fleet-press inline-flex h-11 sm:h-9 items-center justify-center gap-2 rounded-full hover:bg-[var(--bg-hover)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand)] ${onSendText ? "touch-none select-none [-webkit-touch-callout:none]" : ""} ${label !== "Dictate message" && state === "idle" ? "px-3 text-sm" : "w-11 sm:w-9"}`}>{recording ? <Square size={16} className="fill-current text-[var(--danger)]" /> : state === "idle" || state === "awaiting-release" ? <Mic size={18} /> : <Loader2 size={16} className="animate-spin" />}{label !== "Dictate message" && state === "idle" && label}</Button>
+    {state !== "idle" && <IconButton size="auto" aria-label="Cancel dictation" title="Cancel dictation" className={`fleet-press grid size-11 sm:size-9 place-items-center rounded-full hover:bg-[var(--bg-hover)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand)] ${onSendText ? "order-first" : ""}`} onClick={cancel}><X size={16} /></IconButton>}
   </div>;
 }
