@@ -16,7 +16,7 @@ The board opens without waiting for health checks. In **Settings > General > Hea
 
 With Fleet running, open another terminal and run `fleet tui` (or `bun src/cli.ts tui` from a checkout). It connects to `$FLEET_API_URL` or the local daemon. Use `--url` for another server, `--web-url` for a separate browser address, or `--preview` to read live data while simulating sends and decisions locally. Without `--preview`, actions are live.
 
-Type `/` to complete `/inbox`, `/annotate`, `/theme` or `/web`. Use Ctrl+P to jump to a card, Ctrl+B to hide the sidebar and Esc to return to First Mate. On a decision, Tab cycles controls, arrows change a choice and Enter activates it. Press `a` to annotate, choose a block with the arrows, press Enter to write a pin, then Ctrl+S to send feedback without approving. Press `o` for the exact card in the web app, including video, images and forms that require a browser. Press Ctrl+Q to quit.
+Type `/` to complete `/inbox`, `/annotate`, `/theme`, `/web`, `/afk` or `/back`. Use Ctrl+P to jump to a card, Ctrl+B to hide the sidebar and Esc to return to First Mate. On a decision, Tab cycles controls, arrows change a choice and Enter activates it. Press `a` to annotate, choose a block with the arrows, press Enter to write a pin, then Ctrl+S to send feedback without approving. Press `o` for the exact card in the web app, including video, images and forms that require a browser. Press Ctrl+Q to quit.
 
 ## First Mate chat activity
 
