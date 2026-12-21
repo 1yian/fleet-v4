@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { AssistantEntry, createRegistry, defineExtension, Harness, LiveDoc, type Conversation, type ConversationId, type EntryId, type Extension, type LiveState, type Submission, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { AssistantEntry, createRegistry, defineExtension, Harness, LiveDoc, ProviderDoc, type Conversation, type ConversationId, type EntryId, type Extension, type LiveState, type Submission, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
@@ -169,6 +169,7 @@ export class FleetRuntime {
   private readonly inFlightWorkerTools = new Map<string, Set<string>>();
   private readonly workerCheckpoints = new Map<string, () => void>(); private readonly activeWorkerAborts = new Map<string, () => Promise<void>>();
   private readonly activeWorkerInputs = new Map<string, (text: string, attachments?: Attachment[], clientId?: string) => Promise<void>>();
+  private readonly cardSessions = new Map<string, { session: string; cardId: string; project: string }>();
   private readonly cardChatTurns = new Map<string, { ready: Promise<Conversation>; pending: number; stopping: boolean }>();
   private readonly workerLeaseRenewers = new Map<string, (leaseMs: number, immediate?: boolean) => void>();
   private readonly workerLogByCard = new Map<string, ChatMessage[]>(); private readonly dreamerAlerts = new Map<string, string[]>();
@@ -516,7 +517,14 @@ export class FleetRuntime {
     this.roleToolNames = { mate: toolNamesOf(this.firstMateExtensions), worker: toolNamesOf(this.workerExtensions), dreamer: toolNamesOf(this.dreamerExtensions).filter((n) => n !== "write" && n !== "edit") };
 
     this.harness = await Harness.open(storage, {
-      models: this.router.models, registry,
+      models: this.router.harnessModels(session => {
+        for (const [convId, binding] of this.cardSessions) {
+          if (binding.session !== session) continue;
+          const card = this.cards.get(binding.cardId);
+          if (card?.conversationId === convId && card.project === binding.project && this.configStore.getRepo(binding.project)) return binding.project;
+        }
+        return undefined;
+      }), registry,
       env: ({ conversationId, cwd }) => {
         const convKey = String(conversationId), m = this.conversationMeta.get(convKey), axiToken = this.convAxiToken.get(convKey) ?? "";
         if (m?.role === "worker" && m.worktreePath) {
@@ -631,7 +639,7 @@ export class FleetRuntime {
         return { card, entries: this.cards.listEntries(cardId, false), initiative: init ? { id: init.id, title: init.title } : null, unblocks: this.cards.listDependents(cardId).map((d) => ({ id: d.id, title: d.title, state: d.state })) };
       },
       getModels: async () => { const { tiers, classifier, accounts } = await this.routingStatus(); return { routing: tiers.map(({ id, label, chain, source, live }) => ({ tier: id, label, chain, source, live: live ? `${live.provider}/${live.model}:${live.effort}` : null })), classifier: { enabled: classifier.enabled, active: classifier.active }, accounts }; },
-      getAccounts: () => this.router.getAccountStatuses(),
+      getAccounts: () => this.router.getAccountStatuses("all"),
       getStatus: async (probe) => {
         const r = await this.diagnostics.run({ probeRemoteHosts: probe });
         return {
@@ -2693,6 +2701,7 @@ export class FleetRuntime {
     if (!convId) return;
     await (await this.harness.conversation(Number(convId) as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
     this.revokeConvAxiToken(convId);
+    this.cardSessions.delete(convId);
     this.conversationMeta.delete(convId);
   }
 
@@ -2758,7 +2767,7 @@ export class FleetRuntime {
       restored.add(settled.id); this.restoredReview.set(settled.id, `${settled.epoch}|${worktreePath}|${key}`);
       const workerConv = settled.forkMeta ? await this.harness.conversation(Number(conversationId) as ConversationId, BACKGROUND_CONTEXT) : undefined;
       const preserveForkPrefix = settled.forkMeta ? await this.shouldPreserveForkPrefix(workerConv, settled.forkMeta.forkAt) : false;
-      this.bindWorker(settled, conversationId, repo, worktreePath, branchName, provision, key, preserveForkPrefix);
+      await this.bindWorker(settled, conversationId, repo, worktreePath, branchName, provision, key, preserveForkPrefix);
     }
     for (const card of this.cards.list({ state: "running" })) {
       if (this.activeWorkers.has(card.id)) continue;
@@ -2767,7 +2776,16 @@ export class FleetRuntime {
     }
   }
 
-  private bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string, provision: Awaited<ReturnType<typeof provisionWorker>>, reviewKey: string | null, preserveForkPrefix = false) {
+  private async bindCardSession(card: Card, convId: string) {
+    if (!card.project) return;
+    const id = Number(convId) as ConversationId;
+    const session = (await this.harness.snapshot(ProviderDoc, id, BACKGROUND_CONTEXT))?.sessionId
+      ?? await this.harness.commit(async tx => (await tx.doc(ProviderDoc, id)).sessionId, BACKGROUND_CONTEXT);
+    this.cardSessions.set(convId, { session, cardId: card.id, project: card.project });
+  }
+
+  private async bindWorker(card: Card, convKey: string, repo: RepoConfig, worktreePath: string, branchName: string, provision: Awaited<ReturnType<typeof provisionWorker>>, reviewKey: string | null, preserveForkPrefix = false) {
+    await this.bindCardSession(card, convKey);
     const archive = card.captainMsgId === null ? [] : this.captainArchive();
     let dispatchCaptainMsgId: number | null = null;
     for (let i = Math.min(card.captainMsgId ?? -1, archive.length - 1); i >= 0; i--) {
@@ -2814,7 +2832,10 @@ export class FleetRuntime {
       const ready = Promise.resolve().then(async () => {
         const conv = await this.harness.conversation(Number(convId) as ConversationId, BACKGROUND_CONTEXT);
         if (!conv) throw new InvalidCardAction("Worker transcript unavailable.");
-        const sel = await this.router.resolve("default", { stickyKey: `card:${cardId}` });
+        const card = this.cards.get(cardId);
+        if (!card || card.conversationId !== convId) throw new InvalidCardAction("Worker transcript unavailable.");
+        await this.bindCardSession(card, convId);
+        const sel = await this.router.resolve("default", { project: card.project ?? undefined, stickyKey: `card:${cardId}` });
         if (!sel) throw new Error("No authenticated model available for worker.");
         await conv.configure({ maxTurns: null, model: { provider: sel.provider, modelId: sel.modelId }, thinkingLevel: sel.thinkingLevel, cwd: this.configStore.fleetHome, extensions: [] }, BACKGROUND_CONTEXT);
         return conv;
@@ -2831,7 +2852,7 @@ export class FleetRuntime {
     });
     const settled = this.trackCardInput(cardId, text, submission, attachments, clientId).catch(() => {}).finally(() => {
       this.backgroundTicks.delete(settled);
-      if (--owner.pending === 0 && !owner.stopping) this.cardChatTurns.delete(convId);
+      if (--owner.pending === 0 && !owner.stopping) { this.cardChatTurns.delete(convId); this.cardSessions.delete(convId); }
     });
     this.backgroundTicks.add(settled);
     await submission;
@@ -2845,7 +2866,7 @@ export class FleetRuntime {
     catch {}
     finally {
       owner.stopping = false;
-      if (!owner.pending) this.cardChatTurns.delete(convId);
+      if (!owner.pending) { this.cardChatTurns.delete(convId); this.cardSessions.delete(convId); }
     }
   }
 
@@ -3205,7 +3226,8 @@ export class FleetRuntime {
       const title = displayCardRefs(card.title), brief = displayCardRefs(card.body);
       const provision = await provisionWorker(host, worktreePath, skillsFor("worker"), this.localBrowserError), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
       const forkMeta = card.forkMeta ?? null;
-      const sel = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
+      const routing = { project: repo.id, stickyKey: `card:${card.id}` };
+      const sel = await this.router.resolve(tierDec.value, routing);
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
       let route = sel, modelLabel = `${sel.provider}/${sel.modelId}`;
@@ -3233,7 +3255,7 @@ export class FleetRuntime {
       else await conv.configure({ maxTurns: null, ...agent }, BACKGROUND_CONTEXT);
       const convKey = (workerConvKey = String(conv.id)), workerTools = new Map<string, ChatToolTrace>();
       if (!unchanged()) { await conv.abort(BACKGROUND_CONTEXT).catch(() => {}); requeue(); return; }
-      const dispatchAnchor = this.bindWorker(card, convKey, repo, worktreePath, branchName, provision, reviewed, preserveForkPrefix);
+      const dispatchAnchor = await this.bindWorker(card, convKey, repo, worktreePath, branchName, provision, reviewed, preserveForkPrefix);
       this.activeWorkerAborts.set(card.id, async () => { await conv!.abort(BACKGROUND_CONTEXT).catch(() => {}); });
       watch = await conv.watch(BACKGROUND_CONTEXT);
       let prevSig = `${watch.value.entries.length}:0:0`;
@@ -3380,7 +3402,7 @@ export class FleetRuntime {
         }
         if (decision.action === "continue") {
           if (decision.fallback) {
-            const next = await this.router.resolve(tierDec.value, { stickyKey: `card:${card.id}` });
+            const next = await this.router.resolve(tierDec.value, routing);
             if (!next || (next.provider === route.provider && next.modelId === route.modelId)) throw new Error(`${message}; no other healthy model in the ${tierDec.value} tier.`);
             if (!stillRunning()) return;
             const livePreservePrefix = Boolean(this.conversationMeta.get(convKey)?.fork?.preservePrefix);
@@ -3408,7 +3430,7 @@ export class FleetRuntime {
       if (!workerConvKey && restored && card.conversationId && !this.stopped) await this.abortWorkerConversation(card.conversationId).catch(() => {});
       const latest = checkpointTarget && this.targetStale(checkpointTarget) ? null : await this.settleRename(card.id, checkpointTarget).catch((err) => { this.reportCheckpointFailure(card, err); return null; });
       if (workspace && latest && latest.epoch === workspace.epoch) await this.checkpointWorkerFiles({ ...workspace, state: latest.state, branchName: latest.branchName }, checkpointTarget).catch((err) => this.reportCheckpointFailure(card, err));
-      if (workerConvKey) { await this.shellJobs.killConversation(workerConvKey).catch(() => {}); this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.conversationMeta.delete(workerConvKey); this.terminateConvs.delete(workerConvKey); }
+      if (workerConvKey) { await this.shellJobs.killConversation(workerConvKey).catch(() => {}); this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.cardSessions.delete(workerConvKey); this.conversationMeta.delete(workerConvKey); this.terminateConvs.delete(workerConvKey); }
       await watch?.stop().catch(() => {});
       this.inFlightWorkerTools.delete(card.id);
       this.workerLeaseRenewers.delete(card.id); this.activeWorkerAborts.delete(card.id); this.workerCheckpoints.delete(card.id);

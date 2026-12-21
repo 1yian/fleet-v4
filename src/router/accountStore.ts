@@ -4,7 +4,7 @@ import lockfile from "proper-lockfile";
 import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
 import type { ModelRouter } from "./modelRouter.ts";
 
-interface Entry { credential?: Credential; name?: string; preferred?: boolean; paused?: boolean; detached?: boolean; }
+interface Entry { scoped?: { project: string; credential: Credential }; credential?: Credential; name?: string; preferred?: boolean; paused?: boolean; detached?: boolean; }
 function readMap<T>(path: string): Record<string, T> {
   if (!existsSync(path)) return {};
   try { const obj = JSON.parse(readFileSync(path, "utf8")); if (obj && typeof obj === "object" && !Array.isArray(obj)) return Object.assign(Object.create(null), obj); } catch {}
@@ -24,19 +24,52 @@ export class AccountStore implements CredentialStore {
     const tmp = `${this.path}.${crypto.randomUUID()}`;
     writeFileSync(tmp, JSON.stringify(entries), { mode: 0o600, flag: "wx" }); renameSync(tmp, this.path);
   }
-  ids = () => [...new Set([...Object.keys(this.links()), ...Object.keys(this.entries())])];
-  meta(id: string) { const e = this.entries()[id]; return { name: e?.name ?? id, preferred: !!e?.preferred, paused: !!e?.paused, detached: !!e?.detached, owned: !!e?.credential }; }
+  ids(project?: string) {
+    const entries = this.entries();
+    return [...new Set([...Object.keys(this.links()), ...Object.keys(entries)])].filter(id => entries[id]?.scoped?.project === project);
+  }
+  projects = () => new Set(Object.values(this.entries()).flatMap(e => e.scoped ? [e.scoped.project] : []));
+  forProject(project: string): CredentialStore {
+    return {
+      read: id => this.readFor(id, project),
+      list: () => this.listFor(project),
+      modify: (id, fn) => this.modifyFor(id, fn, project),
+      delete: async () => { throw new Error("Disconnect accounts through Fleet"); },
+    };
+  }
+  meta(id: string) { const e = this.entries()[id]; return { project: e?.scoped?.project, name: e?.name ?? id, preferred: !!e?.preferred, paused: !!e?.paused, detached: !!e?.detached, owned: !!(e?.credential || e?.scoped) }; }
   patch(id: string, patch: { name?: string; preferred?: boolean; paused?: boolean }) {
     const entries = this.entries();
-    if (patch.preferred) for (const [key, e] of Object.entries(entries)) if (accountBase(key) === accountBase(id)) e.preferred = false;
+    if (patch.preferred) for (const [key, e] of Object.entries(entries)) if (accountBase(key) === accountBase(id) && e.scoped?.project === entries[id]?.scoped?.project) e.preferred = false;
     entries[id] = { ...entries[id], ...patch }; this.save(entries);
   }
-  async read(id: string) { const e = this.entries()[id]; return e?.detached ? undefined : (e?.credential ?? this.links()[id]); }
-  async list() { const rows = []; for (const providerId of this.ids()) { const c = await this.read(providerId); if (c) rows.push({ providerId, type: c.type }); } return rows; }
-  put(id: string, credential: Credential) { const entries = this.entries(); entries[id] = { ...entries[id], credential, detached: false }; this.save(entries); }
-  async modify(id: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>) {
+  read(id: string) { return this.readFor(id); }
+  private async readFor(id: string, project?: string) {
+    const e = this.entries()[id];
+    if (e?.detached || e?.scoped?.project !== project) return undefined;
+    return e?.scoped ? e.scoped.credential : e?.credential ?? this.links()[id];
+  }
+  list() { return this.listFor(); }
+  private async listFor(project?: string) {
+    const rows = [];
+    for (const providerId of this.ids(project)) {
+      const c = await this.readFor(providerId, project);
+      if (c) rows.push({ providerId, type: c.type });
+    }
+    return rows;
+  }
+  put(id: string, credential: Credential, project?: string) {
+    const entries = this.entries(), current = entries[id];
+    if (current && current.scoped?.project !== project) throw new Error("Account project mismatch");
+    entries[id] = project === undefined
+      ? { ...current, credential, detached: false }
+      : { name: `${project} only · ${accountBase(id)}`, ...current, scoped: { project, credential }, detached: false };
+    this.save(entries);
+  }
+  modify(id: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>) { return this.modifyFor(id, fn); }
+  private async modifyFor(id: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>, project?: string) {
     const task = this.queue.then(async () => {
-      const meta = this.meta(id); if (meta.detached) return undefined;
+      const meta = this.meta(id); if (meta.detached || meta.project !== project) return undefined;
       if (!meta.owned && existsSync(this.shared)) {
         let compromised = false;
         const release = await lockfile.lock(this.shared, { stale: 30_000, retries: { retries: 30, minTimeout: 20, maxTimeout: 1000 }, onCompromised: () => { compromised = true; } });
@@ -47,8 +80,8 @@ export class AccountStore implements CredentialStore {
           return next ?? current;
         } finally { if (!compromised) await release(); }
       }
-      const old = await this.read(id), next = await fn(old);
-      if (next && next !== old && !this.meta(id).detached && JSON.stringify(await this.read(id)) === JSON.stringify(old)) this.put(id, next);
+      const old = await this.readFor(id, project), next = await fn(old);
+      if (next && next !== old && !this.meta(id).detached && JSON.stringify(await this.readFor(id, project)) === JSON.stringify(old)) this.put(id, next, project);
       return next ?? old;
     });
     this.queue = task.then(() => {}, () => {}); return task;
@@ -64,7 +97,9 @@ export class AccountSignIn {
   view = (id: string) => (this.current?.view.id === id ? this.current.view : null);
   cancel(id: string) { if (this.view(id)) { this.current?.controller.abort(); this.current = undefined; } }
   submit(id: string, value: string) { if (this.view(id)?.state !== "code" || !this.current?.answer) throw new Error("No pending prompt"); this.current.view.state = "verifying"; this.current.answer(value); this.current.answer = undefined; }
-  start(base: string, existing?: string) {
+  start(base: string, existing?: string, project?: string) {
+    const scope = existing ? this.router.accounts.meta(existing).project : project;
+    if (project !== undefined && project !== scope) throw new Error("Account project mismatch");
     if (!bases.some((b) => b === base) || (existing && accountBase(existing) !== base)) throw new Error("Invalid provider");
     const oauth = this.router.models.getProvider(base)?.auth.oauth; if (!oauth) throw new Error("Provider unavailable");
     if (this.current && !["done", "failed"].includes(this.current.view.state)) return null;
@@ -103,7 +138,7 @@ export class AccountSignIn {
       controller.signal.throwIfAborted();
       if (existing && this.router.accounts.meta(existing).detached) throw new Error("Account disconnected");
       const target = existing ?? `${base}-${id}`;
-      this.router.accounts.put(target, credential); this.router.didSignIn(target); flow.view = { id, state: "done" };
+      this.router.accounts.put(target, credential, scope); this.router.didSignIn(target); flow.view = { id, state: "done" };
     }).catch(async (err: unknown) => {
       if (controller.signal.aborted) return;
       let message = err instanceof Error ? err.message : "Provider unavailable";
