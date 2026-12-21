@@ -11,6 +11,7 @@ import { exampleShoppingList } from "./promptExamples.ts";
 
 export const FleetOpenUiHost = createContext<{
   card?: (id: string) => ReactNode;
+  markdown?: (text: string) => ReactNode;
   saveSecret?: (scope: string, name: string, value: string) => Promise<unknown>;
   secretLink?: (scope: string, name: string) => string | undefined;
 }>({});
@@ -18,7 +19,12 @@ export const FleetOpenUiHost = createContext<{
 const Markdown = library.components.Markdown!;
 const FleetMarkdown: typeof Markdown = {
   ...Markdown,
-  component: (input) => <Markdown.component {...input} props={{ ...input.props, text: displayCardRefs(String(input.props.text ?? "")) }} />,
+  component: (input) => {
+    const text = displayCardRefs(String(input.props.text ?? ""));
+    const renderMarkdown = useContext(FleetOpenUiHost).markdown;
+    if (renderMarkdown) return <div className="openui-intelligent-markdown min-w-0">{renderMarkdown(text)}</div>;
+    return <Markdown.component {...input} props={{ ...input.props, text }} />;
+  },
 };
 
 const Image = library.components.Image!;
@@ -35,7 +41,7 @@ const AttachmentPhoto: typeof Image.component = (input) => {
     aspectRatio: typeof aspectRatio === "number" && aspectRatio > 0.2 && aspectRatio < 5 ? aspectRatio : 1.5,
     borderRadius: typeof radius === "number" ? Math.max(0, radius) : photoRadius[radius ?? "lg"],
   };
-  return <div className={`openui-intelligent-photo relative grid w-full min-w-0 overflow-hidden bg-[var(--iui-photo-empty)] ${fit === "contain" ? "openui-intelligent-photo--fit-contain" : ""}`} data-state={state} style={style}>
+  return <div className={`openui-intelligent-photo relative grid w-full min-w-0 overflow-hidden bg-[var(--openui-intelligent-photo-empty)] ${fit === "contain" ? "openui-intelligent-photo--fit-contain" : ""}`} data-state={state} style={style}>
     <img className={`openui-intelligent-photo-image absolute inset-0 h-full w-full ${fit === "contain" ? "object-contain" : "object-cover"} ${state ? "opacity-100" : "opacity-0"} motion-safe:transition-opacity`}
       alt={typeof alt === "string" ? alt.trim() : ""} loading="lazy" referrerPolicy="same-origin" src={src}
       onLoad={() => setState("loaded")} onError={() => setState("empty")} />
@@ -54,7 +60,7 @@ const Video = defineComponent({
   name: "Video", description: "Playable Fleet attachment video (.webm or .mp4) with native controls.",
   props: z.object({ src: z.string(), caption: z.string().optional() }),
   component: ({ props }) => <figure data-section={props.caption ?? "Video"} className="overflow-hidden rounded-xl border border-[var(--border-subtle)]">
-    <video src={props.src} controls playsInline preload="metadata" className="block h-auto max-h-72 w-full bg-black object-contain" />
+    <video src={props.src} controls playsInline preload="metadata" className="block h-auto max-h-96 w-full bg-black object-contain" />
     {props.caption && <figcaption className="px-3 py-2 text-xs text-[var(--text-muted)]">{props.caption}</figcaption>}
   </figure>,
 });
@@ -221,7 +227,11 @@ export const generateFleetOpenUiPrompt = () => generateSystemPrompt({
   library: fleetOpenUiLibrary.toSpec(),
   promptOptions: {
     bindings: true,
-    additionalRules: [...additionalRules, 'For a plain reply, use root = Col([Markdown("...")]). Use CardEmbed("#42") to place a live Fleet card within an answer.'],
+    additionalRules: [
+      ...additionalRules,
+      'For a plain reply, use root = Col([Markdown("...")]). Use CardEmbed("#42") to place a live Fleet card within an answer.',
+      'For multi-line key-value pairs, use List(ListItem) or Table instead of Row([Caption, Text]); for prose drafts, use Card([Markdown(...)]) with a CopyToClipboard button instead of Code.',
+    ],
     examples: [`Example 1: A guest stepper that rescales a shopping list, with a checklist and a copy button:\n\n${exampleShoppingList}`, ...examples.slice(1)],
   },
 });

@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, Lock } from "lucide-react";
 import { ACTION_STEPS, BuiltinActionType, Renderer, type ActionEvent, type ActionPlan } from "@openuidev/react-lang";
 import { ThemeProvider } from "@openuidev/intelligent-ui-library";
-import { fleetOpenUiLibrary, parseOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
+import { FleetOpenUiHost, fleetOpenUiLibrary, parseOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { runLibraryAction } from "../../../src/ui/actions.ts";
 import type { VisualAnnotation } from "../types.ts";
 import { AnnotateToggle, AnnotationsTray, useDomAnnotator, usePinComposer, useReview } from "./annotationSurface.tsx";
+import { MarkdownProse } from "./MarkdownProse.tsx";
 import "katex/dist/katex.min.css";
 import "../intelligent-ui-theme.css";
 
@@ -89,6 +90,11 @@ export function OpenUiSurface({ response, isStreaming, inert, reviewStatus, uiSt
     }
     if (event.type === BuiltinActionType.ContinueConversation) send(event.humanFriendlyMessage, (event.params as { context?: unknown }).context, event.formState);
   };
+  const parentHost = useContext(FleetOpenUiHost);
+  const hostValue = useMemo(() => ({
+    ...parentHost,
+    markdown: (text: string) => <MarkdownProse text={text} streaming={isStreaming} provisional={frozen} />,
+  }), [parentHost, isStreaming, frozen]);
   const toggle = canAnnotate && <AnnotateToggle enabled={annotateMode} onChange={(next) => { if (!next) cancelPin(); setAnnotateMode(next); }} />;
   const StatusIcon = reviewStatus === "Already answered" ? CheckCircle2 : Lock;
   const content = <>
@@ -98,7 +104,9 @@ export function OpenUiSurface({ response, isStreaming, inert, reviewStatus, uiSt
     <div {...annotator.bindings} data-fleet-openui inert={frozen || undefined} className="relative min-w-0">
       <div data-theme={theme} ref={pauseOnUnmount}>
         <ThemeProvider mode={theme}>
-          <Renderer key={reviewStatus && initialStateKey} response={response} library={reviewStatus ? reviewLibrary : fleetOpenUiLibrary} isStreaming={isStreaming} initialState={state} onStateUpdate={update} onAction={action} />
+          <FleetOpenUiHost.Provider value={hostValue}>
+            <Renderer key={reviewStatus && initialStateKey} response={response} library={reviewStatus ? reviewLibrary : fleetOpenUiLibrary} isStreaming={isStreaming} initialState={state} onStateUpdate={update} onAction={action} />
+          </FleetOpenUiHost.Provider>
         </ThemeProvider>
       </div>
       {active && annotator.overlay}

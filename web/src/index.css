@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../src/ui";
 @import "streamdown/styles.css";
 
 :root {
@@ -230,14 +231,17 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-prose { color: var(--chat-ink); overflow-wrap: break-word; }
 .fleet-prose > *:first-child { margin-top: 0; }
 .fleet-prose > *:last-child { margin-bottom: 0; }
-.fleet-prose p { margin: 0.9em 0; }
+.fleet-prose p { margin: var(--fleet-prose-p-margin, 0.9em) 0; }
 .fleet-prose :is(strong, b) { font-weight: 600; }
 .fleet-prose :is(h1, h2, h3, h4) { font-weight: 600; letter-spacing: -0.015em; color: var(--text-primary); }
 .fleet-prose h1 { font-size: 1.55em; line-height: 1.25; margin: 1.6rem 0 0.7rem; }
 .fleet-prose h2 { font-size: 1.3em; line-height: 1.3; margin: 1.65rem 0 0.7rem; }
 .fleet-prose h3 { font-size: 1.125em; line-height: 1.35; margin: 1.25rem 0 0.55rem; }
 .fleet-prose :is(ul, ol) { margin: 0.6em 0 1em; padding-left: 1.625em; }
+.fleet-prose :is(ul, ol) :is(ul, ol) { margin: 0.35em 0 0.4em; }
 .fleet-prose ul { list-style-type: disc; }
+.fleet-prose ul ul { list-style-type: circle; }
+.fleet-prose ul ul ul { list-style-type: square; }
 .fleet-prose ol { list-style-type: decimal; }
 .fleet-prose li { margin: 0.42em 0; padding-left: 0.3em; }
 .fleet-prose li::marker { color: var(--text-secondary); }

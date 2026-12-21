@@ -177,6 +177,7 @@ try {
   await review.getByRole("switch", { name: "Annotate" }).waitFor();
   assert.equal(await reviewTools.count(), 1, "The open decision offers Annotate without Expand");
   const video = review.locator("video");
+  assert.notEqual(await video.evaluate((el) => getComputedStyle(el).maxHeight), "none", "Video element must have a bounded max-height from Tailwind");
   await video.evaluate(async (el: HTMLVideoElement) => { el.muted = true; await el.play(); });
   await page.waitForFunction(() => ((document.querySelector('[role="dialog"] video') as HTMLVideoElement | null)?.currentTime ?? 0) > 0);
   await video.evaluate((el: HTMLVideoElement) => el.pause());
@@ -215,8 +216,9 @@ try {
   await review.getByRole("button", { name: "Close", exact: true }).click();
   await nav.getByRole("button", { name: /^Inbox\b/u }).click();
   await page.getByRole("heading", { name: "Inbox", level: 1 }).waitFor();
+  await page.locator(`[data-inbox-row="${cardId}"]`).getByText("Release preview", { exact: true }).waitFor();
   await openReview.click();
-  await page.getByText("Release preview", { exact: true }).waitFor();
+  await review.getByText("Release preview", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Inspect", exact: true }).last().click();
   await page.getByRole("heading", { level: 1, name: "Release decision" }).waitFor();
   await openReview.waitFor();
@@ -531,6 +533,90 @@ try {
   await openZone.click();
   await modal.getByText("Read only", { exact: true }).waitFor();
   assert.equal(await modal.locator('input[type="radio"]:checked').count(), 0);
+  const layoutCard = runtime.cards.create({
+    mate: "firstmate",
+    title: "Layout audit card",
+    body: "## Raw worker brief\n\n**Should not leak** into Inbox preview.",
+    state: "held",
+    holder: "captain",
+    cardUi: {
+      promptId: "layout-audit-1",
+      uiState: {},
+      openui: '$pick = "a"\n$tab = "email"\nroot = Col([Title("Clean preview heading", "lg"), Card([Markdown("First card paragraph.\\n\\nSecond card paragraph."), Row([Caption("Planned files"), Spacer(), Text("New src/discord/{types,gateway,store,openui,triage,bridge}.ts and hooks across runtime.ts, voice.ts, and SettingsView.tsx.")]), Table(["Surface", "Notes"], [["Fleet Workers", "Long multi-line technical description that wraps across several lines on a narrow mobile viewport to verify top alignment."]])]), Card([Form([RadioGroup($pick, [{value: "a", label: "Option A", description: "First option description."}, {value: "b", label: "Option B", description: "Second option description."}], "Pick one", "cards")])]), SegmentedControl($tab, [{value: "email", label: "Email to Cox"}, {value: "json", label: "Request log JSON"}, {value: "next", label: "PR #3228 & next steps"}], true)])',
+    },
+  });
+  runtime.getChatHistory("firstmate").push({
+    id: "chat-lists-check",
+    mateId: "firstmate",
+    role: "assistant",
+    ts: Date.now() + 1000,
+    text: 'root = Col([Markdown("Steps:\\n\\n1. Open Safari.\\n2. Toggle Web App:\\n   - **ON** = standalone.\\n   - **OFF** = browser tab.\\n\\nExtras:\\n\\n- Bullet item one.\\n- Bullet item two.")])',
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(url);
+  await page.locator("[data-ready]").waitFor();
+  const listSurface = page.locator("[data-fleet-openui]").filter({ hasText: "Open Safari." });
+  await listSurface.waitFor();
+  const listCheck = await listSurface.evaluate((el) => {
+    const ol = el.querySelector("ol");
+    const nested = el.querySelector("ol ul");
+    const topUl = Array.from(el.querySelectorAll("ul")).find((u) => !u.closest("ol"));
+    return {
+      ol: ol ? getComputedStyle(ol).listStyleType : null,
+      nested: nested ? getComputedStyle(nested).listStyleType : null,
+      ul: topUl ? getComputedStyle(topUl).listStyleType : null,
+    };
+  });
+  assert.equal(listCheck.ol, "decimal", "OpenUI Markdown ordered lists keep numeric markers");
+  assert.equal(listCheck.ul, "disc", "OpenUI Markdown unordered lists keep bullet markers");
+  assert(listCheck.nested && listCheck.nested !== "none", "Nested sub-lists render as real lists with markers");
+  await nav.getByRole("button", { name: /^Inbox\b/u }).click();
+  const layoutRow = page.locator(`[data-inbox-row="${layoutCard.id}"]`);
+  await layoutRow.getByText("Clean preview heading", { exact: true }).waitFor();
+  assert.equal(await layoutRow.getByText("Raw worker brief").count(), 0, "Inbox row uses cardPreview instead of raw worker brief body");
+  await layoutRow.getByRole("button", { name: "Open", exact: true }).click();
+  const layoutDialog = page.getByRole("dialog", { name: "Layout audit card" });
+  await layoutDialog.waitFor();
+  const desktopMetrics = await layoutDialog.evaluate((dlg) => {
+    const cards = Array.from(dlg.querySelectorAll<HTMLElement>(".openui-option-cards-card")).map((c) => Math.round(c.getBoundingClientRect().width));
+    const cap = dlg.querySelector<HTMLElement>(".openui-intelligent-caption")!;
+    const cardParagraphs = Array.from(dlg.querySelectorAll<HTMLElement>(".openui-intelligent-card .fleet-prose p"));
+    const firstStyle = cardParagraphs[0] ? getComputedStyle(cardParagraphs[0]) : null;
+    const lastStyle = cardParagraphs.at(-1) ? getComputedStyle(cardParagraphs.at(-1)!) : null;
+    return {
+      cards,
+      capW: Math.round(cap.getBoundingClientRect().width),
+      pCount: cardParagraphs.length,
+      firstTop: firstStyle?.marginTop ?? null,
+      firstBottom: firstStyle ? parseFloat(firstStyle.marginBottom) : null,
+      lastBottom: lastStyle?.marginBottom ?? null,
+    };
+  });
+  assert(desktopMetrics.cards.length === 2 && desktopMetrics.cards.every((w) => w > 350), `2-option RadioGroup cards must fill desktop width via auto-fit, got ${desktopMetrics.cards}`);
+  assert(desktopMetrics.capW >= 60, `Caption in Row must not crush on desktop, got ${desktopMetrics.capW}px`);
+  assert.equal(desktopMetrics.pCount, 2, "Card Markdown renders two paragraphs");
+  assert.equal(desktopMetrics.firstTop, "0px", "First paragraph inside card Markdown keeps zero top margin");
+  assert.equal(desktopMetrics.lastBottom, "0px", "Last paragraph inside card Markdown keeps zero bottom margin");
+  assert(desktopMetrics.firstBottom !== null && Math.abs(desktopMetrics.firstBottom - 9.1) < 0.5, `Card Markdown keeps 0.65em paragraph spacing, got ${desktopMetrics.firstBottom}px`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(150);
+  const mobileMetrics = await layoutDialog.evaluate((dlg) => {
+    const cap = dlg.querySelector<HTMLElement>(".openui-intelligent-caption")!;
+    const td = dlg.querySelector<HTMLElement>(".openui-table-cell")!;
+    const seg = dlg.querySelector<HTMLElement>(".openui-intelligent-segmented-control")!;
+    return {
+      capW: Math.round(cap.getBoundingClientRect().width),
+      tdValign: getComputedStyle(td).verticalAlign,
+      segScrollW: seg.scrollWidth,
+      segClientW: seg.clientWidth,
+    };
+  });
+  assert(mobileMetrics.capW >= 60, `Caption in Row must not crush on 390px mobile, got ${mobileMetrics.capW}px`);
+  assert.equal(mobileMetrics.tdValign, "top", "OpenUI Table cells must top-align");
+  assert(mobileMetrics.segScrollW <= mobileMetrics.segClientW + 1, `SegmentedControl must not clip horizontally on mobile: ${mobileMetrics.segScrollW} > ${mobileMetrics.segClientW}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await layoutDialog.getByRole("button", { name: "Close", exact: true }).click();
+
   assert.deepEqual(errors, []);
   console.log("PASS: live OpenUI, clipboard, actions, state, quiet yield, write-only secrets, attachment images, video, diff, annotations and the same card across all three surfaces.");
 } catch (error) {
