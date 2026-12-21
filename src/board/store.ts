@@ -467,11 +467,14 @@ export class CardStore {
     })();
   }
 
-  dispatchExisting(id: string, opts: { readonly sharedBrowser?: boolean; readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
+  dispatchExisting(id: string, opts: { readonly sharedBrowser?: boolean; readonly fromChat?: boolean; readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
     return this.db.transaction(() => {
       const card = this.get(id);
       if (!card) throw new Error(`Card ${cardLabel(id)} not found.`);
-      if (card.state === "held" && card.holder === "captain") throw new Error("Wait for the captain’s decision before dispatching this card.");
+      if (card.state === "held" && card.holder === "captain") {
+        if (!opts.fromChat) throw new Error("Card is held by the captain in Inbox. Wait for their Inbox decision, or pass --from-chat if they already answered in chat.");
+        if (card.cardUi?.browserHandoff) throw Error(browserDoneRequired);
+      }
       if (card.state === "done" || card.state === "canceled") throw new Error(`Card ${cardLabel(id)} is already ${card.state}.`);
       if (card.state === "running" || card.state === "watching") throw new Error(`Card ${cardLabel(id)} is already ${card.state}.`);
       if (this.pendingBrowserHandoff(card)) throw Error("Finish or stop the browser handoff before redispatching this card.");
@@ -482,7 +485,7 @@ export class CardStore {
       const nextSearch = (opts.searchDescription ?? nextBody.slice(0, 140)).trim().slice(0, 140);
       const nextState: CardState = this.unmetNeeds(mergedNeeds).length ? "waiting" : nextProject ? "queued" : "held";
       const nextHolder = nextState === "waiting" || nextState === "queued" ? "worker" : "firstmate";
-      const cleanedUi = card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, uiState: {}, rowIcon: undefined }) : null;
+      const cleanedUi = card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, promptId: undefined, uiState: {}, rowIcon: undefined }) : null;
       const cols: Record<string, string | number | null> = {
         title: nextTitle,
         search_description: nextSearch,
@@ -722,13 +725,22 @@ export class CardStore {
     })();
   }
 
-  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly sharedBrowser?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
+  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly sharedBrowser?: boolean; readonly fromChat?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
     return this.db.transaction(() => {
       const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
       if (approve && resumeWatch) throw Error("Cannot combine --approve and --resume-watch");
       const card = this.get(id);
-      if (!card || card.state !== "held" || card.holder !== by || card.mate !== by) throw Error("Not the owning mate's hold");
+      const captainHold = card?.state === "held" && card.holder === "captain" && card.mate === by && opts?.fromChat === true;
+      if (!card || card.state !== "held" || card.mate !== by || (!captainHold && card.holder !== by)) {
+        if (card?.state === "held" && card.holder === "captain") throw Error("Card is held by the captain in Inbox. Wait for their Inbox decision, or pass --from-chat if they already answered in chat.");
+        throw Error("Not the owning mate's hold");
+      }
+      if (captainHold) {
+        if (card.cardUi?.browserHandoff) throw Error(browserDoneRequired);
+        if (this.pendingBrowserHandoff(card)) throw Error("Finish or stop the browser handoff before returning this card.");
+      }
       if (this.unmetNeeds(card.needs).length) throw new Error("Card still has unmet dependencies.");
+      const cleanedUi = captainHold && card.cardUi ? CardUiPayloadSchema.parse({ ...card.cardUi, promptId: undefined, uiState: {}, rowIcon: undefined }) : undefined;
       const latest = latestWorkerReport(this.listEntries(id), card.epoch)?.report.status;
       if (approve) {
         if (latest !== "ready-to-merge" && latest !== "regressed") throw Error("Only a reviewed merge or revert may be approved");
@@ -742,12 +754,12 @@ export class CardStore {
         }
         const watch: DeployWatch = { ...card.watch, live: null, endsAt: null, reason: "pending", timeoutAt: Date.now() + card.watch.config.timeoutMinutes * 60_000, evidence: "" };
         this.addEntry(id, { by, kind: "reply", text: summary }, null);
-        const updated = this.patchCard(id, { state: "watching", holder: "worker", worker_status: null, claim_by: null, lease_until: null, snooze_until: null, attempts: 0, watch_json: JSON.stringify(watch) })!;
+        const updated = this.patchCard(id, { state: "watching", holder: "worker", worker_status: null, claim_by: null, lease_until: null, snooze_until: null, attempts: 0, watch_json: JSON.stringify(watch), ...(cleanedUi !== undefined ? { card_ui_json: JSON.stringify(cleanedUi) } : {}) })!;
         this.emit("card.watching", id, { card: updated, result: summary });
         return updated;
       }
       this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
-      this.patchCard(id, { shared_browser: opts?.sharedBrowser ? 1 : 0, ...(opts?.snapshotPlan ? { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) } : {}) });
+      this.patchCard(id, { shared_browser: opts?.sharedBrowser ? 1 : 0, ...(cleanedUi !== undefined ? { card_ui_json: JSON.stringify(cleanedUi) } : {}), ...(opts?.snapshotPlan ? { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) } : {}) });
       return this.queue(id, { resetAttempts: true, holder: "worker" })!;
     })();
   }

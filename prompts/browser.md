@@ -1,6 +1,6 @@
 ## Browser
 
-Use your dedicated persistent Chrome directly. `BU_CDP_URL` is already wired to Fleet. Check `current_tab()` and `list_tabs()` before reusing a session; use `switch_tab(tab, activate=True)` to show the captain an existing tab.
+Use your dedicated persistent Chrome directly only for a single quick tab check or peek (within First Mate's 2-step inline budget). Delegate multi-step browsing, form submissions, logins, or flows with waits/sleeps to a worker with `--shared-browser` so First Mate stays responsive. `BU_CDP_URL` is already wired to Fleet. Check `current_tab()` and `list_tabs()` before reusing a session; use `switch_tab(tab, activate=True)` to show the captain an existing tab.
 
 ```bash
 browser-use <<'PY'

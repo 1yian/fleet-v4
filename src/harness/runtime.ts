@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { AssistantEntry, createRegistry, defineExtension, Harness, LiveDoc, type Conversation, type ConversationId, type EntryId, type Extension, type LiveState, type Submission, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -13,14 +13,14 @@ import { createEditTool, createReadTool, createWriteTool } from "@earendil-works
 import { encode as encodeToon } from "@toon-format/toon";
 import { attachedText, type Attachment } from "../attachments.ts";
 import { BrowserService } from "../server/browser.ts";
-import { runAxi, type ActionReply, type AskCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type DispatchCardAxiArgs, type UpdateCardAxiArgs } from "../axi/engine.ts";
+import { runAxi, type ActionReply, type AskCardAxiArgs, type AttachCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type DispatchCardAxiArgs, type UpdateCardAxiArgs } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillsFor } from "../axi/skills.ts";
 import { cardLabel, displayCardRefs, referencedCards } from "../board/cardIds.ts";
 import { browserDoneRequired, MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   VisualAnnotationSchema, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice,
-  type VisualAnnotation, type Card, type CardPlanSnapshot, type CardUiPayload, type DeployWatch, type Entry, type EventBus, type WorkerReport,
+  type VisualAnnotation, type Card, type CardAttachment, type CardPlanSnapshot, type CardUiPayload, type DeployWatch, type Entry, type EventBus, type WorkerReport,
 } from "../board/types.ts";
 import { deployCheck, inspectDeploy, runDeployChecks, usesBundledDeployLog, verifyDeploy, watchDeployLog } from "../runner/deploy.ts";
 import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
@@ -41,9 +41,9 @@ import { DependencySlots } from "../runner/slots.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretStore } from "../security/secretStore.ts";
-import { cleanupAttachments, resolveAttachments } from "../server/attachments.ts";
+import { cleanupAttachments, maxFileBytes, mimeTypeForFilename, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
-import { createFleetBashTool, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
+import { createFleetBashTool, FIRST_MATE_BASH_POLICY, FIRST_MATE_BASH_TIMEOUT_SECONDS, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
 import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
 import { browserHandoffMessageId, chatCopyText } from "./chatTranscript.ts";
@@ -127,7 +127,7 @@ export class FleetRuntime {
   private readonly pollIntervalMs: number; private readonly compactTokenThreshold: number; private readonly cacheColdMs: number;
   private readonly coldCompactMinTokens: number; private readonly dreamEveryNTurns: number; private readonly dreamEveryNCards: number;
   private readonly staleCardThresholdMs: number;
-  private readonly bashPolicy?: Partial<BashPolicyConfig>; private readonly workerToolLeaseMs: number;
+  private readonly bashPolicy?: Partial<BashPolicyConfig>; private readonly mateBashPolicy?: Partial<BashPolicyConfig>; private readonly workerToolLeaseMs: number;
   private readonly slots: DependencySlots;
   private readonly shellJobs = new ShellJobManager();
   private mateTokens = 0;
@@ -166,7 +166,7 @@ export class FleetRuntime {
     readonly peerDiscovery?: PeerDiscovery; readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
     readonly compactTokenThreshold?: number; readonly cacheColdMs?: number; readonly coldCompactMinTokens?: number;
     readonly dreamEveryNTurns?: number; readonly dreamEveryNCards?: number; readonly optchatBudget?: number; readonly staleCardThresholdMs?: number;
-    readonly bashPolicy?: Partial<BashPolicyConfig>; readonly workerToolLeaseMs?: number;
+    readonly bashPolicy?: Partial<BashPolicyConfig>; readonly mateBashPolicy?: Partial<BashPolicyConfig>; readonly workerToolLeaseMs?: number;
   }) {
     this.configStore = deps.configStore; this.secretStore = deps.secretStore; this.scrubber = deps.scrubber;
     this.bus = deps.bus; this.cards = deps.cards; this.router = deps.router; this.decisions = deps.decisions; this.dreaming = deps.dreaming;
@@ -174,7 +174,7 @@ export class FleetRuntime {
     this.cacheColdMs = deps.cacheColdMs ?? MATE_CACHE_COLD_MS; this.coldCompactMinTokens = deps.coldCompactMinTokens ?? MATE_COLD_MIN_TOKENS;
     this.dreamEveryNTurns = deps.dreamEveryNTurns ?? DREAM_EVERY_N_TURNS; this.dreamEveryNCards = deps.dreamEveryNCards ?? DREAM_EVERY_N_CARDS;
     this.staleCardThresholdMs = deps.staleCardThresholdMs ?? STALE_CARD_SWEEP_MS;
-    this.bashPolicy = deps.bashPolicy; this.workerToolLeaseMs = deps.workerToolLeaseMs ?? WORKER_TOOL_LEASE_MS;
+    this.bashPolicy = deps.bashPolicy; this.mateBashPolicy = deps.mateBashPolicy; this.workerToolLeaseMs = deps.workerToolLeaseMs ?? WORKER_TOOL_LEASE_MS;
     this.mateTurns = new MateTurns(deps.minWakeGapMs, deps.wakeCoalesceMs, this.shutdown.signal);
     this.slots = new DependencySlots(deps.configStore.fleetHome);
     this.diagnostics = new DiagnosticsEngine(deps);
@@ -329,6 +329,18 @@ export class FleetRuntime {
     };
   }
 
+  private resolveBashPolicyFor(convKey: string): Partial<BashPolicyConfig> | undefined {
+    const meta = this.conversationMeta.get(convKey);
+    if (meta?.role === "mate") return { ...FIRST_MATE_BASH_POLICY, ...this.bashPolicy, ...this.mateBashPolicy };
+    return this.bashPolicy;
+  }
+
+  private resolveCodemodeDefaultTimeoutMs(convKey: string): number | undefined {
+    if (this.conversationMeta.get(convKey)?.role !== "mate") return undefined;
+    const secs = this.resolveBashPolicyFor(convKey)?.defaultTimeoutSeconds ?? FIRST_MATE_BASH_TIMEOUT_SECONDS;
+    return Math.max(1, Math.round(secs * 1000));
+  }
+
   private resolveConversationBashContext(convKey: string, fallbackCwd?: string): BashExecutionContext {
     const m = this.conversationMeta.get(convKey), axiToken = this.convAxiToken.get(convKey) ?? "";
     const baseEnv = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === "string"));
@@ -388,6 +400,7 @@ export class FleetRuntime {
       matePrompt: PROMPT("mate.md"), browserPrompt: PROMPT("browser.md"), workerPrompt: PROMPT("worker.md"), dreamerPrompt: PROMPT("dreamer-proactive.md"),
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id), getMateSnapshot: (mateId) => this.mateSnapshot(mateId), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(), consumeRefreshSection,
+        getCodemodeDefaultTimeoutMs: (id) => this.resolveCodemodeDefaultTimeoutMs(id),
         getSources: () => this.configStore.get().sources,
         onToolStart: (convId, info) => {
           const m = this.conversationMeta.get(convId);
@@ -405,7 +418,7 @@ export class FleetRuntime {
         isDraining: () => this.draining,
       },
     });
-    const bashTool = createFleetBashTool({ jobs: this.shellJobs, resolveContext: (convId, api) => this.resolveConversationBashContext(convId, api.env?.cwd), policy: this.bashPolicy });
+    const bashTool = createFleetBashTool({ jobs: this.shellJobs, resolveContext: (convId, api) => this.resolveConversationBashContext(convId, api.env?.cwd), policy: this.bashPolicy, resolvePolicy: (convId) => this.resolveBashPolicyFor(convId) });
     const codingExt = defineExtension({ name: "coding-tools", tools: [createReadTool(images ? { images } : undefined), createWriteTool(), createEditTool(), bashTool] });
     const webExt = createWebFetchExtension(this.scrubber);
     const historyExt = createHistoryExtension({ optchat: this.optchat, scrubber: this.scrubber, getMeta: (id) => this.conversationMeta.get(id), consumeRefreshSection });
@@ -504,18 +517,18 @@ export class FleetRuntime {
   }
   revokeConvAxiToken(convId: string) { const prev = this.convAxiToken.get(convId); if (prev) this.axiTokens.delete(prev); this.convAxiToken.delete(convId); }
 
-  async executeAxi(token: string | null, args: readonly string[]): Promise<AxiResult> {
+  async executeAxi(token: string | null, args: readonly string[], cwd?: string): Promise<AxiResult> {
     const principal = token ? this.axiTokens.get(token.trim()) : undefined;
     if (!principal) return { exitCode: 1, stdout: `${encodeToon({ error: "Unauthorized: invalid or missing Fleet AXI token." })}\n` };
     if (principal.role === "worker") {
       const live = this.cards.get(principal.cardId);
       if (!live || live.epoch !== principal.epoch) return { exitCode: 1, stdout: `${encodeToon({ error: "Worker token expired for this card epoch." })}\n` };
     }
-    const res = await runAxi(principal, this.createAxiBackend(principal), args);
+    const res = await runAxi(principal, this.createAxiBackend(principal, cwd), args);
     return { exitCode: res.exitCode, stdout: this.scrub(res.stdout) };
   }
 
-  private createAxiBackend(_principal: AxiPrincipal): AxiBackend {
+  private createAxiBackend(_principal: AxiPrincipal, cwd?: string): AxiBackend {
     return {
       trigger: (op, id, spec) => op === "add" ? { trigger: this.cards.triggers.add(spec) } : op === "ls" ? { triggers: this.cards.triggers.list() } : this.cards.triggers.manage(id, op),
       getPulse: () => this.cards.getPulse(),
@@ -540,14 +553,21 @@ export class FleetRuntime {
       updateCard: (_, args) => this.handleToolUpdateCard(args),
       dispatchCard: (_, args) => this.handleToolDispatchExisting(args),
       askCard: (_, args) => this.handleToolAskCard(args),
+      attachCard: (_, args) => this.handleToolAttachCard(args, cwd),
       assignInitiative: (id, initiative) => this.cards.assignCardInitiative(id, initiative),
       addNeeds: (cardId, needs) => { try { const u = this.cards.addNeeds(cardId, needs); return { status: "updated", card: u.id, needs: u.needs.map(cardLabel), message: `Updated ${cardLabel(u.id)} dependencies: needs=[${u.needs.map(cardLabel).join(", ")}] (state=${u.state}).` }; } catch (err) { return fail(`Failed to add dependencies: ${err instanceof Error ? err.message : String(err)}`); } },
       returnWorker: (id, summary, opts) => {
-        const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true, buildPlan = opts?.buildPlan === true;
+        const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true, buildPlan = opts?.buildPlan === true, fromChat = opts?.fromChat === true;
         if (approve && resumeWatch) throw new Error("Cannot combine --approve and --resume-watch.");
         if (buildPlan && (approve || resumeWatch)) throw new Error("Cannot combine --build-plan with --approve or --resume-watch.");
         const card = this.cards.get(id);
-        if (card?.state !== "held" || card.holder !== "firstmate") throw new Error("Only First Mate can return a held card.");
+        const captainHold = card?.state === "held" && card.holder === "captain";
+        if (card?.state !== "held" || (!captainHold && card.holder !== "firstmate") || (captainHold && !fromChat)) {
+          if (captainHold) throw new Error("Card is held by the captain in Inbox. Wait for their Inbox decision, or pass --from-chat if they already answered in chat.");
+          throw new Error("Only First Mate can return a held card.");
+        }
+        if (captainHold && card.cardUi?.browserHandoff) throw new Error(browserDoneRequired);
+        if (captainHold && activeSecretInput(card.cardUi)) throw new Error("This card awaits a secret via SecretInput in Inbox and cannot be reclaimed with --from-chat.");
         const anchor = () => {
           const answer = this.workerHandoff(id).findLast((entry) => entry.by === "captain" && entry.kind === "decision");
           if (answer && typeof answer.meta?.answerAnchor !== "number") {
@@ -563,8 +583,8 @@ export class FleetRuntime {
         if (!summary.trim()) throw new Error("Return a held card with a guidance summary.");
         if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
         const stamped = this.stampAnchor(this.scrub(summary.trim()), anchor());
-        const snapshotPlan = buildPlan ? this.buildPlanSnapshot(card) : null;
-        return this.cards.returnWorker(id, "firstmate", stamped, { approve, resumeWatch, snapshotPlan, sharedBrowser: opts?.sharedBrowser });
+        const snapshotPlan = buildPlan ? this.buildPlanSnapshot(card, fromChat) : null;
+        return this.cards.returnWorker(id, "firstmate", stamped, { approve, resumeWatch, fromChat, snapshotPlan, sharedBrowser: opts?.sharedBrowser });
       },
       closeCard: (p, cardId, result) => {
         const ex = this.cards.get(cardId); if (!ex) return { status: "not_found", message: `Card ${cardLabel(cardId)} not found.` };
@@ -1420,12 +1440,15 @@ export class FleetRuntime {
     this.cards.setRowIcon(card.id, promptId, answer.value);
   }
 
-  private buildPlanSnapshot(card: Card): CardPlanSnapshot | null {
+  private buildPlanSnapshot(card: Card, fromChat = false): CardPlanSnapshot | null {
     const decision = this.workerHandoff(card.id).findLast((e) => e.by === "captain" && e.kind === "decision");
     const { openui, state } = decision ? this.cards.decisionSnapshot(decision.id) : {};
     const uiState = { ...state };
-    if (!openui && !Object.keys(uiState).length) return null;
-    return { openui, uiState, approvedAt: Date.now(), pending: true };
+    if (openui || Object.keys(uiState).length) return { openui, uiState, approvedAt: Date.now(), pending: true };
+    if (fromChat && card.holder === "captain" && card.cardUi && (card.cardUi.openui || Object.keys(card.cardUi.uiState).length)) {
+      return { openui: card.cardUi.openui, uiState: { ...card.cardUi.uiState }, approvedAt: Date.now(), pending: true };
+    }
+    return null;
   }
 
   private validateRepoAccess(project?: string): string | null {
@@ -1574,10 +1597,14 @@ export class FleetRuntime {
     const repoErr = this.validateRepoAccess(targetProject);
     if (repoErr) return fail(repoErr);
     if (args.project && existing.project && existing.project !== args.project) return fail(`Card ${cardLabel(existing.id)} already belongs to project '${existing.project}'.`);
-    const snapshotPlan = this.buildPlanSnapshot(existing);
+    if (args.fromChat && existing.state === "held" && existing.holder === "captain" && activeSecretInput(existing.cardUi)) {
+      return fail("This card awaits a secret via SecretInput in Inbox and cannot be reclaimed with --from-chat.");
+    }
+    const snapshotPlan = this.buildPlanSnapshot(existing, Boolean(args.fromChat));
     try {
       const updated = this.cards.dispatchExisting(existing.id, {
         sharedBrowser: args.sharedBrowser,
+        fromChat: args.fromChat,
         body: args.body !== undefined ? this.scrub(args.body) : undefined,
         title: args.title !== undefined ? this.scrub(args.title.trim()) : undefined,
         project: targetProject ?? null,
@@ -1600,6 +1627,61 @@ export class FleetRuntime {
     } catch (err) {
       return fail(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  saveCardAttachment(cardId: string, input: { readonly name: string; readonly bytes: Uint8Array; readonly mimeType?: string }): { readonly card: Card; readonly attachment: CardAttachment } | null {
+    if (!this.cards.get(cardId)) return null;
+    const name = basename(input.name.replaceAll("\\", "/")).trim();
+    if (!name) throw new Error("Attachment filename is required.");
+    if (input.bytes.byteLength > maxFileBytes) throw new Error(`Attachment '${name}' exceeds ${Math.round(maxFileBytes / (1024 * 1024))} MB limit.`);
+    const mimeType = mimeTypeForFilename(name, input.mimeType);
+    const dir = join(this.configStore.attachmentsDir, cardId);
+    mkdirSync(dir, { recursive: true });
+    const stamp = Date.now(), suffix = randomBytes(3).toString("hex");
+    const safe = `${stamp.toString(36)}-${suffix}-${name.replaceAll(/[^A-Za-z0-9._-]/gu, "_")}`;
+    writeFileSync(join(dir, safe), input.bytes);
+    const attachment: CardAttachment = { id: `att-${stamp.toString(36)}-${suffix}`, name, mimeType, url: `/api/attachments/${cardId}/${safe}`, size: input.bytes.byteLength, createdAt: stamp };
+    const card = this.cards.addAttachment(cardId, attachment);
+    return card ? { card, attachment } : null;
+  }
+
+  private handleToolAttachCard(args: AttachCardAxiArgs, cwd?: string): ActionReply {
+    const card = this.cards.get(args.cardId);
+    if (!card) return fail(`Card ${cardLabel(args.cardId)} not found.`);
+    const baseDir = cwd && isAbsolute(cwd) ? cwd : homedir();
+    const secretDirs = [resolve(this.configStore.fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
+    const inside = (target: string, root: string) => { const rel = relative(resolve(root), resolve(target)); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
+    const resolved: Array<{ readonly path: string; readonly name: string }> = [];
+    for (const raw of args.paths) {
+      const cleaned = raw.trim();
+      if (!cleaned) return fail("Attachment file path cannot be empty.");
+      const expanded = cleaned === "~" ? homedir() : cleaned.startsWith("~/") ? join(homedir(), cleaned.slice(2)) : cleaned;
+      const abs = resolve(baseDir, expanded);
+      if (!existsSync(abs)) return fail(`File not found: ${cleaned}`);
+      const st = statSync(abs);
+      if (!st.isFile()) return fail(`Not a regular file: ${cleaned}`);
+      if (st.size > maxFileBytes) return fail(`File '${cleaned}' exceeds ${Math.round(maxFileBytes / (1024 * 1024))} MB limit.`);
+      const real = realpathSync(abs);
+      if (secretDirs.some((dir) => inside(abs, dir) || inside(real, dir))) return fail(`Blocked: cannot attach secret file '${cleaned}'.`);
+      resolved.push({ path: abs, name: args.name ?? basename(abs) });
+    }
+    const attached: CardAttachment[] = [];
+    try {
+      for (const item of resolved) {
+        const saved = this.saveCardAttachment(card.id, { name: item.name, bytes: readFileSync(item.path), mimeType: args.mimeType });
+        if (!saved) return fail(`Card ${cardLabel(card.id)} not found.`);
+        attached.push(saved.attachment);
+      }
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err));
+    }
+    return {
+      status: "attached",
+      card: card.id,
+      count: attached.length,
+      attachments: attached.map(({ id, name, mimeType, size, url }) => ({ id, name, mimeType, size, url })),
+      message: `Attached ${attached.length} file${attached.length === 1 ? "" : "s"} to ${cardLabel(card.id)}.`,
+    };
   }
 
   private async handleToolAskCard(args: AskCardAxiArgs): Promise<ActionReply> {

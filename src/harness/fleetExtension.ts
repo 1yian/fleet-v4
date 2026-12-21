@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { parseCodemodeSource } from "@earendil-works/pi-codemode/source";
 import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type Submission } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { skillPrompt, type Skill } from "../axi/skills.ts";
@@ -87,11 +88,25 @@ export interface FleetHarnessCallbacks {
   readonly getEcosystemSnapshot: () => string;
   readonly getMateSnapshot?: (mateId: string) => string;
   readonly consumeRefreshSection?: (id: string, key: "ecosystem" | "history") => boolean;
+  readonly getCodemodeDefaultTimeoutMs?: (id: string) => number | undefined;
   readonly getSources: () => readonly SourceConfig[];
   readonly onToolStart?: (id: string, info: { readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly parentCallId?: string }) => void;
   readonly onToolEnd?: (id: string, info: { readonly id: string; readonly name: string; readonly output: string; readonly isError: boolean }) => void;
   readonly consumeTerminateTurn?: (id: string) => boolean;
   readonly isDraining?: () => boolean;
+}
+
+export function applyDefaultCodemodeTimeout(source: string, defaultTimeoutMs: number): string {
+  if (!Number.isFinite(defaultTimeoutMs) || defaultTimeoutMs <= 0) return source;
+  let parsed: ReturnType<typeof parseCodemodeSource>;
+  try { parsed = parseCodemodeSource(source); } catch { return source; }
+  if (parsed.options.timeoutMs !== undefined) return source;
+  const options: Record<string, number> = {
+    ...(parsed.options.maxOutputTokens !== undefined ? { max_output_tokens: parsed.options.maxOutputTokens } : {}),
+    timeout_ms: Math.max(1, Math.round(defaultTimeoutMs)),
+  };
+  const hasOptionsLine = parsed.code !== source;
+  return hasOptionsLine ? `// @options: ${JSON.stringify(options)}${parsed.code}` : `// @options: ${JSON.stringify(options)}\n${parsed.code}`;
 }
 
 const textOut = (text: string, isError?: boolean) => ({ output: [{ type: "text" as const, text }], ...(isError ? { isError: true } : {}) });
@@ -184,6 +199,17 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
             if ((call.name === "write" || call.name === "edit") && meta.skills?.length && meta.skills.some((s) => isInside(resolvedWritePath(abs), s.dir))) return { block: "Blocked: skills are read-only." };
             if ((call.name === "write" || call.name === "edit") && !isInside(abs, meta.worktreePath) && !isInside(abs, tmpdir()) && !isInside(abs, "/tmp")) return { block: `Blocked: only edit files inside ${meta.worktreePath}.` };
             if (call.name === "read" && secretDirs.some((d) => isInside(abs, d))) return { block: "Blocked: cannot read secret files." };
+          }
+          if (call.name === "codemode" && !call.parent && typeof call.arguments["code"] === "string") {
+            const defaultMs = callbacks.getCodemodeDefaultTimeoutMs?.(k);
+            if (defaultMs !== undefined) {
+              const nextCode = applyDefaultCodemodeTimeout(call.arguments["code"], defaultMs);
+              if (nextCode !== call.arguments["code"]) {
+                const nextArgs = { ...call.arguments, code: nextCode };
+                callbacks.onToolStart?.(k, { id: call.id, name: call.name, args: nextArgs });
+                return { arguments: nextArgs };
+              }
+            }
           }
           callbacks.onToolStart?.(k, { id: call.id, name: call.name, args: call.arguments, parentCallId: call.parent?.callId });
           return undefined;

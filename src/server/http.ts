@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
@@ -108,7 +108,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const args = (req.headers.get("content-type") ?? "").includes("application/json")
         ? await readJson<{ args?: string[] }>(req).then((b) => (Array.isArray(b.args) ? b.args.map(String) : []))
         : new URLSearchParams(await req.text()).getAll("a");
-      const res = await runtime.executeAxi(token, args);
+      const res = await runtime.executeAxi(token, args, req.headers.get("x-fleet-cwd") ?? undefined);
       return new Response(res.stdout, { status: res.exitCode === 0 ? 200 : res.exitCode === 2 ? 400 : 422, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
     }],
     ["GET", /^\/api\/voice$/u, async () => json(await voice.status())],
@@ -291,15 +291,13 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const id = dec(m), b = await readJson<{ name?: string; mime?: string; mimeType?: string; contentBase64?: string }>(req);
       const name = typeof b.name === "string" ? b.name.trim() : "";
       if (!name || typeof b.contentBase64 !== "string") return json({ error: "name and contentBase64 are required" }, 400);
-      if (!runtime.cards.get(id)) return notFound("Card not found");
-      const rawMime = typeof b.mimeType === "string" && b.mimeType.trim() ? b.mimeType.trim() : typeof b.mime === "string" && b.mime.trim() ? b.mime.trim() : "";
-      const mimeType = rawMime || MIME[extname(name).toLowerCase()] || "application/octet-stream";
-      const dir = join(runtime.configStore.attachmentsDir, id);
-      mkdirSync(dir, { recursive: true });
-      const safe = `${Date.now().toString(36)}-${name.replaceAll(/[^A-Za-z0-9._-]/gu, "_")}`, bytes = Buffer.from(b.contentBase64, "base64");
-      writeFileSync(join(dir, safe), bytes);
-      const c = runtime.cards.addAttachment(id, { id: `att-${Date.now().toString(36)}`, name, mimeType, url: `/api/attachments/${id}/${safe}`, size: bytes.length, createdAt: Date.now() });
-      return c ? json({ card: c }) : notFound("Card not found");
+      const rawMime = typeof b.mimeType === "string" && b.mimeType.trim() ? b.mimeType.trim() : typeof b.mime === "string" && b.mime.trim() ? b.mime.trim() : undefined;
+      try {
+        const saved = runtime.saveCardAttachment(id, { name, bytes: Buffer.from(b.contentBase64, "base64"), mimeType: rawMime });
+        return saved ? json({ card: saved.card, attachment: saved.attachment }) : notFound("Card not found");
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+      }
     }],
     ["GET", /^\/api\/attachments\/([^/]+)\/([^/]+)$/u, ({ m }) => {
       const full = resolve(runtime.configStore.attachmentsDir, dec(m, 1), dec(m, 2));

@@ -13,6 +13,8 @@ import { buildHostShellInvocation, resolveRemotePathExpr } from "../runner/hosts
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
 export const MAX_BASH_TIMEOUT_SECONDS = 86_400;
 export const DEFAULT_IDLE_YIELD_SECONDS = 60;
+export const FIRST_MATE_BASH_TIMEOUT_SECONDS = 20;
+export const FIRST_MATE_IDLE_YIELD_SECONDS = 12;
 export const DEFAULT_ANTHROPIC_CACHE_YIELD_SECONDS = 260;
 export const DEFAULT_OTHER_CACHE_YIELD_SECONDS = 3_600;
 export const DEFAULT_LEASE_RESERVE_SECONDS = 60;
@@ -39,6 +41,11 @@ export const DEFAULT_BASH_POLICY = {
   anthropicCacheYieldSeconds: DEFAULT_ANTHROPIC_CACHE_YIELD_SECONDS,
   otherCacheYieldSeconds: DEFAULT_OTHER_CACHE_YIELD_SECONDS,
   leaseReserveSeconds: DEFAULT_LEASE_RESERVE_SECONDS,
+};
+
+export const FIRST_MATE_BASH_POLICY: Partial<BashPolicyConfig> = {
+  defaultTimeoutSeconds: FIRST_MATE_BASH_TIMEOUT_SECONDS,
+  idleYieldSeconds: FIRST_MATE_IDLE_YIELD_SECONDS,
 };
 
 export type BashYieldReason = "idle" | "cache_window" | "lease_budget" | "wait_slice" | "poll";
@@ -622,11 +629,12 @@ export function createFleetBashTool(opts: {
   readonly jobs: ShellJobManager;
   readonly resolveContext: (convId: string, api: ToolExecutionApi) => BashExecutionContext;
   readonly policy?: Partial<BashPolicyConfig>;
+  readonly resolvePolicy?: (convId: string) => Partial<BashPolicyConfig> | undefined;
 }): ToolRegistration<typeof bashSchema> {
   const cfg: BashPolicyConfig = { ...DEFAULT_BASH_POLICY, ...opts.policy };
   return defineTool({
     name: "bash",
-    description: `Execute a bash command in the current working directory, or wait on / stop a yielded background job via jobId. Returns combined stdout and stderr truncated to the last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (full output is saved to a temp file when truncated). Default hard kill timeout is ${cfg.defaultTimeoutSeconds}s (max ${cfg.maxTimeoutSeconds}s); pass an explicit timeout for known-long builds, tests, or E2E suites instead of polling in short loops (passing an explicit timeout disables the ${cfg.idleYieldSeconds}s silent idle yield). Blocking \`no-mistakes axi run|respond|retry|answer\` calls wait cleanly until a gate or outcome returns while Fleet renews the worker lease. Commands that yield non-destructively return a jobId so you can inspect output and continue waiting (bash({ jobId })) or stop them (bash({ jobId, kill: true })). Stdin is closed (/dev/null); pass non-interactive flags for commands that prompt.`,
+    description: `Execute a bash command in the current working directory, or wait on / stop a yielded background job via jobId. Returns combined stdout and stderr truncated to the last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (full output is saved to a temp file when truncated). Default hard kill timeout is ${cfg.defaultTimeoutSeconds}s with ${cfg.idleYieldSeconds}s silent idle yield for workers, or ${FIRST_MATE_BASH_TIMEOUT_SECONDS}s with ${FIRST_MATE_IDLE_YIELD_SECONDS}s idle yield for First Mate (max ${cfg.maxTimeoutSeconds}s); pass an explicit timeout to override for known-long commands instead of polling in short loops (passing an explicit timeout disables the silent idle yield). Blocking \`no-mistakes axi run|respond|retry|answer\` calls wait cleanly until a gate or outcome returns while Fleet renews the worker lease. Commands that yield non-destructively return a jobId so you can inspect output and continue waiting (bash({ jobId })) or stop them (bash({ jobId, kill: true })). Stdin is closed (/dev/null); pass non-interactive flags for commands that prompt.`,
     parameters: bashSchema,
     structuredOutputSchema: shellStructuredOutputSchema,
     outputLimits: { retain: "tail" },
@@ -644,13 +652,14 @@ export function createFleetBashTool(opts: {
       const agent = await api.agent(context).catch(() => undefined);
       const provider = agent?.model?.provider;
       const execCtx = opts.resolveContext(convId, api);
+      const effectivePolicy = opts.resolvePolicy ? opts.resolvePolicy(convId) : opts.policy;
       const plan = resolveBashPolicy({
         explicitTimeout: args.timeout,
         explicitWait: args.wait,
         provider,
         remainingLeaseMs: execCtx.remainingLeaseMs,
         blockingWait,
-        config: opts.policy,
+        config: effectivePolicy,
       });
 
       let job: ShellJob;

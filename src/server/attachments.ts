@@ -1,11 +1,24 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { imagePreview, type Attachment } from "../attachments.ts";
 
 export const attachmentRoot = join(realpathSync(tmpdir()), "fleet-attachments");
 export const maxFileBytes = 100 * 1024 ** 2;
+const ATTACHMENT_MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+  ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+  ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".pdf": "application/pdf",
+  ".json": "application/json; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8", ".log": "text/plain; charset=utf-8",
+};
+export function mimeTypeForFilename(name: string, override?: string): string {
+  const clean = override?.trim();
+  if (clean) return clean;
+  return ATTACHMENT_MIME[extname(name).toLowerCase()] || Bun.file(name).type.split(";")[0] || "application/octet-stream";
+}
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 function ensureRoot(root: string) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
