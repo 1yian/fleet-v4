@@ -14,6 +14,7 @@ const folding = Promise.withResolvers<void>(), finishFold = Promise.withResolver
 const waking = Promise.withResolvers<void>(), finishWake = Promise.withResolvers<void>();
 const pendingMemory = Promise.withResolvers<void>();
 const compacting = Promise.withResolvers<void>(), canceled = Promise.withResolvers<void>(), finishSummary = Promise.withResolvers<void>();
+let holdSummary = false;
 const turns: { text: string; effort?: string; snapshot: string; userSnapshots: string[]; system: string; patches: string[] }[] = [];
 const memoryEfforts = new Set<string>();
 const summaries: { provider: string; effort?: string }[] = [];
@@ -37,6 +38,7 @@ const runtime = await createFleetInstance({
       },
       scenario(text, round, { systemText, provider, reasoning, messages, signal }) {
         if (systemText.startsWith("Summarize the supplied conversation prefix")) {
+          if (!holdSummary) return fauxAssistantMessage("Manual summary");
           summaries.push({ provider, effort: reasoning });
           signal?.addEventListener("abort", () => canceled.resolve(), { once: true });
           return fauxAssistantMessage("Idle summary");
@@ -129,6 +131,7 @@ try {
   assert(Date.parse(/^Fleet snapshot UTC (\S+Z) /u.exec(dispatched)?.[1] ?? "") >= changedAt, "A queued follow-up is stamped at dispatch, not submission");
   console.log("PASS: Captain and card reply beat a queued wake; both wake steps used low, follow-up restored medium.");
 
+  holdSummary = true;
   await send(`Idle after this ${"context ".repeat(12_000)}`);
   await next(compacting.promise, "cold-cache idle summary");
   assert.deepEqual(summaries, [{ provider: "anthropic", effort: "low" }]);
