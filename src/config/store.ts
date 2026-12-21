@@ -128,8 +128,10 @@ export class ConfigStore {
   upsertRepo(repo: RepoConfig): RepoConfig {
     const repos = this.get().repos;
     const deploy = Object.hasOwn(repo, "deploy") ? repo.deploy : repos.find((prev) => prev.id === repo.id)?.deploy;
-    const normalized: RepoConfig = { ...repo, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path, deploy };
     const previous = repos.find((prev) => prev.id === repo.id);
+    const pinMachine = repo.pinMachine ?? previous?.pinMachine;
+    if (pinMachine && !this.current.hosts.some(h => h.id === repo.hostId)) throw Error(`Specify a registered machine for pinned project ${repo.id}.`);
+    const normalized: RepoConfig = { ...repo, pinMachine, cloneHostId: repo.cloneHostId ?? repo.hostId, source: repo.source || repo.path, deploy };
     this.update({ repos: upsertById(repos, normalized) });
     if (previous && (previous.source || previous.path) !== normalized.source) this.archiveProjectCharter(repo.id);
     return normalized;

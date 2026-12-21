@@ -27,7 +27,7 @@ import {
 import { deployCheck, inspectDeploy, runDeployChecks, usesBundledDeployLog, verifyDeploy, watchDeployLog } from "../runner/deploy.ts";
 import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
-import { DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
+import { allowsWorker, DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, InitiativeGrouping, type DreamingService } from "../memory/dreaming.ts";
@@ -296,9 +296,13 @@ export class FleetRuntime {
   async addOrCloneRepo(input: Partial<Omit<RepoConfig, "path" | "lastSync" | "cowPaths">> & { readonly source: string; readonly cowPaths?: readonly string[]; readonly useDirectPath?: boolean }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
     const host = this.configStore.getHost(input.cloneHostId ?? (input.id && this.configStore.getRepo(input.id)?.cloneHostId) ?? input.hostId), rawSource = input.source.trim();
     const derivedName = input.name?.trim() || rawSource.replace(/\.git$/iu, "").split(/[/:]/u).filter(Boolean).pop() || "repo", id = slugify(input.id?.trim() || derivedName);
+    const previous = this.configStore.getRepo(id);
+    const pinMachine = input.pinMachine ?? previous?.pinMachine;
+    const hostId = input.hostId ?? previous?.hostId ?? "";
+    if (pinMachine && !this.configStore.get().hosts.some(h => h.id === hostId)) throw Error("Specify a registered machine for pinned project " + id);
     const needsInspect = !(input.baseBranch?.trim() && input.cowPaths?.length), insp = needsInspect && !/^(?:https?:\/\/|ssh:\/\/|git@|git:\/\/)/iu.test(rawSource) ? await inspectRepoOnHost(host, rawSource) : null;
     const managedPath = input.useDirectPath ? rawSource : this.configStore.managedRepoPath(id, host.id);
-    const draft = RepoConfigSchema.parse({ id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId: input.hostId || "", cloneHostId: host.id, baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", cowPaths: input.cowPaths?.length ? [...input.cowPaths] : insp?.suggestedCowPaths.length ? [...insp.suggestedCowPaths] : ["node_modules", ".venv", "target"], startupScript: input.startupScript ?? "" });
+    const draft = RepoConfigSchema.parse({ id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId, pinMachine, cloneHostId: host.id, baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", cowPaths: input.cowPaths?.length ? [...input.cowPaths] : insp?.suggestedCowPaths.length ? [...insp.suggestedCowPaths] : ["node_modules", ".venv", "target"], startupScript: input.startupScript ?? "" });
     if (input.useDirectPath) { const repo = this.configStore.upsertRepo(draft); await this.notifyConfig("repo", repo.id); return { repo, freshlyCloned: false, cloneOrigin: rawSource }; }
     const cloned = await ensureManagedClone({ repo: draft, host, managedPath });
     if (!cloned.ok) throw new Error(`Could not clone ${rawSource} into Fleet on ${host.id}: ${cloned.error}`);
@@ -857,7 +861,7 @@ export class FleetRuntime {
     }
     if (action === "add_repo") {
       if (!args.source?.trim()) return fail("Provide source (a git URL or local path) to clone into Fleet.");
-      const res = await this.addOrCloneRepo({ id: args.id, name: args.name, source: args.source, hostId: args.hostId, baseBranch: args.baseBranch, cowPaths: args.cowPaths, startupScript: args.startupScript });
+      const res = await this.addOrCloneRepo({ id: args.id, name: args.name, source: args.source, hostId: args.hostId, pinMachine: args.pinMachine, baseBranch: args.baseBranch, cowPaths: args.cowPaths, startupScript: args.startupScript });
       return { status: "ok", id: res.repo.id, message: `Project '${res.repo.id}' is ready on machine '${res.repo.cloneHostId}' (${res.freshlyCloned ? "freshly cloned" : "updated"} Fleet copy from ${res.cloneOrigin}, branch=${res.repo.baseBranch}).` };
     }
     if (action === "update_repo") {
@@ -871,7 +875,7 @@ export class FleetRuntime {
         if (!parsed.success) return fail(`Invalid --deploy config: ${parsed.error.issues.map((i) => `${i.path.join(".") || "deploy"}: ${i.message}`).join("; ")}`);
         deploy = parsed.data ?? undefined;
       }
-      const updated = this.configStore.upsertRepo({ ...existing, deploy, ...(args.name ? { name: args.name } : {}), ...(args.hostId !== undefined ? { hostId: args.hostId } : {}), ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}), ...(args.cowPaths ? { cowPaths: [...args.cowPaths] } : {}), ...(args.startupScript !== undefined ? { startupScript: args.startupScript } : {}) });
+      const updated = this.configStore.upsertRepo({ ...existing, deploy, pinMachine: args.pinMachine ?? existing.pinMachine, ...(args.name ? { name: args.name } : {}), ...(args.hostId !== undefined ? { hostId: args.hostId } : {}), ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}), ...(args.cowPaths ? { cowPaths: [...args.cowPaths] } : {}), ...(args.startupScript !== undefined ? { startupScript: args.startupScript } : {}) });
       await this.notifyConfig("repo", updated.id);
       return { status: "ok", id: updated.id, message: `Updated project '${updated.id}'.` };
     }
@@ -2718,7 +2722,7 @@ export class FleetRuntime {
       const repo = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!repo) { await this.abortWorkerConversation(card.conversationId); continue; }
       if (card.worktreePath) {
-        const owner = this.configStore.get().hosts.find((h) => h.id === card.host && h.enabled);
+        const owner = this.configStore.get().hosts.find((h) => h.id === card.host && h.enabled && allowsWorker(repo, h.id));
         const key = owner ? this.reviewKey(repo, owner) : "";
         if (!owner || !(await probeHost(owner)).reachable) {
           await this.abortWorkerConversation(card.conversationId);
@@ -2999,16 +3003,16 @@ export class FleetRuntime {
 
   private liveReviewKey(repoId: string, hostId: string): string | null {
     const repo = this.configStore.getRepo(repoId), host = this.configStore.get().hosts.find((h) => h.id === hostId);
-    return repo && host ? this.reviewKey(repo, host) : null;
+    return repo && host && allowsWorker(repo, host.id) ? this.reviewKey(repo, host) : null;
   }
 
   private executionTarget(card: Card): ExecutionTarget | null {
     const repo = card.project ? this.configStore.getRepo(card.project) : undefined, host = this.configStore.get().hosts.find((h) => h.id === card.host);
-    return repo && host ? { host, home: this.homeHost(repo), repoId: repo.id, key: this.reviewKey(repo, host) } : null;
+    return repo && host && allowsWorker(repo, host.id) ? { host, home: this.homeHost(repo), repoId: repo.id, key: this.reviewKey(repo, host) } : null;
   }
 
   private async readyHosts(repo: RepoConfig) {
-    const checks = await Promise.all(this.configStore.get().hosts.filter(h => h.enabled).map(async host => {
+    const checks = await Promise.all(this.configStore.get().hosts.filter(h => h.enabled && allowsWorker(repo, h.id)).map(async host => {
       const key = this.reviewKey(repo, host);
       const ready = await prepareHostForProject(this.configStore, repo, host, () => this.liveReviewKey(repo.id, host.id) === key).then(() => true, () => false);
       return ready ? [host.id, { key, probe: await probeHost(host) }] as const : null;
@@ -3080,8 +3084,23 @@ export class FleetRuntime {
     try {
       const canonical = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!canonical) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
+      if (card.worktreePath && !allowsWorker(canonical, card.host)) {
+        this.cards.hold(card.id, card.mate, { reason: `Worktree is on ${card.host}, but ${canonical.id} is pinned to ${canonical.hostId}. Restore the original placement or start a new card.`, by: "system:runner" });
+        return;
+      }
       const placement = await this.placeWorker(card, canonical, restored);
-      if (!placement) { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } return; }
+      if (!placement) {
+        const live = this.cards.get(card.id);
+        if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) {
+          if (canonical.pinMachine) {
+            const text = `Waiting for pinned machine ${canonical.hostId} to be online, ready and have a free slot. No other machine will be used.`;
+            if (this.cards.listEntries(card.id).at(-1)?.text !== text) this.cards.addEntry(card.id, { by: "system:placement", kind: "status", text });
+          }
+          this.placementRetries.set(card.id, Date.now() + 15_000);
+          this.cards.queue(card.id);
+        }
+        return;
+      }
       const { target } = placement, { host, home, key: reviewed } = target;
       card = workspace = await this.settleRename(card.id, target) ?? placement.card;
       const repo = this.configStore.executionRepo(canonical, host.id);

@@ -1,4 +1,4 @@
-import type { HostConfig, RepoConfig } from "../config/schema.ts";
+import { allowsWorker, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
 import { resolveLocalBash } from "../harness/bashTool.ts";
 import { resolveRemotePathExpr, runOnHost, shellQuote, type HostProbeResult } from "./hosts.ts";
@@ -183,6 +183,7 @@ export async function machineReview(store: ConfigStore, host: HostConfig, repair
   await reviewService(host, repair);
   const errors: string[] = [];
   for (const repo of repos) {
+    if (!allowsWorker(repo, host.id)) continue;
     if (repair && !current()) throw Error(SUPERSEDED);
     await projectReview(store, repo, host, repair).catch((error: Error) => { errors.push(error.message); });
   }

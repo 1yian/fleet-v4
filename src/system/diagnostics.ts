@@ -45,7 +45,7 @@ export class DiagnosticsEngine {
   getRemoteApiUrl() { const { host, port } = this.addr(), ts = getLocalTailscaleInfo(); return (host === "0.0.0.0" || host === ts.ip) && ts.ip ? `http://${ts.ip}:${port}` : host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0" ? `http://${host}:${port}` : `http://127.0.0.1:${port}`; }
   private signatureIn = (cfg: ReturnType<ConfigStore["get"]>, hostId: string): string => {
     const host = cfg.hosts.find((h) => h.id === hostId);
-    return host ? JSON.stringify([host.id, host.enabled, host.sshTarget, host.fleetHome, cfg.repos.map((r) => [r.id, r.hostId, r.cloneHostId, r.path])]) : "";
+    return host ? JSON.stringify([host.id, host.enabled, host.sshTarget, host.fleetHome, cfg.repos.map((r) => [r.id, r.hostId, r.pinMachine, r.cloneHostId, r.path])]) : "";
   };
   signatureOf = (hostId: string): string => this.signatureIn(this.deps.configStore.get(), hostId);
   private cached = (hostId: string) => { const probe = this.hostProbes.get(hostId); return probe && this.probeSignature.get(hostId) === this.signatureOf(hostId) ? probe : undefined; };
@@ -154,7 +154,7 @@ export class DiagnosticsEngine {
       `Server: ${report?.server.running ? `LIVE at ${report.server.url}${report.server.tailscaleUrl ? ` (Tailscale: ${report.server.tailscaleUrl})` : ""}` : "LIVE (in-process)"} | Primary machine: ${localId}`,
       `Machines (${cfg.hosts.length}):\n${cfg.hosts.map((h) => { const p = this.hostProbes.get(h.id); return `  - ${h.id} (${h.sshTarget ? `ssh:${h.sshTarget}` : "local"}, ${p ? (p.reachable ? `online (${p.platform}, ${p.cpus}c/${p.memoryGb}GB)` : "OFFLINE") : "unchecked"}, maxWorkers=${h.maxConcurrentWorkers})`; }).join("\n")}`,
       availPeers.length && `Available Tailscale/SSH machines not yet added: ${availPeers.map((p) => `${p.id} (${p.os})`).join(", ")}`,
-      cfg.repos.length ? `Projects (${cfg.repos.length}):\n${cfg.repos.map((r) => { const h = report?.repos.find((rh) => rh.id === r.id); return `  - ${r.id} (machine=${r.hostId || localId}, branch=${r.baseBranch}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"})`; }).join("\n")}` : "Projects: none configured yet.",
+      cfg.repos.length ? `Projects (${cfg.repos.length}):\n${cfg.repos.map((r) => { const h = report?.repos.find((rh) => rh.id === r.id); return `  - ${r.id} (machine=${r.hostId || localId}${r.pinMachine ? " (pinned)" : ""}, branch=${r.baseBranch}, ${h ? (h.managedClone ? "managed clone" : "personal checkout") : "registered"})`; }).join("\n")}` : "Projects: none configured yet.",
       secretNames.length && `Stored secrets (names only): ${secretNames.map((s) => `${s.scope}:${s.name}`).join(", ")}`,
       activeIssues.length && `Active issues:\n${activeIssues.slice(0, 6).map((i) => `  - [${i.severity}] ${i.title}: ${i.detail}`).join("\n")}`,
     ].filter(Boolean).join("\n");

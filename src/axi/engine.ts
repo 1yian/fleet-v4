@@ -17,7 +17,7 @@ export type AxiPrincipal =
 
 export interface AxiSetupInput {
   readonly action: string; readonly id?: string; readonly project?: string; readonly name?: string; readonly source?: string; readonly sshTarget?: string;
-  readonly hostId?: string; readonly baseBranch?: string; readonly cowPaths?: readonly string[]; readonly startupScript?: string; readonly deploy?: string;
+  readonly hostId?: string; readonly pinMachine?: boolean; readonly baseBranch?: string; readonly cowPaths?: readonly string[]; readonly startupScript?: string; readonly deploy?: string;
   readonly charter?: string;
   readonly searchPath?: string; readonly maxConcurrentWorkers?: number;
 }
@@ -231,8 +231,8 @@ const SETUP_SPECS: Record<string, readonly [string, FlagMap]> = {
   scan_repos: ["Scan a machine for git repositories", { "host-id": ["string", "Machine id"], "search-path": ["string", "Directory to scan"] }],
   add_machine: ["Add and bootstrap an SSH machine", { "ssh-target": ["string!", "SSH host or user@host"], id: ["string", "Machine id"], name: ["string", "Display label"], "max-concurrent-workers": ["number", "Concurrent worker cap"] }],
   remove_machine: ["Remove a machine", { id: ["string!", "Machine id"] }],
-  add_repo: ["Clone and register a project", { source: ["string!", "Git URL or path"], id: ["string", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "base-branch": ["string", "Default base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
-  update_repo: ["Update project settings", { deploy: ["string", "JSON: liveVersion, health, smoke, windowMinutes, timeoutMinutes, refreshOnMerge (opt in to fast-forward the managed checkout after approved merges). Use null to disable."], id: ["string!", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "base-branch": ["string", "Base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
+  add_repo: ["Clone and register a project", { source: ["string!", "Git URL or path"], id: ["string", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "pin-machine": ["boolean", "Only run workers on the specified machine; use --pin-machine=false to restore automatic placement"], "base-branch": ["string", "Default base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
+  update_repo: ["Update project settings", { deploy: ["string", "JSON: liveVersion, health, smoke, windowMinutes, timeoutMinutes, refreshOnMerge (opt in to fast-forward the managed checkout after approved merges). Use null to disable."], id: ["string!", "Project id"], name: ["string", "Project name"], "host-id": ["string", "Machine id"], "pin-machine": ["boolean", "Only run workers on the specified machine; use --pin-machine=false to restore automatic placement"], "base-branch": ["string", "Base branch"], "cow-paths": ["list", "Copy-on-write paths"], "startup-script": ["string", "Worktree startup script"] }],
   remove_repo: ["Remove a project", { id: ["string!", "Project id"] }],
   update_charter: ["Update the First Mate or Dreamer charter, or a project charter", { id: ["string", "firstmate (default) or dreamer"], project: ["string", "Project id whose charter to update instead"], charter: ["string!", "Charter markdown"] }],
 };
@@ -581,7 +581,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const p = parseCmd(rest.slice(1), `${bin} setup ${rawAction} [flags]`, spec[0], spec[1]);
     if (!p.ok) return p.res;
     const f = p.f;
-    const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, project: f.project as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
+    const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, project: f.project as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, pinMachine: f["pin-machine"] as boolean | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
     return reply.status === "failed" ? cmdErr(reply.message) : ok({ ...reply, action });
   }
   return usageErr(`unknown command '${cmd}' (valid: card, fork, trigger, discord, models, accounts, status, skill, setup)`, topHelp);

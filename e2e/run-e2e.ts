@@ -222,6 +222,21 @@ async function verifyFluidPlacement() {
     const skippedHead = fixture.git(skipped.worktreePath!, "rev-parse", "HEAD"), skippedReport = runtime.cards.listEntries(skipped.id).findLast((entry) => readReport(entry)?.status === "done");
     assert(skipped.host === local.id && skipped.state === "held" && !skipped.worktreePath!.startsWith(`${remote}/`) && skippedReport?.text === "ready" && readReport(skippedReport)?.commit === skippedHead, `Review-unready peer was not excluded or the local worker did not report done: host=${skipped.host} state=${skipped.state}`);
     rmSync(unready); runtime.cards.cancelCard(skipped.id, "done", "captain");
+    const pin = async (id: string, enabled = true) => {
+      const result = await runtime.executeAxi(token, ["setup", "update-repo", "--id", repo.id, "--host-id", id, "--pin-machine=" + enabled]);
+      assert(result.exitCode === 0, result.stdout);
+    };
+    await pin("offline");
+    const waiting = await runPlaced("Only run on the offline machine");
+    assert(waiting.state === "queued" && !waiting.worktreePath && runtime.cards.listEntries(waiting.id).some(e => e.text.includes("Waiting for pinned machine offline")), "Offline pin must wait without spilling to local or peer");
+    runtime.cards.cancelCard(waiting.id, "done", "captain");
+    await pin("peer");
+    nextPlacement = local.id;
+    const strict = await runPlaced("Only run on the peer");
+    assert(strict.host === "peer" && strict.state === "held" && strict.worktreePath?.startsWith(remote + "/"), "Pinned work must use the specified peer despite local availability");
+    runtime.cards.cancelCard(strict.id, "done", "captain");
+    await pin(local.id, false);
+    console.log("PASS: Strict machine placement waits for an offline target and runs only on the pinned SSH peer.");
     const blocker = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Busy local", body: "Busy local", host: local.id, state: "running" });
     nextPlacement = "peer";
     const child = await runPlaced("Child work", { branchFrom: parent.id });
@@ -229,7 +244,7 @@ async function verifyFluidPlacement() {
     const gatePath = fixture.git(child.worktreePath!, "remote", "get-url", "--push", "no-mistakes");
     const childHead = fixture.git(child.worktreePath!, "rev-parse", "HEAD");
     assert(gatePath.startsWith(join(remote, "review-fixture") + "/") && childHead !== parentHead && fixture.git(gatePath, "rev-parse", child.branchName!) === childHead && fixture.git(gatePath, "show", `${childHead}:done.txt`) === child.branchName, "Remote worker did not send its committed implementation to review on its own machine");
-    assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === child.worktreePath, "Review did not run in the SSH worktree");
+    assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === `${strict.worktreePath}\n${child.worktreePath}`, "Review did not run in both SSH worktrees");
     fixture.git(child.worktreePath!, "update-ref", "refs/remotes/no-mistakes/keep", childHead); fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt", "--no-tags");
     fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
     renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));
