@@ -63,7 +63,9 @@ async function session(args: string[], run: (tui: { see: See; click: Click; scre
     assert(y >= 0, `Missing click target ${target}\n${screen()}`);
     const x = lines[y]!.indexOf(target) + Math.floor(target.length / 2);
     const pos = `${x + 1};${y + 1}`;
-    await see(expected, `\x1b[<35;${pos}M\x1b[<0;${pos}M\x1b[<0;${pos}m`);
+    proc.terminal!.write(`\x1b[<35;${pos}M`);
+    await Bun.sleep(50);
+    await see(expected, `\x1b[<0;${pos}M\x1b[<0;${pos}m`);
   };
   try {
     await run({ see, click, screen, background: () => display.buffer.active.getLine(0)?.getCell(0)?.getBgColor() });
