@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { useCaptainPresence } from "../../src/ui/useCaptainPresence.ts";
 import { Menu, Search } from "lucide-react";
 import { api, HttpError } from "./api.ts";
 import { useMobileDrawer } from "./useMobileDrawer.ts";
@@ -51,6 +52,17 @@ export function App() {
   const [data, setData] = useState<BoardData | null>(null), [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<NavView>(() => linkedView() ?? { kind: "chat", mateId: "firstmate" });
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("fleet-theme") === "light" ? "light" : "dark"));
+  const presence = useCaptainPresence(), { input, sync } = presence;
+  useEffect(() => {
+    const onInput = (event: Event) => {
+      if (!event.isTrusted || document.hidden) return;
+      if (event.target instanceof Element && event.target.closest("[data-afk-action]") && (event.type === "pointerdown" || (event instanceof KeyboardEvent && ["Enter", " "].includes(event.key)))) return;
+      input();
+    };
+    const events = ["keydown", "pointerdown", "wheel", "beforeinput", "paste"];
+    for (const event of events) window.addEventListener(event, onInput, { capture: true, passive: true });
+    return () => { for (const event of events) window.removeEventListener(event, onInput, true); };
+  }, [input]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [forkDialogOpen, setForkDialogOpen] = useState(false);
   const sidebarToggle = useSidebarToggle(theme);
@@ -88,10 +100,11 @@ export function App() {
       void checkDiagnostics();
       const b = await board;
       if (reqId !== snapshotRequest.current) return;
+      sync(b.presence);
       const snapshot = { ...b, routinesClockOffset: b.inboxNow - performance.now() };
       setData((patches.current ?? []).reduce(patchBoard, snapshot)); patches.current = null; setError(null); setRefreshTick((t) => t + 1); setBoardUpdatedAt(Date.now()); setBoardRefreshFailed(false);
     } catch (err) { if (reqId === snapshotRequest.current) { patches.current = null; setBoardRefreshFailed(true); setError(errorMessage(err)); } }
-  }, [checkDiagnostics]);
+  }, [checkDiagnostics, sync]);
 
   const chatRequests = useRef<Record<string, ChatRequest>>({}), appliedSeq = useRef<Record<string, number>>({}), generation = useRef(0), streamBaseline = useRef<Record<string, boolean>>({}), fallbackOrder = useRef<Record<string, number>>({}), snapshotGen = useRef<Record<string, number>>({}), requestCount = useRef(0);
   const loadMateChat = useCallback(async (mateId: string): Promise<boolean> => {
@@ -181,6 +194,7 @@ export function App() {
     const onMsg = (evt: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(evt.data) as LiveBusEvent;
+        if (parsed.type === "presence.changed") { sync(parsed.data.presence as BootstrapPayload["presence"]); return; }
         if (parsed.type === "chat.stream") {
           const s = parsed.data["stream"] as LiveStreamState | undefined;
           if (s && parsed.seq > (appliedSeq.current[s.mateId] ?? 0)) {
@@ -226,7 +240,7 @@ export function App() {
     es.onmessage = onMsg;
     const resync = window.setInterval(schedule, 60_000);
     return () => { window.clearInterval(resync); closed = true; window.clearTimeout(timer); es.close(); };
-  }, [refreshBootstrap, loadMateChat]);
+  }, [refreshBootstrap, loadMateChat, sync]);
 
   const handleSendChat = async (mateId: string, text: string, attachments?: string[], clientId?: string): Promise<void> => {
     try {
@@ -284,7 +298,9 @@ export function App() {
   const toggleTheme = () => changeTheme(theme === "dark" ? "light" : "dark");
   const held = data.cards.filter((c): c is DecisionCard => "body" in c && c.state === "held" && c.holder === "captain");
   const inbox = held.filter((c) => !c.snoozeUntil || c.snoozeUntil <= data.inboxNow), snoozed = held.filter((c) => c.snoozeUntil && c.snoozeUntil > data.inboxNow);
+  const afkPill = presence.afk && <button type="button" data-afk-action aria-label="AFK mode: I'm back" title="AFK mode · I'm back" onClick={() => void presence.change({ action: "back" })} className="fleet-press cursor-pointer rounded-full bg-[var(--bg-active)] px-2 py-0.5 text-[11px] font-medium tracking-wide text-[var(--text-secondary)] hover:text-[var(--text-primary)]">AFK</button>;
   const sharedSidebarProps = {
+    afkPill,
     view, onSelect: selectView, pulse: data.pulse, cards: data.cards, forks: data.forks ?? [],
     repos: data.config.repos, hosts: data.config.hosts, navigationPrefs, diagnostics, diagnosticsStale: diagnosticsCheck !== "current", theme,
     onToggleTheme: toggleTheme,
@@ -302,10 +318,13 @@ export function App() {
               <span className="text-[15px] font-semibold tracking-tight [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
             </div>
             <div className="flex items-center gap-2">
+              {afkPill}
               {data.pulse.needsYou > 0 && <button type="button" onClick={() => selectView({ kind: "inbox" })} className="rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--warn)] cursor-pointer">{data.pulse.needsYou} inbox</button>}
               <button type="button" onClick={openPalette} aria-label="Open command palette" aria-haspopup="dialog" className="inline-grid size-[44px] place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"><Search className="h-5 w-5" /></button>
             </div>
           </div>
+          {sidebarToggle.collapsed && presence.afk && <div className="hidden md:block fixed bottom-4 left-4 z-10">{afkPill}</div>}
+          {presence.error && <div role="alert" className="fixed top-4 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-[var(--danger-soft)] text-[var(--danger)] px-4 py-2 text-sm">Could not change AFK mode. Try again.</div>}
           <DesktopSidebar {...sharedSidebarProps} collapsed={sidebarToggle.collapsed} onOpenPalette={openPalette} onCollapse={sidebarToggle.toggle} />
           {mobile.state !== "closed" && (
             <dialog ref={mobile.dialog} data-state={mobile.state} inert={!mobile.modal} aria-hidden={mobile.modal ? undefined : true} aria-label="Navigation" onCancel={(e) => { e.preventDefault(); closeMobileNav(); }} onClick={(e) => { if (e.target === e.currentTarget) closeMobileNav(); }} className="fleet-mobile-drawer fixed inset-0 m-0 h-dvh w-full max-h-none max-w-none overflow-hidden bg-transparent text-[var(--text-primary)] backdrop:bg-transparent">
@@ -337,11 +356,11 @@ export function App() {
               {view.kind === "browser" && <Suspense fallback={null}><BrowserView /></Suspense>}
               {view.kind === "routines" && <RoutinesView routines={data.triggers} clockOffset={data.routinesClockOffset} />}
               {view.kind === "card" && <CardDetailView key={view.cardId} initialCard={data.cards.find((c) => c.id === view.cardId)} cardId={view.cardId} refreshTick={refreshTick} onBack={returnHome} onOpenCard={openCard} onSnooze={handleSnoozeCard} onUnsnooze={handleUnsnoozeCard} onUiStateChange={handleCardUiState} onRefresh={refreshBootstrap} />}
-              {view.kind === "settings" && <Suspense fallback={null}><SettingsView data={data} diagnostics={diagnostics} diagnosticsCheck={diagnosticsCheck} onCheck={checkDiagnostics} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onToggleTheme={changeTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
+              {view.kind === "settings" && <Suspense fallback={null}><SettingsView presence={presence} data={data} diagnostics={diagnostics} diagnosticsCheck={diagnosticsCheck} onCheck={checkDiagnostics} projectId={view.projectId} initialTab={view.tab ?? "general"} theme={theme} charterRevision={charterRevision} onToggleTheme={changeTheme} onRefresh={refreshBootstrap} onAskFirstMate={(prompt) => { setView({ kind: "chat", mateId: "firstmate" }); void handleSendChat("firstmate", prompt); }} /></Suspense>}
             </div>
           </main>
           {sidebarToggle.overlay}
-          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} repos={data.config.repos} cards={data.cards} forks={data.forks ?? []} theme={theme} onSelect={selectView} onOpenForkDialog={() => setForkDialogOpen(true)} onToggleTheme={toggleTheme} />
+          <CommandPalette onPresence={action => void presence.change({ action })} open={paletteOpen} onClose={() => setPaletteOpen(false)} repos={data.config.repos} cards={data.cards} forks={data.forks ?? []} theme={theme} onSelect={selectView} onOpenForkDialog={() => setForkDialogOpen(true)} onToggleTheme={toggleTheme} />
           <ForkSessionDialog
             open={forkDialogOpen}
             repos={data.config.repos}

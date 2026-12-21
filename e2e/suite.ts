@@ -22,6 +22,7 @@ const scripts = [
   "e2e/tui.ts",
   "e2e/chat-header.ts",
   "e2e/chat-wakes.ts",
+  "e2e/afk.ts",
   "e2e/mate-turns.ts",
   "e2e/wake-screening.ts",
   "e2e/chat-scroll.ts",

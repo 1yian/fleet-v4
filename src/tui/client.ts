@@ -5,6 +5,7 @@ import { resolveFleetHome } from "../config/home.ts";
 import type { CardSnapshot, ChatMessage, DecisionCard, LiveStreamState } from "./types.ts";
 
 export interface BootstrapData {
+  readonly presence: import("../board/presence.ts").Presence;
   readonly pulse: FleetPulse;
   readonly cards: CardSnapshot[];
   readonly initiatives: Initiative[];

@@ -94,18 +94,23 @@ if (process.argv[2] === "--server") {
     assert.equal(running.wakeId, wakeId);
     assert.equal(running.activeTools.at(-1)?.input, `curl -fsS ${wake.url}`);
     assert.equal(running.input, undefined, "The queued captain message does not own the wake");
+    const api = `http://127.0.0.1:${port}/api`;
+    const mode = async () => ((await (await fetch(`${api}/bootstrap`)).json()) as { presence: { mode: string } }).presence.mode;
+    assert((await fetch(`${api}/presence`, { method: "POST", body: JSON.stringify({ action: "afk" }) })).ok);
     fleet.kill("SIGKILL");
     await fleet.exited;
 
     fleet = spawn(port, restartedWake.url, visible.url, true);
     assert.equal(await listening(), port);
     await restartedWake.wait();
+    assert.equal(await mode(), "manual", "Replaying a queued captain message must not clear manual AFK");
     let state = await read();
     assert.equal(state.stream.busy, true, "The resumed wake streams while the queued captain message waits");
     assert.equal(state.stream.activeTools.at(-1)?.input, `curl -fsS ${restartedWake.url}`);
     assert.equal(state.stream.input, undefined, "The resumed wake is not the captain reply");
     assert.equal(state.messages.find((m) => m.text === question)?.delivery, "followUp");
     const corrected = await post(correction, "steer");
+    assert.equal(await mode(), "active");
     assert.equal(corrected.delivery, "followUp", "A second captain message cannot steer the resumed wake");
     state = await read();
     assert.equal(state.stream.wakeId, wakeId, "The resumed wake keeps its identity");

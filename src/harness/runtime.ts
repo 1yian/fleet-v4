@@ -1440,12 +1440,13 @@ export class FleetRuntime {
       return `${cardLabel(card.id)} ${card.state} ${card.holder} ${JSON.stringify(title)}`;
     });
     if (total > shown.length) shown.push(`(${total - shown.length} older open cards omitted)`);
-    return `Fleet snapshot UTC ${new Date().toISOString()} | open cards (id state holder title):\n${shown.join("\n") || "(none)"}\n\n`;
+    return `Fleet snapshot UTC ${new Date().toISOString()} | Captain: ${this.cards.presence.afk ? "AFK" : "active"} | open cards (id state holder title):\n${shown.join("\n") || "(none)"}\n\n`;
   }
 
   async sendChatMessage(mateId: string, rawText: string, whenBusy: BusyMode = "steer", attachments?: Attachment[], clientId?: string): Promise<ChatMessage> {
     if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
     const text = attachedText(rawText, attachments ?? []); if (!text) throw new Error("Empty message.");
+    this.cards.presence.update({ action: "back" });
     if (text === "/compact") return this.compactMate(mateId, clientId); if (text === "/dream") return this.dreamMate(mateId, clientId);
     const inbox = this.captainInboxes.get(mateId), id = `captain-${crypto.randomUUID()}`;
     if (inbox?.wakeId) whenBusy = "followUp";
@@ -2399,6 +2400,7 @@ export class FleetRuntime {
     const reply = attachedText(input.reply ?? "", attachments);
     if (!reply && !annotations.length && !Object.keys(input.uiState ?? {}).length) throw new InvalidCardAction("Decision text or selection required");
     const uiState = { ...(cardUi.openui ? openUiDeclaredState(cardUi.openui) : {}), ...cardUi.uiState, ...input.uiState };
+    this.cards.presence.update({ action: "back" });
     const feedback = this.formatFeedbackBody(card, { reply, annotations });
     const summary = this.scrub([annotations.length ? `Annotations (${annotations.length})` : undefined, feedback].filter(Boolean).join(": ") || "Submitted decision form");
     if (mode === "iterate") {
@@ -2542,6 +2544,7 @@ export class FleetRuntime {
   private async tick(): Promise<void> {
     this.cleanOldAttachments();
     if (this.stopped) return;
+    this.cards.presence.checkIdle();
     for (const [id, abort] of this.activeWorkerAborts) if (this.cards.get(id)?.state !== "running") void abort();
     this.reapExpiredLeases();
     if (Date.now() >= this.nextDeployCheck && !this.draining) {
@@ -2819,6 +2822,7 @@ export class FleetRuntime {
     if (isCaptainHeld(card)) throw new InvalidCardAction(card.cardUi?.browserHandoff ? browserDoneRequired : "This card is waiting on your decision. Reload it and send the decision to First Mate.");
     const text = this.scrub(attachedText(rawText, attachments));
     if (!text) throw new InvalidCardAction("Empty message.");
+    this.cards.presence.update({ action: "back" });
     const isWorkerCard = Boolean(card.project && (card.state === "queued" || card.state === "running" || card.state === "watching" || card.attempts > 0 || card.conversationId !== null || card.kindSource !== "mate:emit")), closed = card.state === "done" || card.state === "canceled";
     if (this.activeWorkers.has(cardId) || card.state === "running") {
       const submit = this.activeWorkerInputs.get(cardId);

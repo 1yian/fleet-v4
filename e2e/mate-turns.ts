@@ -14,6 +14,7 @@ const folding = Promise.withResolvers<void>(), finishFold = Promise.withResolver
 const waking = Promise.withResolvers<void>(), finishWake = Promise.withResolvers<void>();
 const pendingMemory = Promise.withResolvers<void>();
 const compacting = Promise.withResolvers<void>(), canceled = Promise.withResolvers<void>(), finishSummary = Promise.withResolvers<void>();
+let holdSummary = false;
 const turns: { text: string; effort?: string; snapshot: string; userSnapshots: string[]; system: string; patches: string[] }[] = [];
 const memoryEfforts = new Set<string>();
 const summaries: { provider: string; effort?: string }[] = [];
@@ -37,6 +38,7 @@ const runtime = await createFleetInstance({
       },
       scenario(text, round, { systemText, provider, reasoning, messages, signal }) {
         if (systemText.startsWith("Summarize the supplied conversation prefix")) {
+          if (!holdSummary) return fauxAssistantMessage("Manual summary");
           summaries.push({ provider, effort: reasoning });
           signal?.addEventListener("abort", () => canceled.resolve(), { once: true });
           return fauxAssistantMessage("Idle summary");
@@ -82,6 +84,7 @@ try {
   assert.doesNotMatch(second.system, /FROZEN_EPOCH_TEST_SECRET/u, "Mid-epoch ecosystem updates stay frozen until compaction");
   assert.equal(second.userSnapshots[0], first.snapshot, "Prior user messages keep their Fleet snapshot intact across turns");
   assert.doesNotMatch(first.system, /Fleet snapshot UTC|Check release|Updated release/u);
+  assert.match(first.snapshot, /Captain: active/u);
   assert.match(first.snapshot, /#1 held firstmate "Check release"/u);
   assert.match(second.snapshot, /#1 held firstmate "Updated release"/u);
   assert.match(second.snapshot, /#2 held captain "Pick region"/u);
@@ -103,8 +106,10 @@ try {
   await next(expired.promise, "scheduled release wake");
   const captain = send("Captain goes first");
   await runtime.resolveCaptainCard(decision.id, { promptId: decision.cardUi?.promptId, reply: "Launch in Tokyo" });
+  cards.presence.update({ action: "afk" });
   finishFold.resolve();
   await next(waking.promise, "wake after captain queue");
+  assert.match(turns.at(-1)!.snapshot, /Captain: AFK/u);
   const queued = await send("During wake");
   assert.equal(queued.delivery, "followUp");
   cards.updateCard(decision.id, { title: "Pick region later" });
@@ -121,10 +126,12 @@ try {
   }
   assert.match(turns[4]!.snapshot, /#2 held firstmate "Pick region"/u);
   const dispatched = turns.at(-1)!.snapshot;
+  assert.match(dispatched, /Captain: active/u);
   assert.match(dispatched, /#2 held \w+ "Pick region later"/u);
   assert(Date.parse(/^Fleet snapshot UTC (\S+Z) /u.exec(dispatched)?.[1] ?? "") >= changedAt, "A queued follow-up is stamped at dispatch, not submission");
   console.log("PASS: Captain and card reply beat a queued wake; both wake steps used low, follow-up restored medium.");
 
+  holdSummary = true;
   await send(`Idle after this ${"context ".repeat(12_000)}`);
   await next(compacting.promise, "cold-cache idle summary");
   assert.deepEqual(summaries, [{ provider: "anthropic", effort: "low" }]);

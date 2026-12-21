@@ -2,6 +2,7 @@ import { cardLabel, displayCardRefs } from "./cardIds.ts";
 import type { RepeatQuestion, RepeatTarget } from "../decisions/repeat.ts";
 import { sameSecretRequest } from "../ui/openIntelligentUi.tsx";
 import { retiredSelector, TriggerStore } from "./triggers.ts";
+import { CaptainPresence } from "./presence.ts";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -16,10 +17,15 @@ export interface WakeBatch {
   readonly batchId: number; readonly notes: readonly string[]; readonly terminal: boolean; readonly cardIds: readonly string[];
 }
 type WakeSnapshot = { retry: number; card_updated_at: number | null; card_entries: number | null };
-type WakeRow = WakeSnapshot & { seq: number; note: string; quiet: number; terminal: number; type: string; card_id: string | null };
+type WakeRow = WakeSnapshot & { seq: number; note: string; quiet: number; terminal: number; type: string; card_id: string | null; afk_delay: number; created_at: number };
+type WakeNotice = { mate: string; note: string; quiet?: boolean; terminal?: boolean; afkDelay?: number; coalesceKind?: string };
+const AFK_WORK_MS = 2 * 60_000, AFK_FYI_MS = 15 * 60_000;
+const reportDelay: Partial<Record<WorkerReport["status"], number>> = {
+  "ready-to-merge": AFK_WORK_MS, "needs-decision": AFK_WORK_MS, done: AFK_WORK_MS, merged: AFK_FYI_MS, watching: AFK_FYI_MS,
+};
 export const browserDoneRequired = "Use Take over browser, then Done (hand back). First Mate can close a request resolved in chat before takeover.";
 const browserHandoffTitle = (workerId?: string) => `Take over ${workerId ? `card ${cardLabel(workerId)}` : "First Mate"}’s browser`;
-const WAKE_SELECT = "SELECT m.*, e.type, e.card_id FROM mate_inbox m JOIN events e ON e.seq = m.seq";
+const WAKE_SELECT = "SELECT m.*, e.type, e.card_id, e.created_at FROM mate_inbox m JOIN events e ON e.seq = m.seq";
 const heldBy = (card: Card, mate: string) => card.state === "held" && card.holder === mate && (card.snoozeUntil ?? 0) <= Date.now();
 const untouched = (card: Card, mate: string, row: WakeSnapshot) => heldBy(card, mate) && card.updatedAt === row.card_updated_at && card.entryCount === row.card_entries;
 export const DEFAULT_WAKE_GAP_MS = 15_000;
@@ -94,6 +100,7 @@ const uiJson = (ui?: CardUiPayload) => JSON.stringify(CardUiPayloadSchema.parse(
 
 export class CardStore {
   readonly triggers: TriggerStore;
+  readonly presence: CaptainPresence;
   readonly dbPath: string;
   onCaptainReply?: (card: Card, entry: Entry, deliver: boolean) => number | null | undefined;
   private readonly db: Database;
@@ -104,6 +111,7 @@ export class CardStore {
     this.db = new Database(this.dbPath, { create: true });
     this.db.run("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.run(SCHEMA_SQL);
+    this.presence = new CaptainPresence(this.db, bus);
     this.triggers = new TriggerStore(this.db, (trigger, event) => {
       const render = (text: string) => scrub(text.replace(/\{\{event\.([\w.]+)\}\}/gu, (_, path: string) => {
         let value: unknown = event;
@@ -147,6 +155,7 @@ export class CardStore {
     this.db.run("CREATE INDEX IF NOT EXISTS idx_pending_decision_delivery ON entries(created_at) WHERE pending_decision_delivery = 1");
     addCol("mate_inbox", "quiet", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "terminal", "INTEGER NOT NULL DEFAULT 0");
+    addCol("mate_inbox", "afk_delay", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "retry", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "retry_at", "INTEGER NOT NULL DEFAULT 0");
     addCol("mate_inbox", "card_updated_at", "INTEGER");
@@ -211,14 +220,15 @@ export class CardStore {
     return this.db.query("INSERT INTO events (type, card_id, payload_json, created_at) VALUES (?, ?, ?, ?)").run(type, cardId, JSON.stringify(payload), Date.now()).lastInsertRowid;
   }
 
-  private emit(type: string, cardId: string | null, payload: Record<string, unknown>, wake?: { readonly mate: string; readonly note: string; readonly coalesceKind?: string; readonly quiet?: boolean; readonly terminal?: boolean }) {
+  private emit(type: string, cardId: string | null, payload: Record<string, unknown>, wake?: WakeNotice) {
     const lastInsertRowid = this.recordEvent(type, cardId, payload);
     if (wake && wake.mate !== "captain") {
       if (wake.coalesceKind) {
         const match = cardId ? "card_id = ?" : "card_id IS NULL";
         this.db.query(`DELETE FROM mate_inbox WHERE mate = ? AND batch IS NULL AND EXISTS (SELECT 1 FROM events WHERE events.seq = mate_inbox.seq AND type = ? AND ${match})`).run(...(cardId ? [wake.mate, wake.coalesceKind, cardId] : [wake.mate, wake.coalesceKind]));
       }
-      this.db.query("INSERT INTO mate_inbox(seq, mate, note, quiet, terminal) VALUES (?, ?, ?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.slice(0, 1200), wake.quiet ? 1 : 0, wake.terminal ? 1 : 0);
+      const delay = type === "wake.untouched" || type === "worker.no_progress" ? AFK_WORK_MS : wake.afkDelay ?? 0;
+      this.db.query("INSERT INTO mate_inbox(seq, mate, note, quiet, terminal, afk_delay) VALUES (?, ?, ?, ?, ?, ?)").run(lastInsertRowid, wake.mate, wake.note.slice(0, 1200), wake.quiet ? 1 : 0, wake.terminal ? 1 : 0, delay);
     }
     const card = payload.card as Card | undefined;
     this.bus.publish(type, { cardId, ...payload, ...(cardId && !card ? { card: this.get(cardId) } : {}) });
@@ -231,9 +241,11 @@ export class CardStore {
     this.emit(type, cardId, payload, { mate, note, coalesceKind: coalesce && !cardId ? type : undefined, terminal: opts?.terminal ?? false });
   }
 
-  pendingWake() {
-    const row = this.db.query("SELECT MIN(e.created_at) AS earliest_at, MAX(m.batch IS NOT NULL) AS has_batch FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE (m.quiet = 0 AND m.retry_at <= ?) OR m.batch IS NOT NULL").get(Date.now()) as { earliest_at: number | null; has_batch: number };
-    return row.earliest_at === null ? null : { earliestAt: row.earliest_at, hasBatch: row.has_batch === 1 };
+  pendingWake(coalesceMs = 0) {
+    const row = this.db.query(`SELECT MIN(e.created_at + MAX(?, m.afk_delay * ?)) AS due, MAX(m.batch IS NOT NULL) AS claimed
+      FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE (m.quiet = 0 AND m.retry_at <= ?) OR m.batch IS NOT NULL`)
+      .get(coalesceMs, Number(this.presence.afk), Date.now()) as { due: number | null; claimed: number };
+    return row.due === null ? null : { dueAt: row.due, hasBatch: row.claimed === 1 };
   }
 
   private prepareWake(mate: string, ev: WakeRow): boolean {
@@ -257,7 +269,10 @@ export class CardStore {
         rows = this.db.query(`${WAKE_SELECT} WHERE m.mate = ? AND m.batch = ? ORDER BY m.seq`).all(mate, batchId) as WakeRow[];
       } else {
         const eligible = `${WAKE_SELECT} WHERE m.mate = ? AND m.batch IS NULL AND m.retry_at <= ?`, now = Date.now();
-        let queued = this.db.query(`${eligible} ORDER BY m.seq LIMIT ?`).all(mate, now, maxItems) as WakeRow[];
+        const afk = this.presence.afk;
+        const order = afk ? "m.quiet, (e.created_at + m.afk_delay > ?), m.afk_delay, m.seq" : "m.seq";
+        let queued = this.db.query(`${eligible} ORDER BY ${order} LIMIT ?`).all(mate, now, ...(afk ? [now] : []), maxItems) as WakeRow[];
+        if (afk) queued.sort((a, b) => a.seq - b.seq);
         if (queued.length && queued.every((r) => r.quiet === 1)) {
           const trigger = this.db.query(`${eligible} AND m.quiet = 0 ORDER BY m.seq LIMIT 1`).get(mate, now) as WakeRow | null;
           if (trigger) queued = [...queued.slice(0, maxItems - 1), trigger];
@@ -265,7 +280,7 @@ export class CardStore {
         const stale: number[] = [], keep: WakeRow[] = [];
         for (const r of queued) { if (this.prepareWake(mate, r)) keep.push(r); else stale.push(r.seq); }
         if (stale.length) this.db.query(`DELETE FROM mate_inbox WHERE seq IN (${stale.map(() => "?").join(",")})`).run(...stale);
-        if (!keep.some((r) => r.quiet === 0)) return null;
+        if (!keep.some((r) => r.quiet === 0 && (!afk || r.created_at + r.afk_delay <= now))) return null;
         batchId = keep[0]!.seq;
         const claim = this.db.query("UPDATE mate_inbox SET batch = ?, card_updated_at = ?, card_entries = ? WHERE seq = ?");
         for (const r of keep) claim.run(batchId, r.card_updated_at, r.card_entries, r.seq);
@@ -581,7 +596,7 @@ export class CardStore {
     return updated;
   }
 
-  addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null; readonly repeatQuestion?: RepeatQuestion }, wake?: { readonly mate: string; readonly note: string; readonly quiet?: boolean; readonly terminal?: boolean } | null): Entry {
+  addEntry(cardId: string, input: { readonly by: string; readonly kind: EntryKind; readonly text: string; readonly internal?: boolean; readonly meta?: Record<string, unknown> | null; readonly repeatQuestion?: RepeatQuestion }, wake?: WakeNotice | null): Entry {
     const card = this.get(cardId);
     const captainCard = wake === undefined && !input.internal && input.by === "captain" && card
       && (input.kind === "reply" || input.kind === "answer") && card.state !== "done" && card.state !== "canceled" && card.holder !== "captain"
@@ -930,7 +945,7 @@ export class CardStore {
       const card = Object.keys(patch).length ? this.patchCard(id, patch)! : live;
       const report: RecordedReport = { ...fields, epoch, stateAfter: card.state }, by = opts?.synthetic ? "system:runner" : `worker:${id}`;
       const terminal = reportIsTerminal(report.status);
-      this.addEntry(id, { by, kind: "report", text: summary, meta: { report } }, { mate: card.mate, note: formatReportLine(card.id, summary, report), quiet: effect === "continue", terminal });
+      this.addEntry(id, { by, kind: "report", text: summary, meta: { report } }, { mate: card.mate, note: formatReportLine(card.id, summary, report), quiet: effect === "continue", terminal, afkDelay: reportDelay[report.status] });
       const updated = this.get(id)!;
       if (input.status === "failed") this.emit("card.failed", id, { card: updated });
       if (effect === "done" || effect === "park") {

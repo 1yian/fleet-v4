@@ -1,6 +1,7 @@
 import { Box, Span, Text } from "./elements.ts";
 import { TextAttributes, type KeyEvent } from "@opentui/core";
-import { useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
+import { useCaptainPresence } from "../ui/useCaptainPresence.ts";
+import { useKeyboard, usePaste, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cardKey } from "../board/cardIds.ts";
 import type { LiveBusEvent, VisualAnnotation } from "../board/types.ts";
@@ -35,6 +36,8 @@ export function FleetTuiApp(props: FleetTuiProps) {
   const dimensions = useTerminalDimensions();
   const client = useMemo(() => new FleetClient(props.apiUrl, props.webUrl), [props.apiUrl, props.webUrl]);
 
+  const { afk, change, error, input, sync } = useCaptainPresence(client.apiUrl, props.preview);
+  usePaste(input);
   const [themeId, setThemeId] = useState<ThemeId>("opencode");
   const theme = THEMES[themeId];
   const syntaxStyle = useMemo(() => createSyntaxStyle(theme, renderer.nativeScene), [themeId, renderer]);
@@ -91,7 +94,9 @@ export function FleetTuiApp(props: FleetTuiProps) {
   );
 
   const applyEvent = useCallback((event: LiveBusEvent) => {
-    if (event.type === "chat.stream") {
+    if (event.type === "presence.changed") {
+      sync(event.data.presence as import("../board/presence.ts").Presence);
+    } else if (event.type === "chat.stream") {
       const stream = event.data.stream as LiveStreamState;
       if (stream.mateId === "firstmate") setStream(stream);
     } else if (event.type === "chat.message") {
@@ -107,7 +112,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
       });
       setNow(event.ts);
     }
-  }, []);
+  }, [sync]);
 
   const pending = useRef<LiveBusEvent[] | null>(null);
   const refreshAll = useCallback(async () => {
@@ -116,6 +121,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
     try {
       const [boot, chat] = await Promise.all([client.bootstrap(), client.getChat(32)]);
       if (pending.current !== changes) return;
+      sync(boot.presence);
       setCards(boot.cards);
       setNow(boot.inboxNow);
       setMessages(chat.messages);
@@ -134,7 +140,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
     } finally {
       if (pending.current === changes) pending.current = null;
     }
-  }, [applyEvent, client, openCardById, props.initialCardId, showToast]);
+  }, [applyEvent, client, openCardById, props.initialCardId, showToast, sync]);
 
   useEffect(() => client.subscribeEvents(evt => {
     if (evt.kind === "status") {
@@ -288,6 +294,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
   }, [inboxCards, page, showToast]);
 
   useKeyboard((key: KeyEvent) => {
+    input();
     if (key.ctrl && (key.name === "c" || key.name === "q")) {
       key.preventDefault();
       props.onExit();
@@ -337,6 +344,11 @@ export function FleetTuiApp(props: FleetTuiProps) {
     }
   });
 
+  const setPresence = (action: "afk" | "back") => {
+    setModal({ kind: "none" });
+    if (props.preview) showToast("Preview mode: AFK status unchanged");
+    else void change({ action });
+  };
   const commands: DialogOption[] = [
     {
       id: "inbox", title: "/inbox", description: "Open the next decision", shortcut: "f2",
@@ -362,6 +374,8 @@ export function FleetTuiApp(props: FleetTuiProps) {
         handleOpenWeb(page.kind === "chat" ? undefined : page.cardId);
       },
     },
+    { id: "afk", title: "/afk", description: "Go AFK until your next input", onSelect: () => setPresence("afk") },
+    { id: "back", title: "/back", description: "End AFK mode", onSelect: () => setPresence("back") },
   ];
 
   const paletteOptions = () => {
@@ -476,6 +490,8 @@ export function FleetTuiApp(props: FleetTuiProps) {
 
   return (
     <Box
+      onMouseDown={input}
+      onMouseScroll={input}
       width={dimensions.width}
       height={dimensions.height}
       flexDirection="column"
@@ -521,6 +537,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
         </Box>
 
         <Box flexDirection="row" gap={2} alignItems="center" flexShrink={0}>
+          {error ? <Text fg={theme.error}>AFK update failed</Text> : afk ? <Text fg={theme.warning}>AFK</Text> : null}
           <Text fg={theme.textMuted} onMouseUp={() => setModal({ kind: "theme" })}>
             {theme.name.toLowerCase()}
           </Text>

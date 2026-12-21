@@ -23,6 +23,7 @@ import type { SecretMeta } from "../../src/security/secretStore.ts";
 import type { TriggerSummary } from "../../src/server/http.ts";
 export type { TriggerSummary };
 export interface BootstrapPayload {
+  presence: import("../../src/board/presence.ts").Presence;
   triggers: TriggerSummary[];
   config: FleetConfig; pulse: FleetPulse; cards: CardSnapshot[]; forks: SessionFork[]; initiatives: Initiative[]; inboxNow: number;
   jev: DecisionStats; scrubber: { registeredSecrets: number; totalRedactions: number }; secrets: SecretMeta[]; sourceSecrets: SecretMeta[]; voiceRevision: number;

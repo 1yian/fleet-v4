@@ -11,6 +11,7 @@ import { Badge, Button, errorMessage, Input, PageFrame, SegmentedControl, Select
 
 export type SettingsTab = "general" | "projects" | "machines" | "memory" | "models" | "accounts" | "sources" | "voice";
 interface Props {
+  presence: ReturnType<typeof import("../../../src/ui/useCaptainPresence.ts").useCaptainPresence>;
   diagnostics?: DiagnosticsReport; diagnosticsCheck: DiagnosticsCheck; onCheck: (probe?: boolean) => Promise<void>;
   data: BootstrapPayload; initialTab?: SettingsTab; projectId?: string; theme: "dark" | "light";
   onToggleTheme: (next: "dark" | "light") => void;
@@ -46,10 +47,18 @@ export function SettingsView(props: Props) {
   </PageFrame>;
 }
 
-function GeneralSection({ diagnostics: diag, diagnosticsCheck, theme, onToggleTheme, charterRevision, onCheck, onAskFirstMate }: Props) {
+function GeneralSection({ presence, diagnostics: diag, diagnosticsCheck, theme, onToggleTheme, charterRevision, onCheck, onAskFirstMate }: Props) {
   const [checking, setChecking] = useState(false), current = diagnosticsCheck === "current", tone = diag?.overallStatus === "healthy" ? "ok" : diag?.overallStatus === "degraded" ? "danger" : "warn";
   return <div className="space-y-6">
     <SettingSection title="Appearance"><SettingRow label="Theme"><SegmentedControl ariaLabel="Theme" value={theme} onChange={onToggleTheme} options={[{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} /></SettingRow></SettingSection>
+    <SettingSection title="AFK mode" description="Fleet groups updates while you’re away. Dreamer checks every 4 hours. Workers and routines keep running.">
+      <SettingRow label="Start automatically" description="After 15 minutes without input on any device.">
+        <SegmentedControl ariaLabel="Automatic AFK" value={presence.auto ? "on" : "off"} onChange={value => void presence.change({ action: "auto", enabled: value === "on" })} options={[{ value: "on", label: "On" }, { value: "off", label: "Off" }]} />
+      </SettingRow>
+      <SettingRow label={presence.afk ? "You’re away" : "You’re active"} description="Typing, scrolling or tapping brings you back.">
+        <Button data-afk-action onClick={() => void presence.change({ action: presence.afk ? "back" : "afk" })}>{presence.afk ? "I'm back" : "Go AFK"}</Button>
+      </SettingRow>
+    </SettingSection>
     <SettingSection title="Health & Readiness" description="Live checks across models, machines, and managed project clones." action={<Button size="xs" disabled={checking} onClick={async () => { setChecking(true); try { await onCheck(true); } finally { setChecking(false); } }}><RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} /> {checking ? "Checking..." : "Re-check"}</Button>}>
       {!current && <SettingRow label={diagnosticsCheck === "failed" ? "Health check unavailable" : "Checking Fleet health..."} description={diag ? "Showing last known health observations." : undefined}><span /></SettingRow>}
       {diag && <>

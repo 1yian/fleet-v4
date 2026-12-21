@@ -101,7 +101,7 @@ export class DreamingService {
   }
 
   seedScheduleIfNew(now = new Date()) { const s = this.getScheduleState(); if (s.lastHeartbeatAt === 0 && s.lastNightlyDate === null) this.updateScheduleState({ lastHeartbeatAt: now.getTime(), lastNightlyDate: localDateKey(now) }); }
-  isHeartbeatDue = (now = Date.now(), intervalMs = PROACTIVE_INTERVAL_MS) => now - this.getScheduleState().lastHeartbeatAt >= intervalMs;
+  isHeartbeatDue = (now = Date.now(), intervalMs = this.opts.cards.presence.afk ? 4 * 60 * 60_000 : PROACTIVE_INTERVAL_MS) => now - this.getScheduleState().lastHeartbeatAt >= intervalMs;
   isNightlyDue = (now = new Date(), hour = NIGHTLY_DREAM_HOUR) => now.getHours() >= hour && this.getScheduleState().lastNightlyDate !== localDateKey(now);
   markNightlyComplete = (now = new Date()) => { this.updateScheduleState({ lastNightlyDate: localDateKey(now) }); };
 

@@ -29,9 +29,11 @@ try {
   await runtime.runDiagnostics();
   const ignored = Promise.withResolvers<void>();
   runtime.bus.subscribe((e) => { if (e.type === "wake.screened_ignored") ignored.resolve(); });
+  runtime.cards.presence.update({ action: "afk" });
   runtime.cards.enqueueSystemWake("firstmate", "test.note", "Routine noise from a worker");
   await next(screening.promise, "wake screening to start");
   const reply = await next(runtime.sendChatMessage("firstmate", "Captain asks while screening"), "captain reply during pending screening");
+  assert.equal(runtime.cards.presence.current.mode, "active");
   assert.match(reply.text, /Handled: /u);
   release.resolve();
   await next(ignored.promise, "screened wake to be ignored after the captain turn");

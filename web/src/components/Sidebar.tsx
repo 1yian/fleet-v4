@@ -12,6 +12,7 @@ export type NavView =
   | { kind: "chat"; mateId: "firstmate" } | { kind: "fork"; forkId: string } | { kind: "card"; cardId: string } | { kind: "settings"; tab?: SettingsTab; projectId?: string };
 
 interface Props {
+  afkPill: React.ReactNode;
   view: NavView; onSelect: (view: NavView) => void; pulse: FleetPulse; cards: CardSnapshot[]; forks: SessionFork[];
   repos: RepoConfig[]; hosts: HostConfig[];
   navigationPrefs: ReturnType<typeof useNavigationPrefs>;
@@ -116,7 +117,7 @@ function ForkRow({ fork, active, onSelect }: { fork: SessionFork; active: boolea
   );
 }
 
-export function Sidebar({ view, onSelect, pulse, cards, forks, repos, hosts, navigationPrefs, diagnostics, diagnosticsStale, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
+export function Sidebar({ afkPill, view, onSelect, pulse, cards, forks, repos, hosts, navigationPrefs, diagnostics, diagnosticsStale, theme, onToggleTheme, onOpenPalette, onCollapse, mobile = false }: Props) {
   const sidebarToggle = useSidebarToggleContext();
   const { showClosed, setShowClosed, prefs, save } = navigationPrefs;
   const homeActive = view.kind === "chat" && view.mateId === "firstmate", inboxActive = view.kind === "inbox";
@@ -143,6 +144,7 @@ export function Sidebar({ view, onSelect, pulse, cards, forks, repos, hosts, nav
           <span className="fleet-brand-wordmark text-[15px] font-semibold tracking-tight text-[var(--text-primary)] [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
         </button>
         <div className="flex items-center gap-1">
+          {!mobile && afkPill}
           <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"><Search className="h-3.5 w-3.5" /><span className="font-mono text-[11px]">⌘K</span></button>
           {mobile && onCollapse && (
             <button type="button" onClick={onCollapse} aria-label="Close navigation" className="fleet-press inline-flex size-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2! cursor-pointer">
