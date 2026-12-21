@@ -479,7 +479,7 @@ export class CardStore {
     })();
   }
 
-  dispatchExisting(id: string, opts: { readonly sharedBrowser?: boolean; readonly fromChat?: boolean; readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null }): Card {
+  dispatchExisting(id: string, opts: { readonly sharedBrowser?: boolean; readonly fromChat?: boolean; readonly body?: string; readonly title?: string; readonly searchDescription?: string; readonly project?: string | null; readonly branchFrom?: string | null; readonly needs?: readonly string[]; readonly captainMsgId?: number | null; readonly snapshotPlan?: CardPlanSnapshot | null; readonly conversationId?: string | null; readonly forkMeta?: CardForkMeta | null }): Card {
     return this.db.transaction(() => {
       const card = this.get(id);
       if (!card) throw new Error(`Card ${cardLabel(id)} not found.`);

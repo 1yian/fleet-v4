@@ -45,7 +45,7 @@ import { parseSecretHttpUrl, type SecretStore } from "../security/secretStore.ts
 import { cleanupAttachments, maxFileBytes, mimeTypeForFilename, resolveAttachments } from "../server/attachments.ts";
 import { DiagnosticsEngine, type DiagnosticsReport } from "../system/diagnostics.ts";
 import { createFleetBashTool, FIRST_MATE_BASH_POLICY, FIRST_MATE_BASH_TIMEOUT_SECONDS, ShellJobManager, type BashExecutionContext, type BashPolicyConfig } from "./bashTool.ts";
-import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
+import { CaptainInbox, createCaptainZoomExtension, createHistoryExtension, createMateYieldExtension, createPiBaseExtension, createWebFetchExtension, waitForMateInput, workerInstructions, type BusyMode, type ConversationMeta } from "./fleetExtension.ts";
 import { OPTCHAT_DEFAULT_BUDGET, OptChatManager, type OptChatEntry } from "./optchat.ts";
 import { browserHandoffMessageId, chatCopyText } from "./chatTranscript.ts";
 import { loadMateExtensions } from "./mateExtensions.ts";
@@ -147,7 +147,7 @@ export class FleetRuntime {
   private readonly refreshSections = new Map<string, Set<"ecosystem" | "history">>();
   private readonly promptSnapshots = new Map<string, Map<string, string>>();
   private readonly forkQueues = new Map<string, Promise<unknown>>();
-  private readonly forkTokens = new Map<string, number>();
+  private readonly closingForks = new Set<string>();
   private readonly mateDreamInFlight = new Set<string>();
   private stopBoardWatch?: () => void; private harness!: Harness; private codemodeSandbox: CodemodeSandbox | null = null;
   private firstMateExtensions: Extension[] = []; private forkNativeExtensions: Extension[] = []; private workerExtensions: Extension[] = []; private dreamerExtensions: Extension[] = [];
@@ -357,8 +357,9 @@ export class FleetRuntime {
 
   private forkHost(m: ConversationMeta): HostConfig {
     const fork = m.fork?.forkId ? this.cards.getFork(m.fork.forkId) : null;
-    const owner = fork?.host;
-    return (owner ? this.configStore.get().hosts.find((h) => h.id === owner && h.enabled) : undefined) ?? this.configStore.getLocalHost();
+    const host = this.configStore.get().hosts.find((h) => h.id === fork?.host && h.enabled);
+    if (!host) throw new InvalidCardAction("The machine for this fork is unavailable.");
+    return host;
   }
 
   private resolveConversationBashContext(convKey: string, fallbackCwd?: string): BashExecutionContext {
@@ -527,6 +528,14 @@ export class FleetRuntime {
     }
     if (retiredMates.length) this.saveConvMap();
     this.harness.resume();
+    for (const fork of this.cards.listForks({ status: "active" })) {
+      const history = this.getChatHistory(this.forkChatKey(fork.id));
+      for (const msg of history.filter((row) => row.awaitingReply)) {
+        const repo = fork.project ? this.configStore.getRepo(fork.project) : undefined;
+        const prompt = history.find((row) => row.role === "user") === msg ? buildInteractiveForkHandoff(fork, repo, msg.text) : msg.text;
+        void this.queueForkTurn(fork.id, () => this.runForkTurn(fork, msg, prompt)).catch((e) => this.bus.publish("chat.resume_error", { mateId: msg.mateId, reason: this.scrub(String(e)) }));
+      }
+    }
     for (const entry of this.cards.pendingCaptainDecisions()) if (this.projectCaptainDecision(entry) === false) break;
     const history = this.getChatHistory("firstmate");
     for (const saved of history.filter((m) => m.awaitingReply || (m.cardReply?.kind && m.archived === false))) {
@@ -792,7 +801,7 @@ export class FleetRuntime {
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const checkpoint of this.workerCheckpoints.values()) checkpoint();
     await this.shellJobs.killAll().catch(() => {});
-    await this.harness?.close(BACKGROUND_CONTEXT); await Promise.allSettled(this.activeWorkers.values());
+    await this.harness?.close(BACKGROUND_CONTEXT); await Promise.allSettled([...this.activeWorkers.values(), ...this.forkQueues.values()]);
     await this.slots.drain();
     this.chatLog.close();
     await this.optchat.close().catch(() => {});
@@ -915,7 +924,7 @@ export class FleetRuntime {
     if (!this.convAxiToken.has(convKey)) this.mintAxiToken({ role: "fork", forkId: fork.id, convId: convKey });
   }
 
-  private async provisionForkWorktree(fork: SessionFork, canonical: RepoConfig): Promise<SessionFork> {
+  private async provisionForkWorktree(fork: Pick<SessionFork, "id" | "title">, canonical: RepoConfig) {
     const home = this.homeHost(canonical);
     const preferred = canonical.hostId ? this.configStore.get().hosts.find((h) => h.id === canonical.hostId && h.enabled) : undefined;
     const host = preferred ?? (home.enabled ? home : this.configStore.getLocalHost());
@@ -944,7 +953,7 @@ export class FleetRuntime {
         existingBranch: false, branchName: reservation.name, workspacesDir: this.configStore.workspacesDir,
         cardId: fork.id, repo, host, dependencySlots, secretStore: this.secretStore, scrubber: this.scrubber,
       });
-      return this.cards.updateFork(fork.id, { host: host.id, worktreePath: prov.worktreePath, branchName: prov.branchName }) ?? fork;
+      return { host: host.id, worktreePath: prov.worktreePath, branchName: prov.branchName };
     } finally {
       reservation.release();
     }
@@ -955,7 +964,7 @@ export class FleetRuntime {
     const next = prev.catch(() => undefined).then(fn);
     const tracked = next.finally(() => { if (this.forkQueues.get(forkId) === tracked) this.forkQueues.delete(forkId); });
     this.forkQueues.set(forkId, tracked);
-    return next;
+    return tracked;
   }
 
   async createInteractiveFork(input: { readonly title?: string; readonly project?: string | null; readonly prompt?: string }): Promise<SessionFork> {
@@ -967,25 +976,16 @@ export class FleetRuntime {
     }
     const cleanPrompt = input.prompt?.trim() ? this.scrub(input.prompt.trim()) : undefined;
     const explicitTitle = input.title?.trim() ? this.scrub(input.title.trim()) : undefined;
-    const title = explicitTitle || (await generateCardTitle(this.router, extractForkTopicSeed(cleanPrompt, this.captainArchive()))).title;
+    const seed = extractForkTopicSeed(cleanPrompt, this.captainArchive());
     const forked = await this.forkFirstMateConversation();
-    let fork = this.cards.createFork({
-      title,
-      parentConvId: forked.parentConvId,
-      forkAt: forked.forkAt,
-      conversationId: String(forked.conv.id),
-      project,
+    const conversationId = String(forked.conv.id), id = `f-${conversationId}`, optchatScope = `fork-${id}`;
+    this.optchat.cloneScope("firstmate", optchatScope);
+    const title = explicitTitle || (await generateCardTitle(this.router, seed)).title;
+    const workspace = project ? await this.provisionForkWorktree({ id, title }, this.configStore.getRepo(project)!) : {};
+    const fork = this.cards.createFork({
+      id, title, project, optchatScope, conversationId, ...workspace,
+      parentConvId: forked.parentConvId, forkAt: forked.forkAt,
     });
-    this.optchat.cloneScope("firstmate", fork.optchatScope);
-    if (project) {
-      const canonical = this.configStore.getRepo(project)!;
-      try {
-        fork = await this.provisionForkWorktree(fork, canonical);
-      } catch (err) {
-        this.cards.updateFork(fork.id, { status: "archived", handbackSummary: `Worktree setup failed: ${this.scrub(err instanceof Error ? err.message : String(err))}` });
-        throw err;
-      }
-    }
     this.bindInteractiveFork(fork, !forked.fresh);
     if (cleanPrompt) {
       void this.sendForkMessage(fork.id, cleanPrompt).catch((e) => this.bus.publish("fork.turn_error", { forkId: fork.id, reason: this.scrub(String(e)) }));
@@ -997,7 +997,7 @@ export class FleetRuntime {
     if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
     const fork = this.cards.getFork(forkId);
     if (!fork) throw new InvalidCardAction("Fork not found.");
-    if (fork.status !== "active") throw new InvalidCardAction("This forked session is archived.");
+    if (fork.status !== "active" || this.closingForks.has(forkId)) throw new InvalidCardAction("This forked session is closing or archived.");
     const text = attachedText(rawText, attachments ?? []);
     if (!text) throw new Error("Empty message.");
     const chatKey = this.forkChatKey(fork.id);
@@ -1024,6 +1024,7 @@ export class FleetRuntime {
       return await this.driveForkTurn(fork, msg, llmPrompt, inbox);
     } catch (error) {
       inbox.fail(error);
+      if (this.stopped) throw error;
       const saved = this.getChatHistory(chatKey).find((m) => m.id === msg.id);
       if (saved?.awaitingReply) {
         if (!inbox.reported) this.appendChatMessage(chatKey, { id: `m-${crypto.randomUUID()}`, mateId: chatKey, role: "system", text: `Fork reply not delivered: ${this.scrub(String(error))}`, ts: this.nextChatTs(chatKey), replyTo: this.liveInputs.get(chatKey) });
@@ -1056,9 +1057,14 @@ export class FleetRuntime {
     this.activeTurnTools.set(convKey, liveTools);
     const watch = await conv.watch(BACKGROUND_CONTEXT);
     this.setLiveStream({ mateId: chatKey, busy: true, partialText: "", thinkingActive: false, activeTools: [], model: selectionLabel });
-    const stream = new ChatTurnStream(watch.value, this.scrubParts);
-    const activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.asOpenUi);
+    let stream = new ChatTurnStream(watch.value, this.scrubParts);
+    let activity = new ChatTurnActivity(watch.value.entries.at(-1)?.id, this.asOpenUi);
     const updateLive = (view: typeof watch.value) => {
+      for (const e of view.entries) {
+        if (e.kind !== "fleet.captain" || typeof e.data !== "string" || !inbox.placed(e.data)) continue;
+        this.deliverChatMessage(chatKey, e.data, fork.optchatScope);
+        this.ownLiveInput(chatKey, e.data);
+      }
       activity.observe(view.entries);
       const firstEntry = (view.docs["pi.live"] as LiveState | undefined)?.run?.first;
       const startedAt = firstEntry === undefined ? undefined : view.entries.find((e) => e.id >= firstEntry && e.model?.[0]?.role === "user")?.model?.[0]?.timestamp;
@@ -1069,12 +1075,19 @@ export class FleetRuntime {
     try {
       const initial = await conv.submit({ type: "input", content: llmPrompt, requestId: input.id, whenBusy: input.delivery === "steer" ? "steer" : "followUp" }, BACKGROUND_CONTEXT);
       inbox.open(conv);
+      const seen = new Set<EntryId>();
       const settleAndRecord = async (sub: Submission, reqId: string): Promise<ChatMessage> => {
         const settled = await waitForMateInput(sub);
+        if (this.stopped) throw new Error("Fork turn checkpointed for restart");
+        if (inbox.placed(reqId) && settled.entry !== undefined) this.deliverChatMessage(chatKey, reqId, fork.optchatScope);
         const saved = this.getChatHistory(chatKey).find((m) => m.id === reqId);
         if (saved?.awaitingReply) this.appendChatMessage(chatKey, { ...saved, awaitingReply: undefined, delivery: settled.status === "unanswered" && settled.reason === "aborted" ? "withdrawn" : undefined });
         if (settled.status === "unanswered" && settled.reason === "aborted") return saved ?? input;
         const answerId = settled.status === "done" && settled.type === "input" ? settled.answer : undefined;
+        if (answerId !== undefined) {
+          if (seen.has(answerId)) return saved ?? input;
+          seen.add(answerId);
+        }
         const answer = answerId !== undefined ? (watch.value.entries.find((e) => e.id === answerId) ?? await conv.commit((tx) => tx.entry(AssistantEntry, answerId), BACKGROUND_CONTEXT)) : undefined;
         const modelMessage = answer?.model?.findLast((m) => m.role === "assistant");
         const modelText = this.scrub(extractBlocks(modelMessage?.content, "text"));
@@ -1098,19 +1111,18 @@ export class FleetRuntime {
         const u = modelMessage?.usage;
         if (u) {
           const total = u.input + u.cacheRead + u.cacheWrite;
-          this.forkTokens.set(fork.id, total);
           this.recordUsageFromMessage(sel.provider, sel.tier, modelMessage);
           if (total >= this.compactTokenThreshold) void this.compactFork(fork.id).catch(() => {});
         }
         liveTools.clear();
+        stream = new ChatTurnStream(watch.value, this.scrubParts);
+        activity = new ChatTurnActivity(answerId ?? watch.value.entries.at(-1)?.id, this.asOpenUi);
         return out;
       };
       const firstResult = await settleAndRecord(initial, input.id);
       for (let next; (next = inbox.next());) {
         const sub = await next.handle.catch(() => undefined);
         if (!sub) continue;
-        this.deliverChatMessage(chatKey, next.id);
-        this.ownLiveInput(chatKey, next.id);
         await settleAndRecord(sub, next.id);
       }
       return firstResult;
@@ -1140,7 +1152,7 @@ export class FleetRuntime {
   compactFork(forkId: string, clientId?: string): Promise<ChatMessage> {
     return this.queueForkTurn(forkId, async () => {
       const fork = this.cards.getFork(forkId);
-      if (!fork) throw new InvalidCardAction("Fork not found.");
+      if (!fork || fork.status !== "active" || this.closingForks.has(forkId)) throw new InvalidCardAction("Active fork not found.");
       const folded = await this.optchat.fold(fork.optchatScope);
       const conv = await this.harness.conversation(Number(fork.conversationId) as ConversationId, BACKGROUND_CONTEXT);
       if (conv) {
@@ -1155,50 +1167,67 @@ export class FleetRuntime {
           await conv.configure({ extensions: this.forkNativeExtensions }, BACKGROUND_CONTEXT);
         }
       }
-      this.forkTokens.set(fork.id, 0);
       const chatKey = this.forkChatKey(fork.id);
       return this.appendChatMessage(chatKey, { id: `f-${Date.now().toString(36)}-sys`, mateId: chatKey, role: "system", clientId, text: `Folded ${folded.foldedCount}/${folded.totalRecords} messages into OptChat tree.`, ts: Date.now() });
     });
+  }
+
+  private async transferFork<T>(fork: SessionFork, complete: () => Promise<T>): Promise<T> {
+    if (fork.status !== "active" || this.closingForks.has(fork.id)) throw new InvalidCardAction("This fork is closing or archived.");
+    if (this.forkQueues.has(fork.id)) throw new InvalidCardAction("Wait for the current turn to finish or stop it first.");
+    this.closingForks.add(fork.id);
+    try {
+      await this.shellJobs.killConversation(fork.conversationId);
+      const result = await complete();
+      this.revokeConvAxiToken(fork.conversationId);
+      this.conversationMeta.delete(fork.conversationId);
+      this.refreshSections.delete(fork.conversationId);
+      return result;
+    } finally {
+      this.closingForks.delete(fork.id);
+    }
   }
 
   async finishInteractiveFork(forkId: string, opts?: { readonly note?: string; readonly wakeFirstMate?: boolean; readonly skipSummary?: boolean }): Promise<{ readonly fork: SessionFork; readonly summary: string }> {
     const fork = this.cards.getFork(forkId);
     if (!fork) throw new InvalidCardAction("Fork not found.");
     if (fork.status === "archived") return { fork, summary: fork.handbackSummary };
-    await this.stopFork(fork.id).catch(() => {});
-    await this.shellJobs.killConversation(fork.conversationId).catch(() => {});
-    const chatKey = this.forkChatKey(fork.id);
-    const summary = opts?.skipSummary ? "" : this.scrub(await summarizeForkDelta(this.router, fork, this.getChatHistory(chatKey), opts?.note));
-    const archived = this.cards.updateFork(fork.id, { status: "archived", handbackSummary: summary }) ?? fork;
-    if (summary) {
-      const archiveText = `Fork "${fork.title}" (${fork.id}) finished:
-${summary}`;
-      this.archiveChat("firstmate", "system", archiveText);
-      this.appendChatMessage("firstmate", {
-        id: `fork-handback-${fork.id}-${Date.now().toString(36)}`,
-        mateId: "firstmate",
-        role: "system",
-        text: summary,
-        ts: this.nextChatTs("firstmate"),
-        forkHandback: { forkId: fork.id, title: fork.title, project: fork.project, branchName: fork.branchName, cardId: fork.cardId },
-      });
-      if (opts?.wakeFirstMate) {
-        this.cards.enqueueSystemWake("firstmate", "fork.finished", `Interactive fork "${fork.title}" finished and requested follow-up:\n${summary}`, { forkId: fork.id }, { terminal: true, coalesce: false });
+    return this.transferFork(fork, async () => {
+      const chatKey = this.forkChatKey(fork.id);
+      const summary = opts?.skipSummary ? "" : this.scrub(await summarizeForkDelta(this.router, fork, this.getChatHistory(chatKey), opts?.note));
+      if (fork.worktreePath && fork.project) {
+        const repo = this.configStore.getRepo(fork.project);
+        const host = this.configStore.get().hosts.find((h) => h.id === fork.host && h.enabled);
+        if (!repo || !host) throw new InvalidCardAction("Reconnect the fork's project and machine before finishing.");
+        const checkout = this.configStore.executionRepo(repo, host.id).path;
+        const removal = await runOnHost(host, `git worktree remove ${shellQuote(fork.worktreePath)}`, { cwd: checkout });
+        if (!removal.ok) throw new InvalidCardAction("Could not remove the worktree. Commit any unfinished changes or promote this fork to a card.");
       }
-    }
-    this.promptSnapshots.delete(fork.conversationId);
-    this.revokeConvAxiToken(fork.conversationId);
-    this.conversationMeta.delete(fork.conversationId);
-    if (fork.worktreePath && !fork.cardId && fork.project) {
-      const canonical = this.configStore.getRepo(fork.project);
-      const host = this.configStore.get().hosts.find((h) => h.id === fork.host && h.enabled);
-      if (canonical && host) {
-        const checkout = this.configStore.executionRepo(canonical, host.id).path;
-        const removal = cleanupWorktree(checkout, fork.worktreePath, host).catch(() => {}).finally(() => { this.backgroundTicks.delete(removal); });
-        this.backgroundTicks.add(removal);
+      const archived = this.cards.updateFork(fork.id, { status: "archived", handbackSummary: summary }) ?? fork;
+      if (summary) {
+        const archiveText = `Fork "${fork.title}" (${fork.id}) finished:\n${summary}`;
+        this.archiveChat("firstmate", "system", archiveText);
+        const parent = this.mateConversations.get("firstmate");
+        if (parent !== undefined) {
+          const refresh = this.refreshSections.get(String(parent)) ?? new Set();
+          refresh.add("history");
+          this.refreshSections.set(String(parent), refresh);
+        }
+        this.appendChatMessage("firstmate", {
+          id: `fork-handback-${fork.id}-${Date.now().toString(36)}`,
+          mateId: "firstmate",
+          role: "system",
+          text: summary,
+          ts: this.nextChatTs("firstmate"),
+          forkHandback: { forkId: fork.id, title: fork.title, project: fork.project, branchName: fork.branchName, cardId: fork.cardId },
+        });
+        if (opts?.wakeFirstMate) {
+          this.cards.enqueueSystemWake("firstmate", "fork.finished", `Interactive fork "${fork.title}" finished and requested follow-up:\n${summary}`, { forkId: fork.id }, { terminal: true, coalesce: false });
+        }
       }
-    }
-    return { fork: archived, summary };
+      this.promptSnapshots.delete(fork.conversationId);
+      return { fork: archived, summary };
+    });
   }
 
   async promoteForkToCard(forkId: string, opts?: { readonly dispatch?: boolean; readonly body?: string }): Promise<{ readonly fork: SessionFork; readonly card: Card }> {
@@ -1208,36 +1237,31 @@ ${summary}`;
       const existing = this.cards.get(fork.cardId);
       if (existing) return { fork, card: existing };
     }
-    const chatKey = this.forkChatKey(fork.id);
-    const body = opts?.body?.trim()
-      ? this.scrub(opts.body.trim())
-      : this.scrub(await summarizeForkDelta(this.router, fork, this.getChatHistory(chatKey)));
-    const dispatch = Boolean(opts?.dispatch && fork.project);
-    if (dispatch) {
-      await this.stopFork(fork.id).catch(() => {});
-      await this.shellJobs.killConversation(fork.conversationId).catch(() => {});
-    }
-    const card = this.cards.create({
-      mate: "firstmate",
-      title: fork.title,
-      body,
-      project: fork.project,
-      host: fork.host,
-      worktreePath: fork.worktreePath,
-      branchName: fork.branchName,
-      conversationId: fork.conversationId,
-      forkMeta: { parentConvId: fork.parentConvId, forkAt: fork.forkAt, forkedAt: fork.createdAt },
-      state: dispatch ? undefined : "held",
-      holder: dispatch ? undefined : "firstmate",
-      captainMsgId: this.captainAnchorId(),
-      createdBy: "firstmate",
+    if (opts?.dispatch && !fork.project) throw new InvalidCardAction("Select a project before dispatching a worker.");
+    return this.transferFork(fork, async () => {
+      const chatKey = this.forkChatKey(fork.id);
+      const body = opts?.body?.trim()
+        ? this.scrub(opts.body.trim())
+        : this.scrub(await summarizeForkDelta(this.router, fork, this.getChatHistory(chatKey)));
+      const dispatch = Boolean(opts?.dispatch && fork.project);
+      const card = this.cards.create({
+        mate: "firstmate",
+        title: fork.title,
+        body,
+        project: fork.project,
+        host: fork.host,
+        worktreePath: fork.worktreePath,
+        branchName: fork.branchName,
+        conversationId: fork.conversationId,
+        forkMeta: { parentConvId: fork.parentConvId, forkAt: fork.forkAt, forkedAt: fork.createdAt },
+        state: dispatch ? undefined : "held",
+        holder: dispatch ? undefined : "firstmate",
+        captainMsgId: this.captainAnchorId(),
+        createdBy: "firstmate",
+      });
+      const updated = this.cards.updateFork(fork.id, { cardId: card.id, status: "archived", handbackSummary: `Promoted to ${cardLabel(card.id)}.` })!;
+      return { fork: updated, card };
     });
-    const updated = this.cards.updateFork(fork.id, { cardId: card.id, ...(dispatch ? { status: "archived", handbackSummary: `Promoted to ${cardLabel(card.id)} and dispatched to an autonomous worker.` } : {}) }) ?? fork;
-    if (dispatch) {
-      this.revokeConvAxiToken(fork.conversationId);
-      this.conversationMeta.delete(fork.conversationId);
-    }
-    return { fork: updated, card };
   }
 
   private async handleToolCreateFork(args: CreateForkAxiArgs): Promise<ActionReply> {
@@ -1335,7 +1359,7 @@ ${summary}`;
       if (!delivery) this.archiveChat(mateId, "user", msg.text);
     }
   }
-  private deliverChatMessage(mateId: string, id: string) {
+  private deliverChatMessage(mateId: string, id: string, optchatScope = mateId) {
     const list = [...this.getChatHistory(mateId)], idx = list.findIndex((m) => m.id === id), msg = idx < 0 ? undefined : list[idx];
     if (msg?.delivery !== "steer" && msg?.delivery !== "followUp") return;
     const updated: ChatMessage = { ...msg, delivery: undefined, ts: this.nextChatTs(mateId) };
@@ -1343,7 +1367,7 @@ ${summary}`;
     list.push(updated);
     this.chatLog.save(mateId, list);
     this.bus.publish("chat.message", { mateId, message: updated });
-    this.archiveChat(mateId, "user", updated.text);
+    this.archiveChat(optchatScope, "user", updated.text);
   }
 
   private mateSnapshot(mateId: string): string {
@@ -2079,7 +2103,8 @@ ${summary}`;
     const snapshotPlan = this.buildPlanSnapshot(existing, Boolean(args.fromChat));
     let forkedConversationId: string | undefined;
     let forkMeta: CardForkMeta | undefined;
-    if (args.fork && !existing.conversationId) {
+    if (args.fork && existing.conversationId) return fail("This card already has a conversation. Resume it without --fork, or fork into a new card.");
+    if (args.fork) {
       const forked = await this.forkFirstMateConversation();
       forkedConversationId = String(forked.conv.id);
       forkMeta = { parentConvId: forked.parentConvId, forkAt: forked.forkAt, forkedAt: Date.now(), ...(args.sameModel ? { sameModel: true } : {}), ...(args.tier ? { tier: args.tier } : {}), parentModel: forked.parentModel };
@@ -2606,7 +2631,7 @@ ${summary}`;
     for (let i = Math.min(card.captainMsgId ?? -1, archive.length - 1); i >= 0; i--) {
       if (archive[i]?.kind === "user") { dispatchCaptainMsgId = i; break; }
     }
-    const fork = card.forkMeta ? { parentConvId: card.forkMeta.parentConvId, forkAt: card.forkMeta.forkAt, preservePrefix: preserveForkPrefix, optchatScope: "firstmate", blockMateTools: true } : undefined;
+    const fork = card.forkMeta ? { parentConvId: card.forkMeta.parentConvId, forkAt: card.forkMeta.forkAt, preservePrefix: preserveForkPrefix, optchatScope: "firstmate" } : undefined;
     this.conversationMeta.set(convKey, { role: "worker", ...(fork ? { fork } : {}), ...provision, mateId: card.mate, charter: this.configStore.projectGuidance([repo]), memorySummary: "", sharedBrowser: card.sharedBrowser, cardId: card.id, repoId: repo.id, worktreePath, branchName, reviewKey, dispatchCaptainMsgId });
     this.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: convKey, epoch: card.epoch });
     return dispatchCaptainMsgId;
@@ -3032,8 +3057,7 @@ ${summary}`;
       const prevRoute = this.cards.listEntries(card.id).findLast((e) => e.by === "system:runner" && e.meta?.tier)?.meta;
       if (prevRoute?.tier !== sel.tier || prevRoute?.model !== modelLabel) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel}`, meta: { tier: sel.tier, provider: sel.provider, model: modelLabel } });
 
-      const forkPromptSent = this.cards.listEntries(card.id, true).some((e) => e.by === "system:runner" && e.meta?.forkPromptSent === true);
-      const isFreshFork = Boolean(forkMeta && card.conversationId && !forkPromptSent);
+      const isFreshFork = Boolean(forkMeta && card.conversationId && !this.cards.hasSubmittedWorkerPrompt(card, 0));
       const hadConversation = Boolean(card.conversationId) && !isFreshFork;
       const noteText = (entry: Entry | undefined) => {
         const verb = entry?.meta?.resumeDecision, text = entry && displayCardRefs(entry.text.replace(anchorStamp, "$1"));
@@ -3107,8 +3131,15 @@ ${summary}`;
         const browserNotes = !step && card.sharedBrowser ? handoff.filter(e => e.by === "system:browser" && typeof e.meta?.epoch === "number" && !this.cards.hasSubmittedWorkerPrompt(card, e.meta.epoch)) : [];
         const prompt = step ? "Fleet restarted cleanly after your previous tool finished. Continue the task from where you left off." : browserNotes.length ? [...browserNotes, ...chat].map(entry => entry.text).join("\n\n") : buildPrompt(handoff, chat);
         const plan = step ? "" : planText;
+        if (isFreshFork && !step) {
+          const meta = this.conversationMeta.get(convKey)!;
+          const instructions = workerInstructions(PROMPT("worker.md"), meta);
+          const workerRole = preserveForkPrefix ? [instructions, meta.charter].filter(Boolean).join("\n\n") : "";
+          const handoffText = buildWorkerForkHandoff(card, repo, host, worktreePath, branchName, anchorLine, brief, workerRole);
+          const text = preserveForkPrefix ? handoffText.replaceAll("captain_zoom(", "zoom(").replaceAll("captain_date(", "date(") : handoffText;
+          return { text: [text, prompt].filter(Boolean).join("\n\n"), plan, source };
+        }
         if (prompt === null) {
-          if (isFreshFork) return { text: buildWorkerForkHandoff(card, repo, host, worktreePath, branchName, anchorLine, brief), plan, source };
           return { text: [`Card ${cardLabel(card.id)}: ${title}`, `Project: ${repo.name} (${repo.id}) on machine ${host.id} | Branch: ${branchName} (base: ${repo.baseBranch})`, `Worktree: ${worktreePath}`, ...(anchorLine ? [anchorLine] : []), `Task:\n${brief}`].join("\n\n"), plan, source };
         }
         if (source) return { text: prompt, plan, source };
@@ -3135,10 +3166,7 @@ ${summary}`;
           }
         }
         if (!stillRunning()) return;
-        if (!step || step === restartResumeStep) {
-          this.cards.markWorkerPromptSubmitted(card);
-          if (isFreshFork && !step) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: "Submitted forked worker handoff prompt.", meta: { forkPromptSent: true } });
-        }
+        if (!step || step === restartResumeStep) this.cards.markWorkerPromptSubmitted(card);
         if (!pending) this.appendWorkerLog(card.id, { id: `w-${startedAt.toString(36)}-u`, mateId: card.mate, role: "user", text: this.scrub(content), ts: startedAt, model: modelLabel, cardId: card.id });
         const primary = pending ?? await conv.submit({ type: "input", content, requestId: step ? `${baseId}-continue-${step}` : baseId, ...(source ? { entry: { kind: "fleet.card-chat", data: source } } : {}) }, BACKGROUND_CONTEXT);
         const delivered = sentPlan && this.cards.get(card.id)?.plan;

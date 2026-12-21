@@ -114,6 +114,12 @@ try {
             }
             return fauxAssistantMessage("Reported done.");
           }
+          if (userText.includes("[Session Fork - Autonomous Worker Handoff]") && userText.includes("Continue the interactive audit")) {
+            if (toolResults === 0) return fauxAssistantMessage([
+              fauxToolCall("bash", { command: 'test -f pending.txt && fleet-worker report --status done --summary "Resumed interactive worktree"' }),
+            ], { stopReason: "toolUse" });
+            return fauxAssistantMessage("Reported done.");
+          }
           if (userText.includes("Build the OAuth PKCE modal")) {
             return fauxAssistantMessage("Working on the OAuth PKCE modal in this forked session. Ready for your next tweak, captain.");
           }
@@ -218,8 +224,10 @@ try {
 
     const workerReq = capturedRequests.slice(beforeWorkerDispatch).find((r) => r.userText.includes("Audit PKCE flow"));
     assert(workerReq, "Expected forked worker LLM request");
-    assert.equal(workerReq.messages.filter((m) => m.role === "system").length, 1, "Forked worker turn 1 must emit ZERO new system diff entries");
-    assert.equal(JSON.stringify(workerReq.messages[0]), JSON.stringify(fmSystems[0]), "Forked worker leading system prompt & tools must match First Mate byte-for-byte");
+    const dispatchReq = capturedRequests.slice(beforeWorkerDispatch).find((r) => r.userText.includes("Spawn a forked crewmate for PKCE audit"));
+    assert(dispatchReq);
+    assert.equal(JSON.stringify(workerReq.messages.slice(0, dispatchReq.messages.length)), JSON.stringify(dispatchReq.messages), "Mid-turn worker inherits the complete settled First Mate request including tools, snapshots and any earlier system updates");
+    assert.equal(workerReq.messages.length, dispatchReq.messages.length + 1, "Only the role switch and brief follow the inherited prefix");
     assert(
       !workerReq.messages.some((m) => m.role === "toolResult" && JSON.stringify(m.content).includes("Tool result unavailable")),
       "Forked worker must fork at lastSettledEntryId with zero synthetic missing toolResult errors",
@@ -238,16 +246,27 @@ try {
 
     const projFork = await runtime.createInteractiveFork({ project: "demo-app", title: "Project fork promote" });
     assert(projFork.worktreePath && projFork.branchName, "Project-bound interactive fork must provision isolated worktree and branch");
+    writeFileSync(join(projFork.worktreePath, "pending.txt"), "Continue the interactive audit");
+    await assert.rejects(runtime.finishInteractiveFork(projFork.id), /unfinished changes/);
     const promoteRes = await fetch(`${baseUrl}/api/forks/${projFork.id}/promote`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dispatch: false }),
+      body: JSON.stringify({ dispatch: false, body: "Continue the interactive audit" }),
     });
     assert.equal(promoteRes.status, 201);
     const promoted = (await promoteRes.json()) as { fork: { cardId: string | null }; card: { id: string; worktreePath: string | null; branchName: string | null } };
     assert.equal(promoted.fork.cardId, promoted.card.id);
     assert.equal(promoted.card.worktreePath, projFork.worktreePath);
     assert.equal(promoted.card.branchName, projFork.branchName);
+
+    await assert.rejects(runtime.sendForkMessage(projFork.id, "Parallel write"), /archived/);
+    const dispatch = await runtime.executeAxi(runtime.getOperatorToken(), ["card", "dispatch", promoted.card.id]);
+    assert.equal(dispatch.exitCode, 0, dispatch.stdout);
+    await waitUntil(() => runtime.cards.listEntries(promoted.card.id).find((e) => e.text.includes("Resumed interactive worktree")), "worker inherits the promoted worktree");
+    const create = await runtime.executeAxi(runtime.getOperatorToken(), ["fork", "create", "--title", "Next design pass"]);
+    assert.equal(create.exitCode, 0, create.stdout);
+    const namedFork = runtime.cards.listForks({ status: "active" }).find((fork) => fork.title === "Next design pass");
+    assert(namedFork);
 
     const browser = await chromium.launch({ executablePath: chromeExecutable, args: ["--no-sandbox"] });
     try {
@@ -258,7 +277,7 @@ try {
       await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
       await page.waitForSelector("[data-ready]");
       await page.waitForSelector('button[aria-label="Fork session"]');
-      await page.waitForSelector(`button[data-fork-id="${projFork.id}"]`);
+      await page.waitForSelector(`button[data-fork-id="${namedFork.id}"]`);
 
       await page.click('button[aria-label="Fork session"]');
       await page.waitForSelector('dialog[open][aria-label="Fork session"]');

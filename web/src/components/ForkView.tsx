@@ -109,7 +109,7 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
               value={project}
               disabled={busy}
               onChange={(e) => setProject(e.target.value)}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] focus:border-[var(--border-strong)] focus:outline-none"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-base sm:text-[13.5px] text-[var(--text-primary)] focus:border-[var(--border-strong)] focus:outline-none"
             >
               <option value="">No project (chat only)</option>
               {repos.map((r) => (
@@ -136,7 +136,7 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
                 }
               }}
               placeholder="What should this forked session focus on?"
-              className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+              className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-base sm:text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
             />
           </div>
 
@@ -151,7 +151,7 @@ function ForkDialogInner({ open, repos, onClose, onCreated }: {
               disabled={busy}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Auto-named from topic"
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-base sm:text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
             />
           </div>
 
@@ -268,7 +268,7 @@ function FinishForkInner({ open, fork, onClose, onFinished }: {
             disabled={busy}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Any final context or next steps to pass back"
-            className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+            className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-base sm:text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
           />
         </div>
 
@@ -455,7 +455,7 @@ export function ForkView({
     try {
       const res: { fork: SessionFork; card: Card } = await api.promoteFork(fork.id, { dispatch });
       await onRefresh();
-      if (dispatch) onOpenCard(res.card.id);
+      onOpenCard(res.card.id);
     } catch (err) {
       setError(errorMessage(err));
     } finally {

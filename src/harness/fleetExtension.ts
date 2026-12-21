@@ -73,7 +73,7 @@ export const routedCompaction = (
 const PI_PREAMBLE = "You are an autonomous agent inside Fleet. Be direct, accurate, and concise.";
 const FULL_RULES = "Use read/edit/write for files. Prefer focused, verified changes.";
 const READONLY_RULES = "This session is read-only. Never modify files or state directly.";
-const WORKER_ALLOWED_FORK_TOOLS = new Set(["read", "write", "edit", "bash", "codemode", "web_fetch", "zoom", "date", "captain_zoom", "captain_date"]);
+const ALLOWED_FORK_TOOLS = new Set(["read", "write", "edit", "bash", "codemode", "web_fetch", "zoom", "date", "captain_zoom", "captain_date"]);
 const ROLE_TOOLS: Record<"mate" | "fork" | "worker" | "dreamer", string> = {
   mate: "bash, read, write, edit, codemode, web_fetch, zoom, date, yield. Prefer codemode with Promise.all for 2 or more independent tool or CLI calls, including `fleet` calls. Use bash for single quick commands or shell pipelines.",
   fork: "bash, read, write, edit, codemode, web_fetch, zoom, date. You are an interactive forked session working 1-on-1 with the captain.",
@@ -87,7 +87,6 @@ export interface ForkConversationMeta {
   readonly forkAt: number;
   readonly preservePrefix: boolean;
   readonly optchatScope: string;
-  readonly blockMateTools?: boolean;
 }
 
 export interface ConversationMeta {
@@ -168,6 +167,10 @@ const DrainStopTask = defineTask<Record<string, never>, { readonly phase: "done"
   },
 });
 
+export function workerInstructions(template: string, m: ConversationMeta): string {
+  return template.replaceAll("$FLEET_BROWSER_STATUS", m.browserError ?? `Your browser-use mode is ${m.sharedBrowser ? "shared" : "isolated"}. Use the CLI on this machine; Fleet connects it on demand. Do not set CDP addresses, change profiles or switch daemons.`).replaceAll("$FLEET_CARD", cardLabel(m.cardId ?? "")).replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "");
+}
+
 export function createPiBaseExtension(opts: { readonly router?: ModelRouter; readonly fleetHome: string; readonly scrubber: SecretScrubber; readonly callbacks: FleetHarnessCallbacks; readonly matePrompt: string; readonly forkPrompt: string; readonly browserPrompt: string; readonly workerPrompt: string; readonly dreamerPrompt: string; readonly snapshots?: Map<string, Map<string, string>> }): Extension {
   const { fleetHome, scrubber, callbacks } = opts;
   const secretDirs = [resolve(fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
@@ -198,7 +201,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         if (!m || m.role === "mate") return opts.matePrompt;
         if (m.role === "dreamer") return opts.dreamerPrompt;
         if (m.role === "fork") return opts.forkPrompt.replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "");
-        return opts.workerPrompt.replaceAll("$FLEET_BROWSER_STATUS", m.browserError ?? `Your browser-use mode is ${m.sharedBrowser ? "shared" : "isolated"}. Use the CLI on this machine; Fleet connects it on demand. Do not set CDP addresses, change profiles or switch daemons.`).replaceAll("$FLEET_CARD", cardLabel(m.cardId ?? "")).replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "");
+        return workerInstructions(opts.workerPrompt, m);
       }),
       preserveSection("browser", (i) => { const m = metaOf(i); return m?.role === "mate" && m.mateId === "firstmate" ? opts.browserPrompt : undefined; }),
       preserveSection("sources", () => {
@@ -242,8 +245,11 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
           if (meta?.role === "worker" && callbacks.isDraining?.()) return { block: "Fleet is restarting cleanly; deferred until restart completes." };
           if (meta?.role === "dreamer" && (call.name === "write" || call.name === "edit")) return { block: "Blocked: read-only session cannot edit or write files." };
           if (meta?.fork && call.name === "yield") return { block: "Blocked: yield() is only for First Mate background wakes. Respond directly to the captain or call fleet-worker report." };
-          if (meta?.role === "worker" && meta.fork?.blockMateTools && !WORKER_ALLOWED_FORK_TOOLS.has(call.name)) {
-            return { block: `Blocked: First Mate extension tool '${call.name}' is not available in forked worker sessions.` };
+          if (meta?.fork && !ALLOWED_FORK_TOOLS.has(call.name)) {
+            return { block: `Blocked: First Mate extension tool '${call.name}' is not available in forked sessions.` };
+          }
+          if (meta?.role === "fork" && !meta.worktreePath && (call.name === "edit" || call.name === "write")) {
+            return { block: "Blocked: choose a project worktree to edit files." };
           }
           if ((meta?.role === "worker" || meta?.role === "fork") && meta.worktreePath && typeof call.arguments["path"] === "string") {
             const raw = call.arguments["path"].replace(/^@/, ""), abs = resolve(meta.worktreePath, raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw === "~" ? homedir() : raw);
