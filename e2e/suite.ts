@@ -32,6 +32,7 @@ const scripts = [
   "e2e/chat-send-restart.ts",
   "e2e/crewmate-chat.ts",
   "e2e/voice-gestures.ts",
+  "e2e/voice-standalone.ts",
   "e2e/sidebar-dependencies.ts",
   "e2e/project-upgrade.ts",
   "e2e/sidebar-projects.ts",
