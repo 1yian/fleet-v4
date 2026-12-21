@@ -391,9 +391,21 @@ export function ChatView(p: ChatProps) {
   const worker = p.worker === true;
   const embedCard = useMemo(() => {
     const chatIds = new Set(delivered.map(messageKey));
+    const inlineByReply = new Map<string, Set<string>>();
+    let surfaced = new Set<string>();
+    for (const msg of delivered) {
+      if (msg.role === "user" || msg.fleetWake) surfaced = new Set();
+      if (msg.role !== "assistant") continue;
+      if (msg.cardId && msg.id.startsWith("inbox-")) surfaced.add(msg.cardId);
+      else if (surfaced.size && !msg.id.startsWith("browser-")) {
+        inlineByReply.set(messageKey(msg), surfaced);
+        surfaced = new Set();
+      }
+    }
+    inlineByReply.set("live-reply", surfaced);
     return (id: string, rowId: string) => {
       const card = cards?.find((candidate) => candidate.id === id);
-      if (!card) return null;
+      if (!card || inlineByReply.get(rowId)?.has(id)) return null;
       const canonical = browserHandoffMessageId(id);
       if (pendingBrowserHandoff(card) && rowId !== canonical && chatIds.has(canonical)) return null;
       return <ChatCard key={id} card={card} onOpen={setOpenId} />;

@@ -1291,14 +1291,14 @@ async function run(webBuilt: boolean) {
       assert((await autoRt.executeAxi(autoMateToken, ["wait", "c-1", "--on", "captain"])).exitCode === 2, "Removed wait command must fail");
       const askCard = autoRt.cards.create({ mate: "firstmate", title: "Direct ask card", body: "Needs captain input", project: "demo-app", state: "held", holder: "firstmate" });
       const askResult = await autoRt.executeAxi(autoMateToken, ["card", "ask", askCard.id, "--force-ask", "--summary", "Which option should we ship?"]);
-      assert(askResult.exitCode === 0 && askResult.stdout.includes("holder: captain") && autoRt.cards.listInbox("active").some((c) => c.id === askCard.id) && autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Direct ask failed");
+      assert(askResult.exitCode === 0 && askResult.stdout.includes("holder: captain") && autoRt.cards.listInbox("active").some((c) => c.id === askCard.id) && autoRt.getChatHistory("firstmate").length === chatBeforeWakes + 1, "Direct ask failed");
       autoRt.cards.cancelCard(askCard.id, "Cleanup", "captain");
       const blockedA = autoRt.cards.create({ mate: "firstmate", title: "Blocked task A", body: "Needs dealership", project: "demo-app", state: "held", holder: "firstmate" });
       const blockedB = autoRt.cards.create({ mate: "firstmate", title: "Blocked task B", body: "Also needs dealership", project: "demo-app", state: "held", holder: "firstmate" });
       const sharedEmit = await autoRt.executeAxi(autoMateToken, ["card", "create", "--ask", "--blocks", `${blockedA.id},${blockedB.id}`, "--title", "Which dealership?", "--summary", "Both seller tasks need the dealership name.", "--force-ask"]);
       const decisionNumber = /^card: "#(\d+)"$/mu.exec(sharedEmit.stdout)?.[1];
       const decisionId = decisionNumber && `c-${decisionNumber}`;
-      assert(sharedEmit.exitCode === 0 && decisionId && autoRt.cards.listInbox("active").some((c) => c.id === decisionId) && autoRt.cards.get(blockedA.id)?.state === "waiting" && autoRt.cards.get(blockedB.id)?.state === "waiting" && autoRt.getChatHistory("firstmate").length === chatBeforeWakes, "Shared ask failed");
+      assert(sharedEmit.exitCode === 0 && decisionId && autoRt.cards.listInbox("active").some((c) => c.id === decisionId) && autoRt.cards.get(blockedA.id)?.state === "waiting" && autoRt.cards.get(blockedB.id)?.state === "waiting" && autoRt.getChatHistory("firstmate").length === chatBeforeWakes + 2, "Shared ask failed");
       await autoRt.resolveCaptainCard(decisionId, { promptId: autoRt.cards.get(decisionId)?.cardUi?.promptId, reply: "Santa Barbara Honda" });
       assert(autoRt.cards.get(decisionId)?.holder === "firstmate" && autoRt.cards.get(blockedA.id)?.state === "waiting" && autoRt.cards.get(blockedB.id)?.state === "waiting" && !autoRt.cards.listEntries(blockedA.id).some((e) => e.by === "captain"), "Shared answer must stay with First Mate");
       const closedDecision = await autoRt.executeAxi(autoMateToken, ["card", "close", decisionId, "--result", "Santa Barbara Honda"]);

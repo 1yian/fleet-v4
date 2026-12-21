@@ -149,7 +149,9 @@ try {
   const imageRequest = (path: string) => page.waitForRequest((request) => request.resourceType() === "image" && request.url() === `${url}/api/attachments/${path}`);
   const requests = Promise.all([imageRequest("review/icon.png"), imageRequest(uploadId), imageRequest("review/icon.png?probe")]);
   await send("Show the release review");
-  const releaseCard = page.getByRole("article", { name: "Release decision" });
+  const releases = page.getByRole("article", { name: "Release decision" });
+  await releases.nth(1).waitFor();
+  const releaseCard = releases.last();
   const openReview = releaseCard.getByRole("button", { name: "Open", exact: true });
   await openReview.waitFor();
   assert.equal(await reviewTools.count(), 0, "Chat previews keep review tools inside the dialog");
@@ -395,7 +397,7 @@ try {
   const checkpoints = Array.from({ length: 36 }, (_, i) => [`Check ${i}`, "Ready"]);
   runtime.getChatHistory("firstmate").push({ id: "zone-review", mateId: "firstmate", role: "assistant", ts: Date.now(), text: `root = Col([CardEmbed("${zone.id}"), Table(["Check", "Status"], ${JSON.stringify(checkpoints)})])` });
   await page.goto(url);
-  const openZone = page.getByRole("article", { name: zone.title }).getByRole("button", { name: "Open" });
+  const openZone = page.getByRole("article", { name: zone.title }).last().getByRole("button", { name: "Open" });
   const modal = page.getByRole("dialog", { name: zone.title });
   const transcript = page.locator(".fleet-chat .overflow-y-auto.overscroll-y-none");
   const jumpToLatest = page.getByRole("button", { name: "Jump to latest" });
