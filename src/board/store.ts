@@ -725,7 +725,7 @@ export class CardStore {
     })();
   }
 
-  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly sharedBrowser?: boolean; readonly fromChat?: boolean; readonly snapshotPlan?: CardPlanSnapshot | null }) {
+  returnWorker(id: string, by: string, summary: string, opts?: { readonly approve?: boolean; readonly resumeWatch?: boolean; readonly sharedBrowser?: boolean; readonly fromChat?: boolean; readonly answerAnchor?: number; readonly snapshotPlan?: CardPlanSnapshot | null }) {
     return this.db.transaction(() => {
       const approve = opts?.approve === true, resumeWatch = opts?.resumeWatch === true;
       if (approve && resumeWatch) throw Error("Cannot combine --approve and --resume-watch");
@@ -748,17 +748,18 @@ export class CardStore {
       } else if (this.mergeApproval(id) === 1) {
         this.patchCard(id, { merge_approval: -1 });
       }
+      const entryMeta = captainHold ? { fromChat: true, ...(opts?.answerAnchor !== undefined ? { answerAnchor: opts.answerAnchor } : {}) } : undefined;
       if (resumeWatch) {
         if (!card.watch || card.watch.reason !== "timeout" || card.watch.endsAt !== null || latest !== "blocked") {
           throw Error("Only a timeout-blocked deployment watch may use --resume-watch");
         }
         const watch: DeployWatch = { ...card.watch, live: null, endsAt: null, reason: "pending", timeoutAt: Date.now() + card.watch.config.timeoutMinutes * 60_000, evidence: "" };
-        this.addEntry(id, { by, kind: "reply", text: summary }, null);
+        this.addEntry(id, { by, kind: "reply", text: summary, meta: entryMeta }, null);
         const updated = this.patchCard(id, { state: "watching", holder: "worker", worker_status: null, claim_by: null, lease_until: null, snooze_until: null, attempts: 0, watch_json: JSON.stringify(watch), ...(cleanedUi !== undefined ? { card_ui_json: JSON.stringify(cleanedUi) } : {}) })!;
         this.emit("card.watching", id, { card: updated, result: summary });
         return updated;
       }
-      this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary }, null);
+      this.addEntry(id, { by, kind: approve ? "decision" : "reply", text: approve ? "Merge approved. " + summary : summary, meta: entryMeta }, null);
       this.patchCard(id, { shared_browser: opts?.sharedBrowser ? 1 : 0, ...(cleanedUi !== undefined ? { card_ui_json: JSON.stringify(cleanedUi) } : {}), ...(opts?.snapshotPlan ? { plan_json: JSON.stringify(CardPlanSnapshotSchema.parse(opts.snapshotPlan)) } : {}) });
       return this.queue(id, { resetAttempts: true, holder: "worker" })!;
     })();

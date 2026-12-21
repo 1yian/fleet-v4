@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -133,6 +133,14 @@ const runtime = await createFleetInstance({
         return fauxAssistantMessage("FM_CM_OVERRIDE_OK");
       }
 
+      if (userText.includes("Revise Plan v1 to Option B")) {
+        return fauxAssistantMessage("PLAN_V1_REVISED");
+      }
+
+      if (userText.includes("CHAT_APPROVE_PLAN_V2")) {
+        return fauxAssistantMessage("CHAT_APPROVE_OK");
+      }
+
       if (userText.includes("WORKER_UNTOUCHED_BASH")) {
         if (round === 0) {
           return fauxAssistantMessage([
@@ -208,12 +216,33 @@ try {
 
   const planCard = runtime.cards.create({ title: "Investigate latency", body: "WORKER_PLAN_INVESTIGATE", mate: "firstmate", project: "guardrail-repo", state: "queued" });
   await waitFor(() => runtime.cards.get(planCard.id)?.state === "held" && runtime.cards.get(planCard.id)?.holder === "firstmate", "plan card held by firstmate");
+  const askV1Res = await runFleetCli(fleetShim, [
+    "card", "ask", planCard.id,
+    "--openui", 'root = Col([Markdown("Plan v1 stale"), Button("Build this", @ToAssistant("Build this plan"))])',
+  ], cliEnv, workDir);
+  assert.equal(askV1Res.exitCode, 0, `card ask v1 failed: ${askV1Res.stdout} ${askV1Res.stderr}`);
+  const v1PromptId = runtime.cards.get(planCard.id)?.cardUi?.promptId;
+  assert(v1PromptId, "Expected promptId on Plan v1");
+  runtime.resolveCaptainCard(planCard.id, { promptId: v1PromptId, reply: "Revise Plan v1 to Option B" });
+  assert.equal(runtime.cards.get(planCard.id)?.holder, "firstmate");
+  const staleInboxAnchor = await waitFor(
+    () => {
+      const a = runtime.cards.listEntries(planCard.id).findLast((e) => e.by === "captain" && e.kind === "decision")?.meta?.answerAnchor;
+      return typeof a === "number" ? a : undefined;
+    },
+    "stale Inbox decision answerAnchor bound",
+  );
+
   const askRes = await runFleetCli(fleetShim, [
     "card", "ask", planCard.id,
+    "--force-ask",
     "--openui", 'root = Col([Markdown("Pick Option B"), Button("Build this", @ToAssistant("Build this plan"))])',
   ], cliEnv, workDir);
   assert.equal(askRes.exitCode, 0, `card ask failed: ${askRes.stdout} ${askRes.stderr}`);
   assert.equal(runtime.cards.get(planCard.id)?.holder, "captain");
+
+  const chatApprove = await runtime.sendChatMessage("firstmate", "CHAT_APPROVE_PLAN_V2");
+  assert.equal(chatCopyText(chatApprove), "CHAT_APPROVE_OK");
 
   const blockedReturn = await runFleetCli(fleetShim, ["card", "return", planCard.id, "--summary", "Resume without flag"], cliEnv, workDir);
   assert.equal(blockedReturn.exitCode, 1, `Expected return without --from-chat to fail: ${blockedReturn.stdout}`);
@@ -227,7 +256,11 @@ try {
   ], cliEnv, workDir);
   assert.equal(chatReturn.exitCode, 0, `return --from-chat failed: ${chatReturn.stdout} ${chatReturn.stderr}`);
   await waitFor(() => runtime.cards.get(planCard.id)?.state === "held" && runtime.cards.get(planCard.id)?.holder === "firstmate" && runtime.cards.listEntries(planCard.id).some((e) => e.text.includes("Built from chat approval")), "plan card completed after --from-chat return");
-  assert(runtime.cards.get(planCard.id)?.plan?.openui?.includes("Pick Option B"), "Expected --build-plan --from-chat to snapshot the Plan Card OpenUI");
+  assert(runtime.cards.get(planCard.id)?.plan?.openui?.includes("Pick Option B"), "Expected --build-plan --from-chat to snapshot the current Plan v2 OpenUI");
+  assert(!runtime.cards.get(planCard.id)?.plan?.openui?.includes("Plan v1 stale"), "Expected --build-plan --from-chat to ignore stale prior Inbox decision snapshot");
+  const returnEntry = runtime.cards.listEntries(planCard.id).findLast((e) => e.by === "firstmate" && e.text.includes("Captain approved Option B in chat"));
+  assert(returnEntry, "Expected First Mate return entry");
+  assert(!returnEntry.text.includes(`[Captain chat anchor: #${staleInboxAnchor}]`), `Expected --from-chat return anchor not to use stale Inbox anchor #${staleInboxAnchor}, got: ${returnEntry.text}`);
   assert.equal(runtime.cards.get(planCard.id)?.cardUi?.promptId, undefined, "Expected stale Inbox promptId cleared on --from-chat return");
 
   const draftRes = await runFleetCli(fleetShim, [
@@ -294,9 +327,20 @@ try {
   assert.equal(attachNamed.exitCode, 0, `attach with --name failed: ${attachNamed.stdout}`);
   assert(attachNamed.stdout.includes("custom-shot.png"), `Expected overridden name, got: ${attachNamed.stdout}`);
 
-  const secretAttach = await runFleetCli(fleetShim, ["card", "attach", draftNum, join(home, "secrets", "axi.token")], cliEnv, workDir);
+  const secretTokenPath = join(home, "secrets", "axi.token");
+  const secretAttach = await runFleetCli(fleetShim, ["card", "attach", draftNum, secretTokenPath], cliEnv, workDir);
   assert.equal(secretAttach.exitCode, 1, `Expected secret file attach to be blocked: ${secretAttach.stdout}`);
   assert(secretAttach.stdout.includes("Blocked"), `Expected blocked error, got: ${secretAttach.stdout}`);
+
+  const secretRealAttach = await runFleetCli(fleetShim, ["card", "attach", draftNum, realpathSync(secretTokenPath)], cliEnv, workDir);
+  assert.equal(secretRealAttach.exitCode, 1, `Expected canonical-path secret attach to be blocked: ${secretRealAttach.stdout}`);
+  assert(secretRealAttach.stdout.includes("Blocked"), `Expected blocked error for realpath secret, got: ${secretRealAttach.stdout}`);
+
+  const secretSymlink = join(workDir, "leak-token.txt");
+  symlinkSync(secretTokenPath, secretSymlink);
+  const secretSymlinkAttach = await runFleetCli(fleetShim, ["card", "attach", draftNum, secretSymlink], cliEnv, workDir);
+  assert.equal(secretSymlinkAttach.exitCode, 1, `Expected symlinked secret attach to be blocked: ${secretSymlinkAttach.stdout}`);
+  assert(secretSymlinkAttach.stdout.includes("Blocked"), `Expected blocked error for symlink secret, got: ${secretSymlinkAttach.stdout}`);
 
   console.log("PASS: First Mate 20s/12s bash & codemode defaults (with explicit override and worker isolation), --from-chat captain-hold reclaim, and fleet card attach CLI verified.");
 } finally {

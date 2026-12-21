@@ -216,7 +216,8 @@ export class FleetRuntime {
     }) + 1);
   }
   private cardAnswerAnchor = (handoff: readonly Entry[], archive: readonly OptChatEntry[]) => {
-    const id = handoff.findLast((entry) => entry.by === "captain" && entry.meta?.answerAnchor !== undefined)?.meta?.answerAnchor;
+    const last = handoff.findLast((entry) => (entry.by === "captain" && entry.meta?.answerAnchor !== undefined) || entry.meta?.fromChat === true);
+    const id = last?.meta?.answerAnchor;
     return typeof id === "number" && archive[id]?.kind === "user" ? id : null;
   };
   private stampAnchor = (text: string, id: number | null) => id === null ? text : `[Captain chat anchor: #${id}]\n${text}`;
@@ -569,6 +570,7 @@ export class FleetRuntime {
         if (captainHold && card.cardUi?.browserHandoff) throw new Error(browserDoneRequired);
         if (captainHold && activeSecretInput(card.cardUi)) throw new Error("This card awaits a secret via SecretInput in Inbox and cannot be reclaimed with --from-chat.");
         const anchor = () => {
+          if (captainHold) return this.captainAnchorId();
           const answer = this.workerHandoff(id).findLast((entry) => entry.by === "captain" && entry.kind === "decision");
           if (answer && typeof answer.meta?.answerAnchor !== "number") {
             const row = this.getChatHistory("firstmate").find((message) => message.id === `captain-${answer.id}`);
@@ -582,9 +584,10 @@ export class FleetRuntime {
         };
         if (!summary.trim()) throw new Error("Return a held card with a guidance summary.");
         if (!card.project && !card.conversationId) throw new Error("Card has no project or worker to resume.");
-        const stamped = this.stampAnchor(this.scrub(summary.trim()), anchor());
+        const answerAnchor = anchor();
+        const stamped = this.stampAnchor(this.scrub(summary.trim()), answerAnchor);
         const snapshotPlan = buildPlan ? this.buildPlanSnapshot(card, fromChat) : null;
-        return this.cards.returnWorker(id, "firstmate", stamped, { approve, resumeWatch, fromChat, snapshotPlan, sharedBrowser: opts?.sharedBrowser });
+        return this.cards.returnWorker(id, "firstmate", stamped, { approve, resumeWatch, fromChat, snapshotPlan, sharedBrowser: opts?.sharedBrowser, ...(captainHold && answerAnchor !== null ? { answerAnchor } : {}) });
       },
       closeCard: (p, cardId, result) => {
         const ex = this.cards.get(cardId); if (!ex) return { status: "not_found", message: `Card ${cardLabel(cardId)} not found.` };
@@ -1441,13 +1444,16 @@ export class FleetRuntime {
   }
 
   private buildPlanSnapshot(card: Card, fromChat = false): CardPlanSnapshot | null {
+    if (fromChat && card.state === "held" && card.holder === "captain") {
+      if (card.cardUi && (card.cardUi.openui || Object.keys(card.cardUi.uiState).length)) {
+        return { openui: card.cardUi.openui, uiState: { ...card.cardUi.uiState }, approvedAt: Date.now(), pending: true };
+      }
+      return null;
+    }
     const decision = this.workerHandoff(card.id).findLast((e) => e.by === "captain" && e.kind === "decision");
     const { openui, state } = decision ? this.cards.decisionSnapshot(decision.id) : {};
     const uiState = { ...state };
     if (openui || Object.keys(uiState).length) return { openui, uiState, approvedAt: Date.now(), pending: true };
-    if (fromChat && card.holder === "captain" && card.cardUi && (card.cardUi.openui || Object.keys(card.cardUi.uiState).length)) {
-      return { openui: card.cardUi.openui, uiState: { ...card.cardUi.uiState }, approvedAt: Date.now(), pending: true };
-    }
     return null;
   }
 
@@ -1649,7 +1655,8 @@ export class FleetRuntime {
     const card = this.cards.get(args.cardId);
     if (!card) return fail(`Card ${cardLabel(args.cardId)} not found.`);
     const baseDir = cwd && isAbsolute(cwd) ? cwd : homedir();
-    const secretDirs = [resolve(this.configStore.fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
+    const baseSecretDirs = [resolve(this.configStore.fleetHome, "secrets"), resolve(homedir(), ".fleet-secrets"), resolve(homedir(), ".ssh"), resolve(homedir(), ".aws"), resolve(homedir(), ".gnupg")];
+    const secretDirs = [...new Set(baseSecretDirs.flatMap((dir) => { try { return [dir, realpathSync(dir)]; } catch { return [dir]; } }))];
     const inside = (target: string, root: string) => { const rel = relative(resolve(root), resolve(target)); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
     const resolved: Array<{ readonly path: string; readonly name: string }> = [];
     for (const raw of args.paths) {
@@ -1663,7 +1670,7 @@ export class FleetRuntime {
       if (st.size > maxFileBytes) return fail(`File '${cleaned}' exceeds ${Math.round(maxFileBytes / (1024 * 1024))} MB limit.`);
       const real = realpathSync(abs);
       if (secretDirs.some((dir) => inside(abs, dir) || inside(real, dir))) return fail(`Blocked: cannot attach secret file '${cleaned}'.`);
-      resolved.push({ path: abs, name: args.name ?? basename(abs) });
+      resolved.push({ path: real, name: args.name ?? basename(abs) });
     }
     const attached: CardAttachment[] = [];
     try {
