@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink, RefreshCw, Trash2 } from "lucide-react";
-import type { DiscordChannelMode, DiscordConfig, DiscordInboxTarget, DiscordStatus, DiscordWebMirror } from "../../../src/discord/types.ts";
+import type { DiscordChannelMode, DiscordConfig, DiscordInboxTarget, DiscordStatus } from "../../../src/discord/types.ts";
 import { api } from "../api.ts";
 import type { BootstrapPayload } from "../types.ts";
 import { Badge, Button, errorMessage, Input, Select, SettingRow, SettingSection, StatusDot } from "./ui.tsx";
@@ -18,23 +18,30 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
   const [token, setToken] = useState("");
   const [captainId, setCaptainId] = useState(data.config.discord.captainUserId);
   const [inboxChannelId, setInboxChannelId] = useState(data.config.discord.inboxChannelId);
-  const [homeChannelId, setHomeChannelId] = useState(data.config.discord.homeChannelId);
   const [contextCount, setContextCount] = useState(String(data.config.discord.contextMessages));
   const [manualChannelId, setManualChannelId] = useState("");
   const [manualMode, setManualMode] = useState<DiscordChannelMode>("always");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const syncedConfig = useRef<string | null>(null);
+
+  const syncFormFields = (cfg: DiscordConfig, force = false) => {
+    const serialized = JSON.stringify(cfg);
+    if (!force && syncedConfig.current === serialized) return;
+    syncedConfig.current = serialized;
+    setCaptainId(cfg.captainUserId);
+    setInboxChannelId(cfg.inboxChannelId);
+    setContextCount(String(cfg.contextMessages));
+  };
 
   const load = useCallback(async () => {
     try {
       const next = await api.discord();
+      const wasInitial = syncedConfig.current === null;
       setStatus(next);
-      setCaptainId(next.config.captainUserId);
-      setInboxChannelId(next.config.inboxChannelId);
-      setHomeChannelId(next.config.homeChannelId);
-      setContextCount(String(next.config.contextMessages));
-      setError(null);
+      syncFormFields(next.config);
+      if (wasInitial) setError(null);
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -49,10 +56,7 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
     try {
       const next = await task();
       setStatus(next);
-      setCaptainId(next.config.captainUserId);
-      setInboxChannelId(next.config.inboxChannelId);
-      setHomeChannelId(next.config.homeChannelId);
-      setContextCount(String(next.config.contextMessages));
+      syncFormFields(next.config, true);
       if (okMsg) setNotice(okMsg);
       return true;
     } catch (err) {
@@ -152,8 +156,8 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
       </>}
     </SettingSection>
 
-    {status && <SettingSection title="Routing & Inbox" description="Configure how server channels trigger First Mate and where Inbox decision cards appear in Discord.">
-      <SettingRow label="Default server channel mode" description="Direct Messages always trigger First Mate. Override individual channels below or via /fleet mode.">
+    {status && <SettingSection title="Routing & Inbox" description="Configure how server channels trigger First Mate and where Inbox decision cards and proactive updates appear in Discord.">
+      <SettingRow label="Default server channel mode" description="Direct Messages always trigger First Mate. Override individual channels below.">
         <Select
           aria-label="Default server channel mode"
           disabled={busy}
@@ -211,44 +215,13 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
         </form>
       </SettingRow>}
 
-      <SettingRow label="Sync with Fleet Web UI" description="Control which non-Discord First Mate messages also appear in Discord.">
-        <Select
-          aria-label="Sync with Fleet Web UI"
-          disabled={busy}
-          value={status.config.webMirror}
-          onChange={(e) => void patchConfig({ webMirror: e.target.value as DiscordWebMirror }, "Updated Web UI sync mode.")}
-        >
-          <option value="proactive_only">Proactive updates & Inbox only (default)</option>
-          <option value="discord_only">Discord-originated replies only</option>
-          <option value="all">Mirror all Web UI chat</option>
-        </Select>
-      </SettingRow>
-
-      <SettingRow label="Home channel (optional)" description="Optional channel for proactive First Mate updates. Defaults to Inbox channel or Captain DM.">
-        <form
-          className="flex items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void patchConfig({ homeChannelId: homeChannelId.trim() }, "Saved home channel.");
-          }}
-        >
-          <Input
-            aria-label="Home channel ID"
-            className="w-48 font-mono text-[12px]"
-            placeholder="Optional channel ID"
-            value={homeChannelId}
-            onChange={(e) => setHomeChannelId(e.target.value)}
-          />
-          <Button type="submit" size="xs" disabled={busy || homeChannelId.trim() === status.config.homeChannelId}>Save</Button>
-        </form>
-      </SettingRow>
-
       <SettingRow label="Channel context window" description="Recent messages read from a server channel when First Mate is triggered (0-100).">
         <form
           className="flex items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            const n = Number(contextCount);
+            const trimmed = contextCount.trim();
+            const n = trimmed === "" ? Number.NaN : Number(trimmed);
             if (!Number.isInteger(n) || n < 0 || n > 100) { setError("Enter a whole number between 0 and 100."); return; }
             void patchConfig({ contextMessages: n }, "Saved context window.");
           }}
@@ -262,12 +235,12 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
             value={contextCount}
             onChange={(e) => setContextCount(e.target.value)}
           />
-          <Button type="submit" size="xs" disabled={busy || Number(contextCount) === status.config.contextMessages}>Save</Button>
+          <Button type="submit" size="xs" disabled={busy || contextCount.trim() === "" || Number(contextCount.trim()) === status.config.contextMessages}>Save</Button>
         </form>
       </SettingRow>
     </SettingSection>}
 
-    {status && <SettingSection title="Channel overrides" description="Override the trigger mode for specific channels. You can also run /fleet mode directly inside any Discord channel.">
+    {status && <SettingSection title="Channel overrides" description="Override the trigger mode for specific channels.">
       {allChannels.map((ch) => {
         const current = overrides[ch.id]?.mode ?? "";
         return <SettingRow key={ch.id} label={`#${ch.name}`} description={`${ch.guildName} · ${ch.id}`}>
@@ -293,7 +266,7 @@ export function DiscordSettings({ data }: { data: BootstrapPayload }) {
 
       {Object.entries(overrides)
         .filter(([id]) => !allChannels.some((ch) => ch.id === id))
-        .map(([id, override]) => <SettingRow key={id} label={id} description={`Override: ${override.mode}${override.contextMessages !== undefined ? ` · context ${override.contextMessages}` : ""}`}>
+        .map(([id, override]) => <SettingRow key={id} label={id} description={`Override: ${override.mode}`}>
           <Button
             variant="ghost"
             size="xs"

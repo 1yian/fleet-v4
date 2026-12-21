@@ -15,14 +15,12 @@ import {
 } from "./openui.ts";
 import { DiscordStore } from "./store.ts";
 import {
-  DiscordChannelModeSchema,
   DiscordConfigSchema,
   SNOWFLAKE_RE,
   type DiscordAttachment,
   type DiscordChannelMode,
   type DiscordConfig,
   type DiscordInteraction,
-  type DiscordInteractionOption,
   type DiscordMessage,
   type DiscordModalComponent,
   type DiscordOrigin,
@@ -43,63 +41,6 @@ const AUDIO_EXT_MIME: Record<string, string> = {
 
 const MAX_INBOUND_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const TYPING_REFRESH_MS = 8_000;
-
-const SLASH_COMMANDS = [{
-  name: "fleet",
-  description: "Configure the Fleet Discord bridge for this channel",
-  options: [
-    {
-      name: "status",
-      description: "Show Discord bridge and Fleet status",
-      type: 1,
-    },
-    {
-      name: "mode",
-      description: "Set how First Mate listens in this channel",
-      type: 1,
-      options: [{
-        name: "trigger",
-        description: "Trigger mode for this channel",
-        type: 3,
-        required: true,
-        choices: [
-          { name: "Mention only (default)", value: "mention" },
-          { name: "Always listen (First Mate decides reply / react / silent)", value: "always" },
-          { name: "Off (ignore this channel)", value: "off" },
-        ],
-      }],
-    },
-    {
-      name: "inbox",
-      description: "Choose where Fleet posts Inbox decision cards",
-      type: 1,
-      options: [{
-        name: "target",
-        description: "Inbox destination",
-        type: 3,
-        required: true,
-        choices: [
-          { name: "This channel", value: "here" },
-          { name: "Captain DM", value: "dm" },
-          { name: "Off", value: "off" },
-        ],
-      }],
-    },
-    {
-      name: "context",
-      description: "Set how many recent messages to include as context in this channel",
-      type: 1,
-      options: [{
-        name: "messages",
-        description: "Number of recent messages (0-100)",
-        type: 4,
-        required: true,
-        min_value: 0,
-        max_value: 100,
-      }],
-    },
-  ],
-}] as const;
 
 export interface DiscordBridgeOptions {
   readonly apiBase?: string;
@@ -269,9 +210,8 @@ export class DiscordBridge {
           if (this.gateway !== gw) return;
           this.publishStatus();
         },
-        onReady: (_botUser, applicationId) => {
+        onReady: () => {
           if (this.gateway !== gw) return;
-          void gw.registerCommands(applicationId, SLASH_COMMANDS).catch(() => {});
           this.publishStatus();
         },
         onMessage: (message) => {
@@ -350,7 +290,7 @@ export class DiscordBridge {
     const override = direct ?? parent;
     return {
       mode: override?.mode ?? cfg.defaultMode,
-      contextMessages: override?.contextMessages ?? cfg.contextMessages,
+      contextMessages: cfg.contextMessages,
     };
   }
 
@@ -377,7 +317,6 @@ export class DiscordBridge {
 
   private async resolveProactiveChannel(): Promise<string | null> {
     const cfg = this.cfg();
-    if (cfg.homeChannelId) return cfg.homeChannelId;
     if (cfg.inboxTarget === "channel" && cfg.inboxChannelId) return cfg.inboxChannelId;
     return this.resolveCaptainDmChannel();
   }
@@ -560,10 +499,6 @@ export class DiscordBridge {
     }
 
     try {
-      if (interaction.type === 2 && interaction.data?.name === "fleet") {
-        await this.handleSlashCommand(interaction, ephemeral);
-        return;
-      }
       if (interaction.type === 3 && interaction.data?.custom_id) {
         await this.handleComponentInteraction(interaction, interaction.data.custom_id, ephemeral);
         return;
@@ -575,63 +510,6 @@ export class DiscordBridge {
     } catch (err) {
       await ephemeral(this.runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err))).catch(() => {});
     }
-  }
-
-  private async handleSlashCommand(
-    interaction: DiscordInteraction,
-    ephemeral: (content: string, extra?: Record<string, unknown>) => Promise<void>,
-  ): Promise<void> {
-    const sub: DiscordInteractionOption | undefined = interaction.data?.options?.[0];
-    const channelId = interaction.channel_id;
-    const cfg = this.cfg();
-
-    if (!sub || sub.name === "status") {
-      const policy = channelId ? this.resolveChannelPolicy(channelId, interaction.guild_id) : { mode: cfg.defaultMode, contextMessages: cfg.contextMessages };
-      const pulse = this.runtime.cards.getPulse();
-      await ephemeral(
-        `Fleet Discord bridge connected.\n- This channel: mode=\`${policy.mode}\`, context=\`${policy.contextMessages}\` msgs\n- Inbox target: \`${cfg.inboxTarget}\`${cfg.inboxTarget === "channel" && cfg.inboxChannelId ? ` (<#${cfg.inboxChannelId}>)` : ""}\n- Fleet pulse: ${pulse.needsYou} in Inbox, ${pulse.working} working, ${pulse.queued} queued`,
-      );
-      return;
-    }
-
-    if (sub.name === "mode" && channelId) {
-      const trigger = String(sub.options?.find((o) => o.name === "trigger")?.value ?? "");
-      const parsed = DiscordChannelModeSchema.safeParse(trigger);
-      if (!parsed.success) { await ephemeral("Invalid mode."); return; }
-      const channels = { ...cfg.channels, [channelId]: { ...cfg.channels[channelId], mode: parsed.data } };
-      await this.updateConfig({ channels });
-      await ephemeral(`Updated this channel to \`${parsed.data}\` mode.`);
-      return;
-    }
-
-    if (sub.name === "inbox") {
-      const target = String(sub.options?.find((o) => o.name === "target")?.value ?? "");
-      if (target === "here" && channelId) {
-        await this.updateConfig({ inboxTarget: "channel", inboxChannelId: channelId });
-        await ephemeral(`Fleet Inbox decision cards will now be posted in <#${channelId}>.`);
-      } else if (target === "dm") {
-        await this.updateConfig({ inboxTarget: "dm" });
-        await ephemeral("Fleet Inbox decision cards will now be sent via DM.");
-      } else if (target === "off") {
-        await this.updateConfig({ inboxTarget: "off" });
-        await ephemeral("Disabled Discord mirroring of Inbox decision cards.");
-      } else {
-        await ephemeral("Invalid inbox target.");
-      }
-      return;
-    }
-
-    if (sub.name === "context" && channelId) {
-      const count = Number(sub.options?.find((o) => o.name === "messages")?.value);
-      if (!Number.isInteger(count) || count < 0 || count > 100) { await ephemeral("Choose a count between 0 and 100."); return; }
-      const current = cfg.channels[channelId];
-      const channels = { ...cfg.channels, [channelId]: { mode: current?.mode ?? cfg.defaultMode, contextMessages: count } };
-      await this.updateConfig({ channels });
-      await ephemeral(`Updated context window for this channel to ${count} message(s).`);
-      return;
-    }
-
-    await ephemeral("Unknown /fleet command.");
   }
 
   private async handleComponentInteraction(
@@ -820,31 +698,19 @@ export class DiscordBridge {
       targetChannelId = origin.channelId;
       if (origin.guildId) replyMessageId = origin.messageId;
     } else {
-      const mode = this.cfg().webMirror;
-      if (mode === "discord_only") return;
-      const isProactive = !msg.replyTo;
-      if (mode === "proactive_only" && !isProactive) return;
+      if (msg.replyTo) return;
       targetChannelId = await this.resolveProactiveChannel();
     }
     if (!targetChannelId) return;
 
-    const { text, files } = formatAssistantMessageForDiscord(msg, this.runtime.configStore.fleetHome);
+    const text = formatAssistantMessageForDiscord(msg);
     const scrubbed = this.runtime.scrubber.scrubText(text).trim();
-    if (!scrubbed && files.length === 0) return;
+    if (!scrubbed) return;
 
     if (!this.store.markDelivered(msg.id)) return;
 
-    const chunks = scrubbed ? chunkDiscordText(scrubbed) : [];
+    const chunks = chunkDiscordText(scrubbed);
     const baseRef = replyMessageId ? { message_reference: { message_id: replyMessageId, fail_if_not_exists: false } } : {};
-
-    if (files.length > 0) {
-      const firstText = chunks.shift() ?? "";
-      await gw.sendMessageWithFiles(targetChannelId, { ...(firstText ? { content: firstText } : {}), ...baseRef }, files);
-      for (const part of chunks) {
-        await gw.sendMessage(targetChannelId, { content: part });
-      }
-      return;
-    }
 
     for (let i = 0; i < chunks.length; i++) {
       await gw.sendMessage(targetChannelId, { content: chunks[i]!, ...(i === 0 ? baseRef : {}) });
@@ -879,7 +745,7 @@ export class DiscordBridge {
       const targetChannel = await this.resolveInboxChannel();
       if (!targetChannel) return;
       for (const older of this.store.listCardMirrors(card.id)) {
-        const archived = renderCardForDiscord(card, fleetUrl, { resolvedNote: "Superseded by newer prompt" });
+        const archived = renderCardForDiscord(card, fleetUrl, { resolvedNote: "Superseded by newer prompt", superseded: true });
         await gw.editMessage(older.channelId, older.messageId, archived).catch(() => {});
       }
       const posted = await gw.sendMessage(targetChannel, rendered);
@@ -939,27 +805,9 @@ export class DiscordBridge {
         await gw.addReaction(channelId, messageId, emoji);
         return { ok: true, data: { status: "reacted", channelId, messageId, emoji } };
       }
-      if (sub === "send") {
-        const channelId = args[1];
-        if (!channelId || !SNOWFLAKE_RE.test(channelId)) return { ok: false, error: "Provide a valid Discord channel ID." };
-        const rawText = flagValue(args.slice(2), "--text") ?? "";
-        const replyTo = flagValue(args.slice(2), "--reply-to");
-        const clean = this.runtime.scrubber.scrubText(rawText).trim();
-        if (!clean) return { ok: false, error: "Provide --text \"...\" to send." };
-        const chunks = chunkDiscordText(clean);
-        const postedIds: string[] = [];
-        for (let i = 0; i < chunks.length; i++) {
-          const posted = await gw.sendMessage(channelId, {
-            content: chunks[i]!,
-            ...(i === 0 && replyTo && SNOWFLAKE_RE.test(replyTo) ? { message_reference: { message_id: replyTo, fail_if_not_exists: false } } : {}),
-          });
-          postedIds.push(posted.id);
-        }
-        return { ok: true, data: { status: "sent", channelId, messageIds: postedIds } };
-      }
     } catch (err) {
       return { ok: false, error: this.runtime.scrubber.scrubText(err instanceof Error ? err.message : String(err)) };
     }
-    return { ok: false, error: `Unknown discord subcommand '${sub}' (valid: status, channels, history, react, send)` };
+    return { ok: false, error: `Unknown discord subcommand '${sub}' (valid: status, channels, history, react)` };
   }
 }

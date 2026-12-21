@@ -543,7 +543,7 @@ async function runMateForkAxi(backend: AxiBackend, bin: string, rest: readonly s
 }
 
 async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, forks, projects and machines\ncommands:\n  card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | discord <status|channels|history|react|send> | models | accounts | status | skill [name [file]] | setup <action>`;
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, forks, projects and machines\ncommands:\n  card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | trigger | discord <status|channels|history|react> | models | accounts | status | skill [name [file]] | setup <action>`;
   if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects and machines", [`Run \`${bin} card list\` or \`${bin} card <id>\` to inspect cards`, `Run \`${bin} fork create [--project <id>]\` to open an interactive session fork`, `Run \`${bin} card create --title "..." --ask\` to create a visual Plan Card`, `Run \`${bin} card dispatch <id> --project <id> --body "..."\` to start a worker`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
@@ -565,7 +565,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     catch (err) { return usageErr(String(err), p.help); }
   }
   if (cmd === "discord") {
-    const discordHelp = `usage: ${bin} discord <status|channels|history|react|send>\ndescription: Inspect Discord channels/history, react with emojis, or send messages through the Discord bridge\nexamples:\n  ${bin} discord status\n  ${bin} discord channels\n  ${bin} discord history <channel_id> [--limit 20]\n  ${bin} discord react <channel_id> <message_id> <emoji>\n  ${bin} discord send <channel_id> --text "..." [--reply-to <message_id>]`;
+    const discordHelp = `usage: ${bin} discord <status|channels|history|react>\ndescription: Inspect Discord channels/history or react with emojis through the Discord bridge\nexamples:\n  ${bin} discord status\n  ${bin} discord channels\n  ${bin} discord history <channel_id> [--limit 20]\n  ${bin} discord react <channel_id> <message_id> <emoji>`;
     if (rest[0] === "--help" || rest[0] === "-h" || rest[0] === "help") return ok(discordHelp);
     if (!backend.discord) return cmdErr("Discord bridge is unavailable.");
     const res = await backend.discord(rest);

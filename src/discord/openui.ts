@@ -1,6 +1,3 @@
-import { existsSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
 import type { ElementNode } from "@openuidev/lang-core";
 import { cardKey, cardLabel, displayCardRefs } from "../board/cardIds.ts";
 import type { Card } from "../board/types.ts";
@@ -10,8 +7,6 @@ import { evaluateOpenUi } from "../ui/openIntelligentUi.tsx";
 
 const DISCORD_MSG_LIMIT = 1950;
 const DISCORD_EMBED_DESC_LIMIT = 3800;
-const DISCORD_MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
-const UPLOADABLE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|mp4|mov|webm|ogg|mp3|m4a|wav|pdf|txt|csv|json|md|zip)$/iu;
 
 export interface ExtractedSelect {
   readonly stateVar: string;
@@ -50,11 +45,6 @@ export interface ParsedCardUi {
   readonly links: readonly ExtractedLinkButton[];
   readonly textFields: readonly ExtractedTextField[];
   readonly webOnlyNotes: readonly string[];
-}
-
-function isInsideDir(target: string, root: string): boolean {
-  const rel = relative(resolve(root), resolve(target));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 function bindingTarget(value: unknown): string | null {
@@ -331,16 +321,16 @@ export function extractCardUi(card: Card, stateOverride?: Record<string, unknown
 export function renderCardForDiscord(
   card: Card,
   fleetBaseUrl: string | null,
-  opts?: { readonly stateOverride?: Record<string, unknown>; readonly resolvedNote?: string },
+  opts?: { readonly stateOverride?: Record<string, unknown>; readonly resolvedNote?: string; readonly superseded?: boolean },
 ): { readonly embeds: Record<string, unknown>[]; readonly components: Record<string, unknown>[] } {
   const parsed = extractCardUi(card, opts?.stateOverride);
   const promptId = card.cardUi?.promptId ?? "none";
   const now = Date.now();
-  const isArchived = Boolean(opts?.resolvedNote);
+  const isSuperseded = Boolean(opts?.superseded);
+  const isArchived = isSuperseded || Boolean(opts?.resolvedNote);
   const isHeldByCaptain = !isArchived && card.state === "held" && card.holder === "captain";
   const isSnoozed = isHeldByCaptain && card.snoozeUntil !== null && card.snoozeUntil > now;
   const isActive = isHeldByCaptain && !isSnoozed;
-  const isSuperseded = isArchived && card.state === "held";
   const cardUrl = fleetBaseUrl
     ? `${fleetBaseUrl.replace(/\/+$/u, "")}/${card.cardUi?.browserHandoff ? "#browser" : `#card/${encodeURIComponent(card.id)}`}`
     : null;
@@ -590,48 +580,6 @@ export function chunkDiscordText(raw: string, max = DISCORD_MSG_LIMIT): string[]
   return chunks;
 }
 
-export function extractLocalMediaPaths(text: string, fleetHome: string): { readonly clean: string; readonly files: readonly string[] } {
-  const blockedDirs = [
-    resolve(fleetHome, "secrets"),
-    resolve(homedir(), ".ssh"),
-    resolve(homedir(), ".aws"),
-    resolve(homedir(), ".gnupg"),
-  ];
-  const files: string[] = [];
-  const seen = new Set<string>();
-
-  const consider = (candidate: string | undefined): boolean => {
-    if (!candidate) return false;
-    const p = candidate.trim();
-    if (!p.startsWith("/") || !UPLOADABLE_EXT.test(p)) return false;
-    if (blockedDirs.some((dir) => isInsideDir(p, dir))) return false;
-    if (seen.has(p)) return true;
-    try {
-      if (!existsSync(p)) return false;
-      const st = statSync(p);
-      if (!st.isFile() || st.size <= 0 || st.size > DISCORD_MAX_UPLOAD_BYTES) return false;
-    } catch { return false; }
-    seen.add(p);
-    files.push(p);
-    return true;
-  };
-
-  const lines = text.split("\n").map((line) => {
-    const media = /^\s*MEDIA:\s*(\/\S+)\s*$/u.exec(line);
-    if (media && consider(media[1])) return null;
-    return line.replace(/!\[[^\]]*\]\((\/[^)\s]+)\)/gu, (whole, p: string) => (consider(p) ? "" : whole));
-  });
-
-  const clean = lines
-    .filter((line): line is string => line !== null)
-    .join("\n")
-    .replace(/\n{3,}/gu, "\n\n")
-    .trim();
-  return { clean, files: files.slice(0, 4) };
-}
-
-export function formatAssistantMessageForDiscord(msg: ChatMessage, fleetHome: string): { readonly text: string; readonly files: readonly string[] } {
-  const raw = displayCardRefs(chatCopyText(msg)).trim();
-  const { clean, files } = extractLocalMediaPaths(raw, fleetHome);
-  return { text: clean, files };
+export function formatAssistantMessageForDiscord(msg: ChatMessage): string {
+  return displayCardRefs(chatCopyText(msg)).trim();
 }

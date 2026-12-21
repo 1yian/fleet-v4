@@ -150,6 +150,7 @@ const discordServer = Bun.serve({
     }
     if (msgsMatch && req.method === "POST") {
       assert.equal(req.headers.get("authorization"), `Bot ${BOT_TOKEN}`);
+      assert((req.headers.get("content-type") ?? "").includes("application/json"), "Outbound Discord messages must not upload local files via multipart");
       const payload = (await req.json()) as Record<string, unknown>;
       const id = nextId();
       const record: PostedMsg = {
@@ -301,13 +302,13 @@ try {
     captainUserId: CAPTAIN_ID,
     defaultMode: "mention",
     inboxTarget: "dm",
-    webMirror: "proactive_only",
   });
   assert.equal(cfgRes.status, 200);
 
   await waitFor(() => runtime.discord.status().connected && runtime.discord.status().guilds.length === 1, "gateway READY + GUILD_CREATE");
   assert((identifyIntents & (1 << 15)) !== 0, "Gateway identify must include MESSAGE_CONTENT intent");
-  await waitFor(() => registeredCommands.length > 0, "slash command registration");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(registeredCommands.length, 0, "Slash commands must not be registered");
   const statusAfterConnect = runtime.discord.status();
   assert(!JSON.stringify(statusAfterConnect).includes(BOT_TOKEN), "Bot token must never appear in status payload");
   assert(statusAfterConnect.inviteUrl, "Invite URL must be generated");
@@ -326,6 +327,8 @@ try {
   const historyEq = await runtime.discord.execCli(["history", GENERAL_CH, "--limit=5"]);
   assert.equal(historyEq.ok, true, "execCli history should parse --limit=5 syntax");
   assert(Array.isArray(historyEq.data?.["messages"]) && (historyEq.data?.["messages"] as unknown[]).length === 1);
+  const sendRemoved = await runtime.discord.execCli(["send", GENERAL_CH, "--text", "nope"]);
+  assert.equal(sendRemoved.ok, false, "fleet discord send must be removed");
 
   dispatchGateway("MESSAGE_CREATE", {
     id: "700000000000000001",
@@ -380,17 +383,8 @@ try {
   const webMsg = runtime.getChatHistory("firstmate").find((m) => m.role === "user" && m.text.includes("what did alex say?"));
   assert(webMsg && !webMsg.text.includes("Recent Discord channel context"), "Web UI chat log should keep clean user text without context dump");
 
-  dispatchGateway("INTERACTION_CREATE", {
-    id: "600000000000000001",
-    application_id: BOT_ID,
-    type: 2,
-    token: "tok-mode",
-    guild_id: GUILD_ID,
-    channel_id: GENERAL_CH,
-    member: { user: { id: CAPTAIN_ID, username: "captain" } },
-    data: { name: "fleet", options: [{ name: "mode", type: 1, options: [{ name: "trigger", type: 3, value: "always" }] }] },
-  });
-  await waitFor(() => interactionCallbacks.find((c) => c.id === "600000000000000001"), "/fleet mode slash callback");
+  const modeRes = await fleetApi("/api/discord", "PUT", { channels: { [GENERAL_CH]: { mode: "always" } } });
+  assert.equal(modeRes.status, 200);
   assert.equal(runtime.configStore.get().discord.channels[GENERAL_CH]?.mode, "always");
 
   const postedBeforeSilent = posted.length;
@@ -434,17 +428,8 @@ try {
   assert.equal(groqTranscriptCalls, 1, "Voice memo must transcribe via Fleet voice pipeline");
   assert(voiceReply.content?.includes("deploying staging"));
 
-  dispatchGateway("INTERACTION_CREATE", {
-    id: "600000000000000002",
-    application_id: BOT_ID,
-    type: 2,
-    token: "tok-inbox",
-    guild_id: GUILD_ID,
-    channel_id: INBOX_CH,
-    member: { user: { id: CAPTAIN_ID, username: "captain" } },
-    data: { name: "fleet", options: [{ name: "inbox", type: 1, options: [{ name: "target", type: 3, value: "here" }] }] },
-  });
-  await waitFor(() => interactionCallbacks.find((c) => c.id === "600000000000000002"), "/fleet inbox here callback");
+  const inboxRes = await fleetApi("/api/discord", "PUT", { inboxTarget: "channel", inboxChannelId: INBOX_CH });
+  assert.equal(inboxRes.status, 200);
   assert.equal(runtime.configStore.get().discord.inboxTarget, "channel");
   assert.equal(runtime.configStore.get().discord.inboxChannelId, INBOX_CH);
 
@@ -524,6 +509,10 @@ root = Card([
   });
   const btnCb = await waitFor(() => interactionCallbacks.find((c) => c.id === "600000000000000005"), "Approve button callback");
   assert.equal(btnCb.payload["type"], 7);
+  const btnCbData = btnCb.payload["data"] as { embeds?: Array<Record<string, unknown>>; components?: Array<{ components?: Array<Record<string, unknown>> }> };
+  assert.equal(btnCbData.embeds?.[0]?.["color"], 0x22c55e, "Submitted card interaction response must be green, not superseded gray");
+  const btnCbLinks = (btnCbData.components ?? []).flatMap((r) => r.components ?? []);
+  assert(btnCbLinks.some((b) => b["style"] === 5 && b["label"] === "Open Docs"), "Submitted card interaction response must keep OpenUrl link buttons");
   assert.equal(runtime.cards.get(created.id)?.holder, "firstmate", "Button click must resolve card to firstmate");
 
   const card2 = runtime.cards.create({
@@ -583,6 +572,19 @@ root = Card([
     await page.getByText("Signed in as @FirstMateBot").waitFor({ timeout: 10_000 });
     await page.getByText("#general", { exact: true }).waitFor({ timeout: 10_000 });
     assert(!(await page.content()).includes(BOT_TOKEN), "Rendered Settings UI must never expose bot token");
+
+    const captainInput = page.getByLabel("Captain Discord User ID");
+    await captainInput.fill("999999999999999999");
+    runtime.bus.publish("config.updated", { kind: "discord" });
+    await new Promise((r) => setTimeout(r, 350));
+    assert.equal(await captainInput.inputValue(), "999999999999999999", "Background SSE refresh must not wipe unsaved form input");
+    await captainInput.fill(CAPTAIN_ID);
+
+    const ctxInput = page.getByLabel("Channel context window");
+    await ctxInput.fill("");
+    assert.equal(await ctxInput.locator("..").getByRole("button", { name: "Save" }).isDisabled(), true, "Empty context window input must disable Save");
+    await ctxInput.fill("15");
+
     await page.screenshot({ path: "artifacts/discord-settings-desktop-dark.png" });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: "artifacts/discord-settings-mobile-dark.png" });

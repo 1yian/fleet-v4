@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
 import type {
   DiscordChannel,
   DiscordGuild,
@@ -52,7 +50,7 @@ export function encodeDiscordEmoji(raw: string): string {
 }
 
 export function buildInviteUrl(applicationId: string): string {
-  return `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(applicationId)}&permissions=${BOT_PERMISSIONS}&scope=bot%20applications.commands`;
+  return `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(applicationId)}&permissions=${BOT_PERMISSIONS}&scope=bot`;
 }
 
 export class DiscordGateway {
@@ -370,17 +368,17 @@ export class DiscordGateway {
     method: string,
     path: string,
     body?: unknown,
-    opts?: { readonly formData?: FormData; readonly retries?: number; readonly auth?: boolean },
+    opts?: { readonly retries?: number; readonly auth?: boolean },
   ): Promise<T> {
     const retries = opts?.retries ?? 4;
     const headers: Record<string, string> = {};
     if (opts?.auth !== false) headers["Authorization"] = `Bot ${this.token}`;
-    if (body !== undefined && !opts?.formData) headers["Content-Type"] = "application/json";
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     for (let attempt = 0; attempt <= retries; attempt++) {
       const response = await fetch(`${this.apiBase}${path}`, {
         method,
         headers,
-        body: opts?.formData ?? (body !== undefined ? JSON.stringify(body) : undefined),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(30_000),
       });
       if (response.status === 429 && attempt < retries) {
@@ -405,15 +403,6 @@ export class DiscordGateway {
 
   sendMessage(channelId: string, payload: Record<string, unknown>): Promise<DiscordMessage> {
     return this.rest<DiscordMessage>("POST", `/channels/${channelId}/messages`, payload);
-  }
-
-  sendMessageWithFiles(channelId: string, payload: Record<string, unknown>, filePaths: readonly string[]): Promise<DiscordMessage> {
-    const form = new FormData();
-    form.append("payload_json", JSON.stringify(payload));
-    filePaths.forEach((filePath, index) => {
-      form.append(`files[${index}]`, new Blob([readFileSync(filePath)]), basename(filePath));
-    });
-    return this.rest<DiscordMessage>("POST", `/channels/${channelId}/messages`, undefined, { formData: form });
   }
 
   editMessage(channelId: string, messageId: string, payload: Record<string, unknown>): Promise<DiscordMessage> {
@@ -441,9 +430,5 @@ export class DiscordGateway {
 
   async respondInteraction(interactionId: string, interactionToken: string, payload: Record<string, unknown>): Promise<void> {
     await this.rest("POST", `/interactions/${interactionId}/${interactionToken}/callback`, payload, { auth: false });
-  }
-
-  async registerCommands(applicationId: string, commands: readonly Record<string, unknown>[]): Promise<void> {
-    await this.rest("PUT", `/applications/${applicationId}/commands`, commands);
   }
 }
