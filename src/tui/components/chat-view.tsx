@@ -16,8 +16,6 @@ export function ChatView(props: {
   readonly messages: readonly ChatMessage[];
   readonly stream: LiveStreamState | null;
   readonly promptFocused: boolean;
-  readonly preview: boolean;
-  readonly connected: boolean;
   readonly serverLabel: string;
   readonly commands: readonly DialogOption[];
   readonly onSendMessage: (text: string) => void;
@@ -163,8 +161,6 @@ export function ChatView(props: {
           theme={theme}
           focused={props.promptFocused}
           streaming={streaming}
-          preview={props.preview}
-          connected={props.connected}
           serverLabel={props.serverLabel}
           commands={props.commands}
           onSubmit={props.onSendMessage}

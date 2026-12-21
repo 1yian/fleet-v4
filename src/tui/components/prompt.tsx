@@ -9,8 +9,6 @@ export function PromptBox(props: {
   readonly theme: FleetTheme;
   readonly focused: boolean;
   readonly streaming: boolean;
-  readonly preview: boolean;
-  readonly connected: boolean;
   readonly serverLabel: string;
   readonly commands: readonly DialogOption[];
   readonly onSubmit: (text: string) => void;
@@ -129,17 +127,6 @@ export function PromptBox(props: {
             }}
             onSubmit={handleSubmit}
           />
-          <Box flexDirection="row" paddingTop={1} gap={2} justifyContent="space-between">
-            <Box flexDirection="row" gap={1}>
-              <Text fg={props.focused ? theme.primary : theme.textMuted} attributes={TextAttributes.BOLD}>
-                First Mate
-              </Text>
-              <Text fg={theme.textMuted}>
-                {props.preview ? "preview mode" : props.connected ? "live" : "reconnecting"}
-              </Text>
-            </Box>
-            <Text fg={theme.textDim}>{options.length ? "↑/↓ pick   tab complete   enter run" : "/ commands   enter send   shift+enter newline"}</Text>
-          </Box>
         </Box>
       </Box>
       <Box height={1} width="100%" border={["left"]} borderColor={accentColor} customBorderChars={PromptLeftCapChars}>

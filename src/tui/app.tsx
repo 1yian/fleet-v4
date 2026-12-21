@@ -587,8 +587,6 @@ export function FleetTuiApp(props: FleetTuiProps) {
             messages={messages}
             stream={stream}
             promptFocused={modal.kind === "none"}
-            preview={props.preview}
-            connected={connected}
             serverLabel={serverLabel}
             commands={commands}
             onSendMessage={(text) => void handleSendMessage(text)}
