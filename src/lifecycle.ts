@@ -19,7 +19,7 @@ export async function createFleetInstance(opts?: {
   readonly pollIntervalMs?: number; readonly wakeCoalesceMs?: number; readonly minWakeGapMs?: number;
   readonly compactTokenThreshold?: number; readonly cacheColdMs?: number; readonly coldCompactMinTokens?: number;
   readonly dreamEveryNTurns?: number; readonly dreamEveryNCards?: number; readonly optchatBudget?: number;
-  readonly staleCardThresholdMs?: number; readonly bashPolicy?: Partial<BashPolicyConfig>; readonly workerToolLeaseMs?: number; readonly beforeStart?: (runtime: FleetRuntime) => void;
+  readonly staleCardThresholdMs?: number; readonly bashPolicy?: Partial<BashPolicyConfig>; readonly mateBashPolicy?: Partial<BashPolicyConfig>; readonly workerToolLeaseMs?: number; readonly beforeStart?: (runtime: FleetRuntime) => void;
 }): Promise<FleetRuntime> {
   const fleetHome = resolveFleetHome(opts?.fleetHome), configStore = new ConfigStore(fleetHome), cfg = configStore.get(), secretStore = new SecretStore(fleetHome), bus = new EventBus();
   const scrubber = new SecretScrubber(secretStore, (e) => bus.publish("security.redacted", { count: e.count, names: e.names }));
@@ -28,7 +28,7 @@ export async function createFleetInstance(opts?: {
   }, (text) => scrubber.scrubText(text));
   const router = await ModelRouter.create(cfg), decisions = new DecisionLayer(router, { jevModelId: cfg.jevModel, jevThreshold: cfg.jevThreshold });
   const dreaming = new DreamingService({ memoryDir: configStore.memoryDir, router, cards, scrubber, bus });
-  const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming, peerDiscovery: opts?.peerDiscovery, pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs, compactTokenThreshold: opts?.compactTokenThreshold, cacheColdMs: opts?.cacheColdMs, coldCompactMinTokens: opts?.coldCompactMinTokens, dreamEveryNTurns: opts?.dreamEveryNTurns, dreamEveryNCards: opts?.dreamEveryNCards, optchatBudget: opts?.optchatBudget, staleCardThresholdMs: opts?.staleCardThresholdMs, bashPolicy: opts?.bashPolicy, workerToolLeaseMs: opts?.workerToolLeaseMs });
+  const runtime = new FleetRuntime({ configStore, secretStore, scrubber, bus, cards, router, decisions, dreaming, peerDiscovery: opts?.peerDiscovery, pollIntervalMs: opts?.pollIntervalMs, wakeCoalesceMs: opts?.wakeCoalesceMs, minWakeGapMs: opts?.minWakeGapMs, compactTokenThreshold: opts?.compactTokenThreshold, cacheColdMs: opts?.cacheColdMs, coldCompactMinTokens: opts?.coldCompactMinTokens, dreamEveryNTurns: opts?.dreamEveryNTurns, dreamEveryNCards: opts?.dreamEveryNCards, optchatBudget: opts?.optchatBudget, staleCardThresholdMs: opts?.staleCardThresholdMs, bashPolicy: opts?.bashPolicy, mateBashPolicy: opts?.mateBashPolicy, workerToolLeaseMs: opts?.workerToolLeaseMs });
   opts?.beforeStart?.(runtime);
   if (opts?.startScheduler !== false) await runtime.start();
   return runtime;

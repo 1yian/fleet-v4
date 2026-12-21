@@ -34,6 +34,7 @@ while [ "$N" -gt 0 ]; do shift; N=$((N - 1)); done
 HTTP_CODE=$(curl --silent --show-error --max-time 120 --output "$TMP_OUT" --write-out "%{http_code}" \\
   -X POST "$API_URL/api/axi" \\
   -H "Authorization: Bearer $TOKEN" \\
+  -H "X-Fleet-Cwd: $(pwd)" \\
   -H "Content-Type: application/x-www-form-urlencoded" "$@" 2>/dev/null) || HTTP_CODE="000"
 if [ -s "$TMP_OUT" ]; then cat "$TMP_OUT"; fi
 case "$HTTP_CODE" in
