@@ -373,7 +373,7 @@ export function OpenUiView(props: OpenUiViewProps) {
 
     if (ctrl.mediaKind === "card" && ctrl.detail) {
       const id = cardKey(ctrl.detail);
-      return <InlineCard theme={theme} card={props.cards.get(id)} label={ctrl.label} open={() => props.onJumpCard(id)} />;
+      return <InlineCard key={key} theme={theme} card={props.cards.get(id)} label={ctrl.label} open={() => props.onJumpCard(id)} />;
     }
 
     if ((ctrl.mediaKind === "image" || ctrl.mediaKind === "video") && blockIdx !== undefined) {
@@ -383,7 +383,7 @@ export function OpenUiView(props: OpenUiViewProps) {
     }
 
     return (
-      <Box border={["left"]} borderColor={isFocused ? theme.primary : theme.warning}
+      <Box key={key} border={["left"]} borderColor={isFocused ? theme.primary : theme.warning}
         customBorderChars={SplitBorderChars} paddingX={2} flexDirection="row" gap={2}
         onMouseUp={() => { if (!annotateMode) props.onOpenWeb?.(); }}>
         <Text fg={theme.warning} flexShrink={0}>Secret</Text>
