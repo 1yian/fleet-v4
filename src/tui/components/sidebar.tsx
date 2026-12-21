@@ -13,9 +13,6 @@ export function Sidebar(props: {
   readonly inbox: readonly CardSnapshot[];
   readonly cards: readonly CardSnapshot[];
   readonly page: MainPage;
-  readonly connected: boolean;
-  readonly preview: boolean;
-  readonly onSelectChat: () => void;
   readonly onSelectInboxCard: (cardId: string) => void;
   readonly onSelectWorkerCard: (cardId: string) => void;
 }) {
@@ -81,41 +78,6 @@ export function Sidebar(props: {
       paddingRight={2}
       flexDirection="column"
     >
-      <Box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingBottom={1}>
-        <Text fg={theme.text} attributes={TextAttributes.BOLD}>
-          Fleet
-        </Text>
-        <Text fg={props.connected ? theme.success : theme.warning}>
-          ● <Span fg={theme.textMuted}>{props.preview ? "preview" : props.connected ? "live" : "offline"}</Span>
-        </Text>
-      </Box>
-
-      <Box
-        flexShrink={0}
-        border={["left"]}
-        borderColor={props.page.kind === "chat" ? theme.primary : "transparent"}
-        customBorderChars={SplitBorderChars}
-        backgroundColor={
-          props.page.kind === "chat" || hoveredId === "__chat__" ? theme.backgroundElement : "transparent"
-        }
-        paddingLeft={1}
-        paddingRight={1}
-        marginBottom={1}
-        flexDirection="row"
-        justifyContent="space-between"
-        onMouseOver={() => setHoveredId("__chat__")}
-        onMouseOut={() => setHoveredId((prev) => (prev === "__chat__" ? null : prev))}
-        onMouseUp={props.onSelectChat}
-      >
-        <Text
-          fg={props.page.kind === "chat" ? theme.text : theme.textMuted}
-          attributes={props.page.kind === "chat" ? TextAttributes.BOLD : undefined}
-        >
-          <Span fg={theme.primary}>▣</Span> First Mate
-        </Text>
-        <Text fg={theme.textDim}>{props.page.kind === "chat" ? "active" : "esc"}</Text>
-      </Box>
-
       <ScrollBox
         flexGrow={1}
         minHeight={0}
@@ -164,9 +126,6 @@ export function Sidebar(props: {
         </Box>
       </ScrollBox>
 
-      <Text fg={theme.textMuted} marginTop={1}>
-        <Span fg={theme.text}>f1</Span> chat   <Span fg={theme.text}>f2</Span> inbox   <Span fg={theme.text}>f3</Span> worker
-      </Text>
     </Box>
   );
 }

@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import type { CardDetailResponse, CardDiffResponse, FleetClient } from "../client.ts";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
+import { Action } from "./action.tsx";
+import { CardMedia } from "./media.tsx";
 import type { CardSnapshot } from "../types.ts";
 import { cardNumber, cardStatusLabel, formatTime, isDecision, truncateText } from "../utils.ts";
 
@@ -134,35 +136,15 @@ export function WorkerCardPage(props: {
         <Box flexDirection="row" justifyContent="space-between" gap={2}>
           <Box flexDirection="row" gap={2} flexGrow={1} minWidth={0}>
             <Text fg={theme.textMuted} onMouseUp={props.onBackToChat} flexShrink={0}>
-              ← First Mate <Span fg={theme.textDim}>esc</Span>
+              ← Chat
             </Text>
             <Text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode="none" truncate flexGrow={1}>
               <Span fg={statusColor}>{cardNumber(card.id)}</Span> {card.title}
             </Text>
           </Box>
           <Box flexDirection="row" gap={1} flexShrink={0}>
-            {isDecision(card) ? (
-              <Box
-                backgroundColor={theme.primary}
-                paddingLeft={1}
-                paddingRight={1}
-                onMouseUp={() => props.onOpenInboxCard(card.id)}
-              >
-                <Text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
-                  enter decide
-                </Text>
-              </Box>
-            ) : null}
-            <Box
-              backgroundColor={theme.backgroundElement}
-              paddingLeft={1}
-              paddingRight={1}
-              onMouseUp={() => props.onOpenWeb(card.id)}
-            >
-              <Text fg={theme.text}>
-                <Span fg={theme.primary}>o</Span> web
-              </Text>
-            </Box>
+            {isDecision(card) && <Action theme={theme} active label="Decide" onClick={() => props.onOpenInboxCard(card.id)} />}
+            <Action theme={theme} label="Open in web ↗" onClick={() => props.onOpenWeb(card.id)} />
           </Box>
         </Box>
 
@@ -172,24 +154,8 @@ export function WorkerCardPage(props: {
             {detail?.card.branchName ? `   ${detail.card.branchName}` : ""}
           </Text>
           <Box flexDirection="row" gap={1} flexShrink={0}>
-            <Box
-              backgroundColor={tab === "overview" ? theme.backgroundElement : "transparent"}
-              paddingLeft={1}
-              paddingRight={1}
-              onMouseUp={() => setTab("overview")}
-            >
-              <Text fg={tab === "overview" ? theme.text : theme.textMuted}>Overview</Text>
-            </Box>
-            <Box
-              backgroundColor={tab === "diff" ? theme.backgroundElement : "transparent"}
-              paddingLeft={1}
-              paddingRight={1}
-              onMouseUp={() => setTab("diff")}
-            >
-              <Text fg={tab === "diff" ? theme.text : theme.textMuted}>
-                <Span fg={theme.primary}>d</Span> Diff
-              </Text>
-            </Box>
+            <Action theme={theme} active={tab === "overview"} label="Overview" onClick={() => setTab("overview")} />
+            <Action theme={theme} active={tab === "diff"} label="Diff" onClick={() => setTab("diff")} />
           </Box>
         </Box>
       </Box>
@@ -279,6 +245,8 @@ export function WorkerCardPage(props: {
               </Box>
             ) : null}
 
+            {detail && <CardMedia theme={theme} files={detail.card.attachments} />}
+
             {visibleEntries.length > 0 ? (
               <Box flexDirection="column" gap={1} marginTop={1}>
                 <Text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
@@ -313,15 +281,6 @@ export function WorkerCardPage(props: {
           </Box>
         )}
       </ScrollBox>
-
-      <Box paddingLeft={3} paddingRight={3} paddingBottom={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
-        <Text fg={theme.textMuted}>
-          <Span fg={theme.text}>d</Span> toggle diff   <Span fg={theme.text}>pgup/pgdn</Span> scroll   <Span fg={theme.text}>esc</Span> back to First Mate
-        </Text>
-        <Text fg={theme.textMuted}>
-          <Span fg={theme.text}>o</Span> web ui
-        </Text>
-      </Box>
     </Box>
   );
 }

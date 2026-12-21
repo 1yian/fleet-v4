@@ -32,8 +32,11 @@ const url = `http://127.0.0.1:${server.port}`;
 const opened = join(home, "opened");
 for (const cmd of ["open", "xdg-open"]) writeFileSync(join(home, cmd), `#!/bin/sh\nprintf %s "$1" > "${opened}"\n`, { mode: 0o755 });
 
-async function session(args: string[], run: (see: (text: string, keys?: string) => Promise<void>, background: () => number | undefined) => Promise<void>) {
-  const rows = 42, cols = 144;
+type See = (text: string, keys?: string) => Promise<void>;
+type Click = (target: string, expected: string, occurrence?: number) => Promise<void>;
+
+async function session(args: string[], run: (tui: { see: See; click: Click; screen: () => string; background: () => number | undefined }) => Promise<void>, cols = 144) {
+  const rows = 42;
   const display = new Terminal({ rows, cols, allowProposedApi: true });
   const screen = () => Array.from({ length: rows }, (_, i) => display.buffer.active.getLine(i)?.translateToString(true).trimEnd()).join("\n");
   let check: (() => void) | undefined;
@@ -54,8 +57,18 @@ async function session(args: string[], run: (see: (text: string, keys?: string) 
       check();
     });
   };
+  const click: Click = async (target, expected, occurrence = 0) => {
+    const lines = screen().split("\n");
+    const y = lines.findIndex(line => line.includes(target) && occurrence-- === 0);
+    assert(y >= 0, `Missing click target ${target}\n${screen()}`);
+    const x = lines[y]!.indexOf(target) + Math.floor(target.length / 2);
+    const pos = `${x + 1};${y + 1}`;
+    proc.terminal!.write(`\x1b[<35;${pos}M`);
+    await Bun.sleep(50);
+    await see(expected, `\x1b[<0;${pos}M\x1b[<0;${pos}m`);
+  };
   try {
-    await run(see, () => display.buffer.active.getLine(0)?.getCell(0)?.getBgColor());
+    await run({ see, click, screen, background: () => display.buffer.active.getLine(0)?.getCell(0)?.getBgColor() });
     proc.terminal!.write("\x11");
     assert.equal(await proc.exited, 0);
   } finally {
@@ -71,17 +84,17 @@ try {
   assert(runtime.cards.claimCard(worker.id));
   const card = runtime.cards.create({
     mate: "firstmate", title: "Review export format", body: "Choose an export format.", state: "held", holder: "captain",
-    cardUi: { uiState: {}, openui: `$format = "csv"
+    cardUi: { uiState: {}, summary: "Choose the file format for the report.", openui: `$format = "csv"
 root = Col([Card([Title("Report export"), Text("Export the current report, including filters.")]), RadioGroup($format, [{label: "CSV file", value: "csv"}, {label: "JSON file", value: "json"}], "Format"), Button("Confirm", @ToAssistant("Save this format"))])` },
   });
-  await session([], async (see, background) => {
+  await session([], async ({ see, background }) => {
     await see(card.title);
     assert.equal(background(), 0x0a0a0a);
     await see("Search themes", "\x14");
     await see("Theme switched to Tokyo Night", "tokyo\r");
     assert.equal(background(), 0x1a1b26);
   });
-  await session(["--preview"], async (see, background) => {
+  await session(["--preview"], async ({ see, background }) => {
     await see(card.title);
     await see("Workers");
     assert.equal(background(), 0x1a1b26);
@@ -125,7 +138,68 @@ root = Col([Card([Title("Report export"), Text("Export the current report, inclu
   await page.close();
   page = undefined;
 
-  await session([], async see => {
+  const logo = runtime.saveCardAttachment(card.id, { name: "logo.png", bytes: await Bun.file(join(import.meta.dir, "../web/public/icon-512.png")).bytes() })!;
+  const tour = runtime.saveCardAttachment(card.id, { name: "tour.mp4", bytes: await Bun.file(join(import.meta.dir, "fixtures/sample-clip.mp4")).bytes() })!;
+  const webm = runtime.saveCardAttachment(card.id, { name: "browser.webm", bytes: await Bun.file(join(import.meta.dir, "fixtures/sample-clip.webm")).bytes() })!;
+  runtime.getChatHistory("firstmate").push({
+    id: "review", mateId: "firstmate", role: "assistant", ts: Date.now(),
+    text: `root = Col([CardEmbed("#${card.id.slice(2)}"), CardEmbed("${worker.id}"), Image("${logo.attachment.url}", "Fleet logo"), Video("${tour.attachment.url}", "Export walkthrough"), Video("${webm.attachment.url}", "Browser preview")])`,
+  });
+  await session(["--preview"], async ({ see, click, screen }) => {
+    await see("Choose the file format for the report.");
+    await see("Use the current filters.");
+    await see("Fleet logo");
+    await see("0:02");
+    await see("Expand");
+    assert.match(screen(), /Review export format +needs you +Open ›/u);
+    assert.match(screen(), /Build CSV download +running +Open ›/u);
+    assert.match(screen().split("Export walkthrough")[0]!, /[▀-▟]{4}/u);
+    assert.doesNotMatch(screen(), /ctrl\+|f1 chat|enter open|127\.0\.0\.1/u);
+    await click("Open in browser", "Browser preview", 2);
+    await click("Hide sidebar", "Show sidebar");
+    await click("Search", "Search commands, inbox, or workers...");
+    await click("Close", "!Search commands, inbox, or workers...");
+    await see("Keep my draft", "Keep my draft");
+    await click("Choose the file format", "needs your decision");
+    await click("Reply", "Reply to First Mate");
+    await click("Cancel", "!Reply to First Mate");
+    await click("Annotate", "Annotate mode");
+    await click("Report export", "Pin #1 on");
+    await see("Check dates", "Check dates");
+    await click("Save", "1 annotation ready");
+    await click("Send pins", "Simulated annotations");
+    await click("Chat", "Keep my draft");
+    await click("Build CSV download", "Overview");
+    await click("Diff", "No live worktree diff");
+    await click("Inbox", "needs your decision");
+    await click("Workers", "Overview");
+    await click("Chat", "Keep my draft");
+    await click("Send", "message simulated locally");
+  });
+  assert.equal(await Bun.file(opened).text(), `${url}${webm.attachment.url}`);
+  await session(["--preview"], async ({ see, click }) => {
+    await see("0:02");
+    await see("Show sidebar");
+    await click("Show sidebar", "Hide sidebar");
+    await click("Expand", "Shrink");
+    await click("Shrink", "!Shrink");
+    await click("▶ Play", "Pause");
+    await click("Pause", "▶ Play");
+    await click("Expand", "Shrink", 1);
+    await click("▶ Play", "Pause");
+    await see("▶ Play");
+  });
+  await session(["--preview"], async ({ see, click }) => {
+    await see("Choose the file format");
+    await click("Sidebar", "Find a card...");
+    await click("Close", "!Find a card...");
+    await click("Open ›", "needs your decision");
+    await see("tour.mp4");
+    await see("0:02");
+    await click("▶ Play", "Pause");
+  }, 72);
+
+  await session([], async ({ see }) => {
     await see(card.title);
     await see("/afk", "/af");
     await see("!Go AFK", "k\r");
@@ -151,7 +225,7 @@ root = Col([Card([Title("Report export"), Text("Export the current report, inclu
   const feedback = runtime.cards.listEntries(card.id).find(e => e.meta?.mode === "iterate");
   assert.match(feedback?.text ?? "", /\[Report export\] Include a timestamp/u);
   assert.equal(runtime.cards.get(card.id)?.holder, "captain");
-  await session(["--card", card.id], async see => {
+  await session(["--card", card.id], async ({ see }) => {
     await see("needs your decision");
     await see("● JSON file", "\x1b[B");
     await see("Submitted decision", "\t\r");
@@ -159,7 +233,7 @@ root = Col([Card([Title("Report export"), Text("Export the current report, inclu
   const decision = runtime.cards.listEntries(card.id).find(e => e.kind === "decision");
   assert.match(decision?.text ?? "", /Save this format\nFormat: JSON file/u);
   assert.equal(runtime.cards.get(card.id)?.holder, "firstmate");
-  console.log("PASS: Real Fleet PTY with theme persistence across quit and relaunch, preview, slash commands, card links, live chat streaming, sidebar updates, annotations and decisions.");
+  console.log("PASS: Fleet PTY mouse navigation, theme and sidebar persistence, card previews, inline and expanded playback, WebM fallback, slash commands, live chat, annotations and decisions.");
 } finally {
   release.resolve();
   await page?.close();

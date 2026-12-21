@@ -92,6 +92,18 @@ export class FleetClient {
     return this.request<BootstrapData>("/api/bootstrap");
   }
 
+  media(src: string) {
+    const url = URL.parse(src, this.apiUrl);
+    if (url && (url.origin === new URL(this.apiUrl).origin || url.origin === new URL(this.webUrl).origin)) {
+      const match = /^\/api\/attachments\/[\w-]+(?:\/([\w-][\w.-]*))?$/u.exec(url.pathname);
+      if (match) {
+        const path = url.pathname + url.search;
+        return { preview: this.apiUrl + path, web: match[1] ? this.webUrl + path : this.webUrl };
+      }
+    }
+    return { preview: null, web: /^https?:\/\//iu.test(src) ? src : null };
+  }
+
   getChat(limit = 28): Promise<ChatResponse> {
     return this.request<ChatResponse>(`/api/chats/firstmate?limit=${limit}`);
   }

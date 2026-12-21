@@ -1,11 +1,16 @@
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { resolveFleetHome } from "../config/home.ts";
+import { Action } from "./components/action.tsx";
 import { Box, Span, Text } from "./elements.ts";
-import { TextAttributes, type KeyEvent } from "@opentui/core";
+import { TextAttributes, type KeyEvent, type VideoRenderable } from "@opentui/core";
 import { useCaptainPresence } from "../ui/useCaptainPresence.ts";
 import { useKeyboard, usePaste, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cardKey } from "../board/cardIds.ts";
 import type { LiveBusEvent, VisualAnnotation } from "../board/types.ts";
 import { FleetClient, isDecisionCard } from "./client.ts";
+import { MediaContext } from "./components/media.tsx";
 import { ChatView } from "./components/chat-view.tsx";
 import { HelpDialog, SelectDialog, type DialogOption } from "./components/dialog.tsx";
 import { InboxCardPage } from "./components/inbox-card-page.tsx";
@@ -26,7 +31,7 @@ export interface FleetTuiProps {
 
 type ModalState =
   | { readonly kind: "none" }
-  | { readonly kind: "palette" }
+  | { readonly kind: "palette" | "sidebar" }
   | { readonly kind: "theme"; readonly preview?: ThemeId }
   | { readonly kind: "help" }
   | { readonly kind: "snooze"; readonly card: DecisionCard };
@@ -45,7 +50,12 @@ export function FleetTuiApp(props: FleetTuiProps) {
   const syntaxStyle = useMemo(() => createSyntaxStyle(theme, renderer.nativeScene), [themeId, renderer]);
 
   const [page, setPage] = useState<MainPage>({ kind: "chat" });
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const playing = useRef<VideoRenderable>(null);
+  useEffect(() => { playing.current?.pause(); }, [page]);
+  const sidebarFlag = join(resolveFleetHome(), "tui-sidebar-collapsed");
+  const [sidebarOpen, setSidebarOpen] = useState(() => !existsSync(sidebarFlag));
+  const narrow = dimensions.width < 96;
+  const showSidebar = !narrow && sidebarOpen;
   const [connected, setConnected] = useState(false);
   const [cards, setCards] = useState<CardSnapshot[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -75,6 +85,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
   const [now, setNow] = useState(Date.now);
   const decisions = useMemo(() => cards.filter(isDecisionCard), [cards]);
   const inboxCards = useMemo(() => decisions.filter(c => !c.snoozeUntil || c.snoozeUntil <= now), [decisions, now]);
+  const cardsById = useMemo(() => new Map(cards.map(card => [card.id, card])), [cards]);
   const workers = useMemo(() => cards.filter(c => !isDecisionCard(c)), [cards]);
   const runningCards = useMemo(() => workers.filter(c => c.state === "running"), [workers]);
 
@@ -294,6 +305,29 @@ export function FleetTuiApp(props: FleetTuiProps) {
     if (first) setPage({ kind: "inbox", cardId: first.id });
   }, [inboxCards, page, showToast]);
 
+  const openWorker = () => {
+    const first = runningCards[0] ?? workers[0];
+    if (first) setPage({ kind: "worker", cardId: first.id });
+    else showToast("No workers yet");
+  };
+
+  const toggleSidebar = () => {
+    if (narrow) {
+      setModal({ kind: modal.kind === "sidebar" ? "none" : "sidebar" });
+      return;
+    }
+    setSidebarOpen(!sidebarOpen);
+    setModal({ kind: "none" });
+    try {
+      if (sidebarOpen) {
+        mkdirSync(resolveFleetHome(), { recursive: true });
+        writeFileSync(sidebarFlag, "");
+      } else rmSync(sidebarFlag, { force: true });
+    } catch {
+      showToast("Could not save sidebar preference", "warning");
+    }
+  };
+
   useKeyboard((key: KeyEvent) => {
     input();
     if (key.ctrl && (key.name === "c" || key.name === "q")) {
@@ -310,7 +344,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
 
     if (key.ctrl && key.name === "b") {
       key.preventDefault();
-      setSidebarOpen((prev) => !prev);
+      toggleSidebar();
       return;
     }
 
@@ -334,8 +368,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
     }
     if (key.name === "f3") {
       key.preventDefault();
-      const firstWorker = runningCards[0] ?? workers[0];
-      if (firstWorker) setPage({ kind: "worker", cardId: firstWorker.id });
+      openWorker();
       return;
     }
 
@@ -352,7 +385,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
   };
   const commands: DialogOption[] = [
     {
-      id: "inbox", title: "/inbox", description: "Open the next decision", shortcut: "f2",
+      id: "inbox", title: "/inbox", description: "Open the next decision",
       onSelect: () => { setModal({ kind: "none" }); cycleInboxCard(); },
     },
     {
@@ -365,11 +398,11 @@ export function FleetTuiApp(props: FleetTuiProps) {
       },
     },
     {
-      id: "theme", title: "/theme", description: "Switch theme", shortcut: "ctrl+t",
+      id: "theme", title: "/theme", description: "Switch theme",
       onSelect: () => setModal({ kind: "theme" }),
     },
     {
-      id: "web", title: "/web", description: "Open Fleet Web UI", shortcut: page.kind === "chat" ? undefined : "o",
+      id: "web", title: "/web", description: "Open Fleet Web UI",
       onSelect: () => {
         setModal({ kind: "none" });
         handleOpenWeb(page.kind === "chat" ? undefined : page.cardId);
@@ -386,7 +419,6 @@ export function FleetTuiApp(props: FleetTuiProps) {
         category: "Main",
         title: "First Mate Chat",
         description: "Return to conversation & prompt",
-        shortcut: "esc",
         current: page.kind === "chat",
         onSelect: () => {
           setPage({ kind: "chat" });
@@ -423,16 +455,14 @@ export function FleetTuiApp(props: FleetTuiProps) {
       });
     }
 
+    if (modal.kind === "sidebar") return items;
+
     items.push(
       {
         id: "toggle-sidebar",
         category: "View",
-        title: sidebarOpen ? "Hide sidebar" : "Show sidebar",
-        shortcut: "ctrl+b",
-        onSelect: () => {
-          setSidebarOpen((v) => !v);
-          setModal({ kind: "none" });
-        },
+        title: showSidebar ? "Hide sidebar" : "Show sidebar",
+        onSelect: toggleSidebar,
       },
       ...commands.filter(c => page.kind === "chat" || c.id !== "annotate").map(c => ({ ...c, category: "Actions" })),
       {
@@ -449,14 +479,12 @@ export function FleetTuiApp(props: FleetTuiProps) {
         id: "help",
         category: "Help",
         title: "Keyboard shortcuts",
-        shortcut: "?",
         onSelect: () => setModal({ kind: "help" }),
       },
       {
         id: "quit",
         category: "System",
         title: "Quit Fleet TUI",
-        shortcut: "ctrl+q",
         onSelect: () => props.onExit(),
       },
     );
@@ -491,8 +519,8 @@ export function FleetTuiApp(props: FleetTuiProps) {
   const activeWorkerCard =
     page.kind === "worker" ? cards.find((c) => c.id === page.cardId) ?? null : null;
 
-  const showSidebar = sidebarOpen && dimensions.width >= 96;
-  const serverLabel = client.apiUrl.replace(/^https?:\/\//u, "");
+  const chat = () => setPage({ kind: "chat" });
+  const jump = (id: string) => cardsById.has(cardKey(id)) ? openCardById(id, cards) : handleOpenWeb(cardKey(id));
 
   return (
     <Box
@@ -518,108 +546,89 @@ export function FleetTuiApp(props: FleetTuiProps) {
         justifyContent="space-between"
         alignItems="center"
       >
-        <Box flexDirection="row" gap={1} alignItems="center" flexGrow={1} minWidth={0}>
-          <Text
-            fg={theme.text}
-            attributes={TextAttributes.BOLD}
-            onMouseUp={() => setPage({ kind: "chat" })}
-            flexShrink={0}
-          >
-            fleet
-          </Text>
-          {page.kind === "chat" ? (
-            <Text fg={theme.textMuted} flexShrink={0}>
-              / First Mate
-            </Text>
-          ) : (
-            <Text fg={theme.textMuted} wrapMode="none" truncate flexGrow={1}>
-              /{" "}
-              <Span fg={page.kind === "inbox" ? theme.primary : theme.secondary}>
-                {cardNumber(page.cardId)}
-              </Span>{" "}
-              {truncateText(activeInboxCard?.title ?? activeWorkerCard?.title ?? "", 48)}
+        <Box flexDirection="row" gap={narrow ? 0 : 1} alignItems="center">
+          {!narrow && <Text fg={theme.text} attributes={TextAttributes.BOLD} onMouseUp={chat} marginRight={2}>fleet</Text>}
+          <Action theme={theme} quiet active={page.kind === "chat"} label="Chat" onClick={chat} />
+          <Action theme={theme} quiet active={page.kind === "inbox"} label={narrow ? "Inbox" : `Inbox ${inboxCards.length}`} onClick={cycleInboxCard} />
+          <Action theme={theme} quiet active={page.kind === "worker"} label={narrow ? "Workers" : `Workers ${runningCards.length}`} onClick={openWorker} />
+        </Box>
+        <Box flexDirection="row" gap={1} alignItems="center">
+          {error ? <Text fg={theme.error}>AFK error</Text> : afk ? <Text fg={theme.warning}>AFK</Text> : null}
+          <Action theme={theme} label="Search" onClick={() => setModal({ kind: "palette" })} />
+          <Action theme={theme} label={narrow ? "Sidebar" : showSidebar ? "Hide sidebar ›" : "‹ Show sidebar"} onClick={toggleSidebar} />
+          {(!narrow || !connected || props.preview) && (
+            <Text fg={connected ? theme.success : theme.warning}>
+              ● <Span fg={theme.textMuted}>{props.preview ? "preview" : connected ? "live" : "offline"}</Span>
             </Text>
           )}
         </Box>
-
-        <Box flexDirection="row" gap={2} alignItems="center" flexShrink={0}>
-          {error ? <Text fg={theme.error}>AFK update failed</Text> : afk ? <Text fg={theme.warning}>AFK</Text> : null}
-          <Text fg={theme.textMuted} onMouseUp={() => setModal({ kind: "theme" })}>
-            {theme.name.toLowerCase()}
-          </Text>
-          <Text fg={connected ? theme.success : theme.warning}>
-            ● <Span fg={theme.textMuted}>{props.preview ? "preview" : connected ? "live" : "offline"}</Span>
-          </Text>
-          <Text fg={theme.textMuted} onMouseUp={() => setModal({ kind: "palette" })}>
-            <Span fg={theme.text}>ctrl+p</Span>
-          </Text>
-        </Box>
       </Box>
 
-      <Box flexGrow={1} minHeight={0} minWidth={0} flexDirection="row">
-        {page.kind === "inbox" && activeInboxCard ? (
-          <InboxCardPage
-            theme={theme}
-            syntaxStyle={syntaxStyle}
-            key={`${activeInboxCard.id}:${activeInboxCard.cardUi?.promptId ?? ""}`}
-            card={activeInboxCard}
-            initialAnnotate={page.annotate}
-            active={modal.kind === "none"}
-            onBackToChat={() => setPage({ kind: "chat" })}
-            onSubmitDecision={(card, reply, uiState, annotations, mode) =>
-              void handleSubmitDecision(card, reply, uiState, annotations, mode)
-            }
-            onOpenWeb={(id) => handleOpenWeb(id)}
-            onSnooze={(card) => setModal({ kind: "snooze", card })}
-            onOpenWorkerCard={(cardId) => openCardById(cardId, cards)}
-            onEditingChange={setCardEditing}
-          />
-        ) : page.kind === "worker" && activeWorkerCard ? (
-          <WorkerCardPage
-            theme={theme}
-            syntaxStyle={syntaxStyle}
-            client={client}
-            key={activeWorkerCard.id}
-            card={activeWorkerCard}
-            active={modal.kind === "none"}
-            onBackToChat={() => setPage({ kind: "chat" })}
-            onOpenInboxCard={(cardId) => setPage({ kind: "inbox", cardId })}
-            onOpenWeb={(id) => handleOpenWeb(id)}
-          />
-        ) : (
+      <MediaContext.Provider value={{ client, playing }}>
+        <Box flexGrow={1} minHeight={0} minWidth={0} flexDirection="row">
           <ChatView
             theme={theme}
             syntaxStyle={syntaxStyle}
+            visible={page.kind === "chat"}
             messages={messages}
             stream={stream}
-            promptFocused={modal.kind === "none"}
-            serverLabel={serverLabel}
+            promptFocused={page.kind === "chat" && modal.kind === "none"}
+            cards={cardsById}
+            onJumpCard={jump}
+            onOpenWeb={handleOpenWeb}
             commands={commands}
-            onSendMessage={(text) => void handleSendMessage(text)}
+            onSendMessage={text => void handleSendMessage(text)}
             onInterrupt={() => void handleInterrupt()}
-            onOpenPalette={() => setModal({ kind: "palette" })}
           />
-        )}
+          {page.kind === "inbox" && activeInboxCard ? (
+            <InboxCardPage
+              theme={theme}
+              syntaxStyle={syntaxStyle}
+              key={`${activeInboxCard.id}:${activeInboxCard.cardUi?.promptId ?? ""}`}
+              card={activeInboxCard}
+              initialAnnotate={page.annotate}
+              active={modal.kind === "none"}
+              onBackToChat={() => setPage({ kind: "chat" })}
+              onSubmitDecision={(card, reply, uiState, annotations, mode) =>
+                void handleSubmitDecision(card, reply, uiState, annotations, mode)
+              }
+              onOpenWeb={(id) => handleOpenWeb(id)}
+              onSnooze={(card) => setModal({ kind: "snooze", card })}
+              cards={cardsById}
+              onJumpCard={jump}
+              onEditingChange={setCardEditing}
+            />
+          ) : page.kind === "worker" && activeWorkerCard ? (
+            <WorkerCardPage
+              theme={theme}
+              syntaxStyle={syntaxStyle}
+              client={client}
+              key={activeWorkerCard.id}
+              card={activeWorkerCard}
+              active={modal.kind === "none"}
+              onBackToChat={() => setPage({ kind: "chat" })}
+              onOpenInboxCard={(cardId) => setPage({ kind: "inbox", cardId })}
+              onOpenWeb={(id) => handleOpenWeb(id)}
+            />
+          ) : null}
 
-        {showSidebar ? (
-          <Sidebar
-            theme={theme}
-            cards={workers}
-            inbox={inboxCards}
-            page={page}
-            connected={connected}
-            preview={props.preview}
-            onSelectChat={() => setPage({ kind: "chat" })}
-            onSelectInboxCard={(cardId) => setPage({ kind: "inbox", cardId })}
-            onSelectWorkerCard={(cardId) => setPage({ kind: "worker", cardId })}
-          />
-        ) : null}
-      </Box>
+          {showSidebar ? (
+            <Sidebar
+              theme={theme}
+              cards={workers}
+              inbox={inboxCards}
+              page={page}
+              onSelectInboxCard={(cardId) => setPage({ kind: "inbox", cardId })}
+              onSelectWorkerCard={(cardId) => setPage({ kind: "worker", cardId })}
+            />
+          ) : null}
+        </Box>
+      </MediaContext.Provider>
 
-      {modal.kind === "palette" ? (
+      {modal.kind === "palette" || modal.kind === "sidebar" ? (
         <SelectDialog
-          title="Commands"
-          placeholder="Search commands, inbox, or workers..."
+          title={modal.kind === "sidebar" ? "Sidebar" : "Search"}
+          placeholder={modal.kind === "sidebar" ? "Find a card..." : "Search commands, inbox, or workers..."}
           options={paletteOptions()}
           theme={theme}
           width={dimensions.width}

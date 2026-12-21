@@ -1,29 +1,21 @@
-import { Box, Span, Text, TextArea } from "../elements.ts";
+import { Action } from "./action.tsx";
+import { Box, Text, TextArea } from "../elements.ts";
 import { TextAttributes, type KeyEvent, type TextareaRenderable } from "@opentui/core";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { DialogOption } from "./dialog.tsx";
 import type { FleetTheme } from "../theme.ts";
-import { OPENCODE_BLOCK_FRAMES, PromptBottomHalfChars, PromptLeftCapChars, SplitBorderChars } from "../theme.ts";
+import { PromptBottomHalfChars, PromptLeftCapChars, SplitBorderChars } from "../theme.ts";
 
 export function PromptBox(props: {
   readonly theme: FleetTheme;
   readonly focused: boolean;
   readonly streaming: boolean;
-  readonly serverLabel: string;
   readonly commands: readonly DialogOption[];
   readonly onSubmit: (text: string) => void;
   readonly onInterrupt: () => void;
-  readonly onOpenPalette: () => void;
 }) {
   const inputRef = useRef<TextareaRenderable | null>(null);
-  const [frame, setFrame] = useState(0);
   const { theme } = props;
-
-  useEffect(() => {
-    if (!props.streaming) return;
-    const timer = setInterval(() => setFrame((n) => (n + 1) % OPENCODE_BLOCK_FRAMES.length), 65);
-    return () => clearInterval(timer);
-  }, [props.streaming]);
 
   const accentColor = props.streaming ? theme.warning : props.focused ? theme.primary : theme.border;
 
@@ -80,11 +72,14 @@ export function PromptBox(props: {
           paddingRight={2}
           paddingTop={1}
           backgroundColor={theme.backgroundPanel}
-          flexDirection="column"
+          flexDirection="row"
+          gap={1}
+          alignItems="flex-end"
         >
           <TextArea
             ref={inputRef}
-            width="100%"
+            flexGrow={1}
+            minWidth={0}
             minHeight={1}
             maxHeight={6}
             focused={props.focused}
@@ -127,6 +122,8 @@ export function PromptBox(props: {
             }}
             onSubmit={handleSubmit}
           />
+          {props.streaming && <Action theme={theme} label="Stop" onClick={props.onInterrupt} />}
+          <Action theme={theme} active label={options.length ? "Run" : "Send"} onClick={handleSubmit} />
         </Box>
       </Box>
       <Box height={1} width="100%" border={["left"]} borderColor={accentColor} customBorderChars={PromptLeftCapChars}>
@@ -137,28 +134,6 @@ export function PromptBox(props: {
           borderColor={theme.backgroundPanel}
           customBorderChars={PromptBottomHalfChars}
         />
-      </Box>
-      <Box width="100%" flexDirection="row" justifyContent="space-between" gap={2} paddingLeft={1} paddingRight={1}>
-        {props.streaming ? (
-          <Box flexDirection="row" gap={1}>
-            <Text fg={theme.primary}>{OPENCODE_BLOCK_FRAMES[frame]}</Text>
-            <Text fg={theme.text} onMouseUp={props.onInterrupt}>
-              esc <Span fg={theme.textMuted}>interrupt</Span>
-            </Text>
-          </Box>
-        ) : (
-          <Text fg={theme.textMuted} wrapMode="none" truncate>
-            {props.serverLabel}
-          </Text>
-        )}
-        <Box flexDirection="row" gap={2} flexShrink={0}>
-          <Text fg={theme.textMuted} onMouseUp={props.onOpenPalette}>
-            <Span fg={theme.text}>ctrl+p</Span> jump
-          </Text>
-          <Text fg={theme.textMuted}>
-            <Span fg={theme.text}>ctrl+b</Span> sidebar
-          </Text>
-        </Box>
       </Box>
     </Box>
   );

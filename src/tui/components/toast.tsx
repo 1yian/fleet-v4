@@ -31,7 +31,7 @@ export function ToastOverlay(props: {
     <Box
       position="absolute"
       zIndex={2600}
-      bottom={2}
+      bottom={4}
       right={2}
       maxWidth={Math.max(28, Math.min(56, props.maxWidth - 6))}
       border={["left", "right"]}
