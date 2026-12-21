@@ -12,6 +12,12 @@ bun run dev        # starts Fleet server + Web App at http://127.0.0.1:4100
 
 The board opens without waiting for health checks. In **Settings > General > Health & Readiness**, choose **Re-check** to run a fresh check. While a check is pending or unavailable, any previous warnings remain visible as last known observations, not current results.
 
+## Terminal UI
+
+With Fleet running, open another terminal and run `fleet tui` (or `bun src/cli.ts tui` from a checkout). It connects to `$FLEET_API_URL` or the local daemon. Use `--url` for another server, `--web-url` for a separate browser address, or `--preview` to read live data while simulating sends and decisions locally. Without `--preview`, actions are live.
+
+Type `/` to complete `/inbox`, `/annotate`, `/theme` or `/web`. Use Ctrl+P to jump to a card, Ctrl+B to hide the sidebar and Esc to return to First Mate. On a decision, Tab cycles controls, arrows change a choice and Enter activates it. Press `a` to annotate, choose a block with the arrows, press Enter to write a pin, then Ctrl+S to send feedback without approving. Press `o` for the exact card in the web app, including video, images and forms that require a browser. Press Ctrl+Q to quit.
+
 ## First Mate chat activity
 
 Open the activity row to see Thinking and tool steps as they happen, whether First Mate is answering you or handling a wake such as a browser handback, a worker update, or a scheduled check. The row can be labeled **Working**, **Thinking**, or with the running tool's label. Expand a tool step to inspect its details.

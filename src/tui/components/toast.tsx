@@ -1,3 +1,4 @@
+import { Box, Text } from "../elements.ts";
 import { TextAttributes } from "@opentui/core";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars } from "../theme.ts";
@@ -27,7 +28,7 @@ export function ToastOverlay(props: {
           : theme.primary;
 
   return (
-    <box
+    <Box
       position="absolute"
       zIndex={2600}
       bottom={2}
@@ -38,7 +39,7 @@ export function ToastOverlay(props: {
       customBorderChars={SplitBorderChars}
       onMouseUp={props.onDismiss}
     >
-      <box
+      <Box
         width="100%"
         paddingLeft={2}
         paddingRight={2}
@@ -48,17 +49,17 @@ export function ToastOverlay(props: {
         flexDirection="column"
       >
         {toast.title ? (
-          <box flexDirection="row" justifyContent="space-between" gap={2}>
-            <text fg={theme.text} attributes={TextAttributes.BOLD}>
+          <Box flexDirection="row" justifyContent="space-between" gap={2}>
+            <Text fg={theme.text} attributes={TextAttributes.BOLD}>
               {toast.title}
-            </text>
-            <text fg={theme.textMuted}>x</text>
-          </box>
+            </Text>
+            <Text fg={theme.textMuted}>x</Text>
+          </Box>
         ) : null}
-        <text fg={toast.title ? theme.textMuted : theme.text} wrapMode="word">
+        <Text fg={toast.title ? theme.textMuted : theme.text} wrapMode="word">
           {toast.message}
-        </text>
-      </box>
-    </box>
+        </Text>
+      </Box>
+    </Box>
   );
 }

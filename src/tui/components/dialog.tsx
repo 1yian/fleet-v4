@@ -1,6 +1,7 @@
-import { RGBA, TextAttributes, type KeyEvent } from "@opentui/core";
+import { Box, Input, ScrollBox, Span, Text } from "../elements.ts";
+import { RGBA, TextAttributes, type KeyEvent, type ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FleetTheme } from "../theme.ts";
 
 export interface DialogOption {
@@ -40,6 +41,9 @@ export function SelectDialog(props: {
 
   const safeIdx = filtered.length === 0 ? 0 : Math.min(selectedIdx, filtered.length - 1);
 
+  const list = useRef<ScrollBoxRenderable | null>(null);
+  useEffect(() => { list.current?.scrollChildIntoView(`option-${safeIdx}`); }, [safeIdx, query]);
+
   const move = (delta: number) => {
     if (filtered.length === 0) return;
     const next = (safeIdx + delta + filtered.length) % filtered.length;
@@ -58,7 +62,7 @@ export function SelectDialog(props: {
       move(1);
       return;
     }
-    if (key.name === "up" || (key.ctrl && key.name === "p")) {
+    if (key.name === "up") {
       key.preventDefault();
       move(-1);
       return;
@@ -77,7 +81,7 @@ export function SelectDialog(props: {
   let lastCategory: string | undefined;
 
   return (
-    <box
+    <Box
       position="absolute"
       zIndex={3000}
       left={0}
@@ -89,7 +93,7 @@ export function SelectDialog(props: {
       backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
       onMouseUp={props.onClose}
     >
-      <box
+      <Box
         width={dialogW}
         backgroundColor={theme.backgroundPanel}
         paddingTop={1}
@@ -97,17 +101,17 @@ export function SelectDialog(props: {
         flexDirection="column"
         onMouseUp={(e: { stopPropagation(): void }) => e.stopPropagation()}
       >
-        <box flexDirection="row" justifyContent="space-between" paddingLeft={3} paddingRight={3}>
-          <text fg={theme.text} attributes={TextAttributes.BOLD}>
+        <Box flexDirection="row" justifyContent="space-between" paddingLeft={3} paddingRight={3}>
+          <Text fg={theme.text} attributes={TextAttributes.BOLD}>
             {props.title}
-          </text>
-          <text fg={theme.textMuted} onMouseUp={props.onClose}>
+          </Text>
+          <Text fg={theme.textMuted} onMouseUp={props.onClose}>
             esc
-          </text>
-        </box>
+          </Text>
+        </Box>
 
-        <box paddingLeft={3} paddingRight={3} paddingTop={1} paddingBottom={1}>
-          <input
+        <Box paddingLeft={3} paddingRight={3} paddingTop={1} paddingBottom={1}>
+          <Input
             width="100%"
             value={query}
             focused
@@ -122,29 +126,29 @@ export function SelectDialog(props: {
               setSelectedIdx(0);
             }}
           />
-        </box>
+        </Box>
 
-        <scrollbox maxHeight={listHeight} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: false }}>
-          <box flexDirection="column" paddingLeft={1} paddingRight={1}>
+        <ScrollBox ref={list} maxHeight={listHeight} horizontalScrollbarOptions={{ visible: false }} verticalScrollbarOptions={{ visible: false }}>
+          <Box flexDirection="column" paddingLeft={1} paddingRight={1}>
             {filtered.length === 0 ? (
-              <box paddingLeft={2} paddingRight={2}>
-                <text fg={theme.textMuted}>No results found</text>
-              </box>
+              <Box paddingLeft={2} paddingRight={2}>
+                <Text fg={theme.textMuted}>No results found</Text>
+              </Box>
             ) : null}
             {filtered.map((opt, i) => {
               const showCategory = opt.category && opt.category !== lastCategory;
               lastCategory = opt.category;
               const active = i === safeIdx;
               return (
-                <box key={opt.id} flexDirection="column">
+                <Box id={`option-${i}`} key={opt.id} flexDirection="column">
                   {showCategory ? (
-                    <box paddingTop={i === 0 ? 0 : 1} paddingLeft={2}>
-                      <text fg={theme.primary} attributes={TextAttributes.BOLD}>
+                    <Box paddingTop={i === 0 ? 0 : 1} paddingLeft={2}>
+                      <Text fg={theme.primary} attributes={TextAttributes.BOLD}>
                         {opt.category}
-                      </text>
-                    </box>
+                      </Text>
+                    </Box>
                   ) : null}
-                  <box
+                  <Box
                     flexDirection="row"
                     justifyContent="space-between"
                     gap={2}
@@ -157,8 +161,8 @@ export function SelectDialog(props: {
                     }}
                     onMouseUp={() => opt.onSelect()}
                   >
-                    <box flexDirection="row" gap={1} flexGrow={1} minWidth={0}>
-                      <text
+                    <Box flexDirection="row" gap={1} flexGrow={1} minWidth={0}>
+                      <Text
                         fg={active ? theme.primaryText : opt.current ? theme.primary : theme.text}
                         attributes={active ? TextAttributes.BOLD : undefined}
                         wrapMode="none"
@@ -166,40 +170,40 @@ export function SelectDialog(props: {
                       >
                         {opt.current ? "● " : ""}
                         {opt.title}
-                      </text>
+                      </Text>
                       {opt.description ? (
-                        <text
+                        <Text
                           fg={active ? theme.primaryText : theme.textMuted}
                           wrapMode="none"
                           truncate
                           flexShrink={1}
                         >
                           {opt.description}
-                        </text>
+                        </Text>
                       ) : null}
-                    </box>
+                    </Box>
                     {opt.shortcut ? (
-                      <text fg={active ? theme.primaryText : theme.textMuted} flexShrink={0}>
+                      <Text fg={active ? theme.primaryText : theme.textMuted} flexShrink={0}>
                         {opt.shortcut}
-                      </text>
+                      </Text>
                     ) : null}
-                  </box>
-                </box>
+                  </Box>
+                </Box>
               );
             })}
-          </box>
-        </scrollbox>
+          </Box>
+        </ScrollBox>
 
-        <box flexDirection="row" justifyContent="space-between" paddingLeft={3} paddingRight={3} paddingTop={1}>
-          <text fg={theme.textMuted}>
-            <span fg={theme.text}>↑/↓</span> navigate   <span fg={theme.text}>enter</span> select
-          </text>
-          <text fg={theme.textMuted}>
-            <span fg={theme.text}>esc</span> close
-          </text>
-        </box>
-      </box>
-    </box>
+        <Box flexDirection="row" justifyContent="space-between" paddingLeft={3} paddingRight={3} paddingTop={1}>
+          <Text fg={theme.textMuted}>
+            <Span fg={theme.text}>↑/↓</Span> navigate   <Span fg={theme.text}>enter</Span> select
+          </Text>
+          <Text fg={theme.textMuted}>
+            <Span fg={theme.text}>esc</Span> close
+          </Text>
+        </Box>
+      </Box>
+    </Box>
   );
 }
 
@@ -222,7 +226,8 @@ export function HelpDialog(props: {
 
   const rows: ReadonlyArray<readonly [string, string]> = [
     ["ctrl+p / ctrl+k", "Open command & card palette"],
-    ["ctrl+i", "Open next Inbox decision card"],
+    ["/", "Autocomplete prompt commands"],
+    ["f1 / f2 / f3", "First Mate / next Inbox item / worker"],
     ["esc", "Return from card page to First Mate chat"],
     ["ctrl+b", "Toggle right Fleet sidebar"],
     ["ctrl+t", "Switch color theme"],
@@ -238,7 +243,7 @@ export function HelpDialog(props: {
   ];
 
   return (
-    <box
+    <Box
       position="absolute"
       zIndex={3000}
       left={0}
@@ -250,7 +255,7 @@ export function HelpDialog(props: {
       backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
       onMouseUp={props.onClose}
     >
-      <box
+      <Box
         width={dialogW}
         backgroundColor={theme.backgroundPanel}
         paddingTop={1}
@@ -261,27 +266,27 @@ export function HelpDialog(props: {
         gap={1}
         onMouseUp={(e: { stopPropagation(): void }) => e.stopPropagation()}
       >
-        <box flexDirection="row" justifyContent="space-between">
-          <text fg={theme.text} attributes={TextAttributes.BOLD}>
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text fg={theme.text} attributes={TextAttributes.BOLD}>
             Keyboard shortcuts
-          </text>
-          <text fg={theme.textMuted} onMouseUp={props.onClose}>
+          </Text>
+          <Text fg={theme.textMuted} onMouseUp={props.onClose}>
             esc
-          </text>
-        </box>
-        <box flexDirection="column">
+          </Text>
+        </Box>
+        <Box flexDirection="column">
           {rows.map(([keys, desc]) => (
-            <box key={keys} flexDirection="row" gap={2}>
-              <text fg={theme.primary} width={18} flexShrink={0}>
+            <Box key={keys} flexDirection="row" gap={2}>
+              <Text fg={theme.primary} width={18} flexShrink={0}>
                 {keys}
-              </text>
-              <text fg={theme.text} flexGrow={1}>
+              </Text>
+              <Text fg={theme.text} flexGrow={1}>
                 {desc}
-              </text>
-            </box>
+              </Text>
+            </Box>
           ))}
-        </box>
-      </box>
-    </box>
+        </Box>
+      </Box>
+    </Box>
   );
 }

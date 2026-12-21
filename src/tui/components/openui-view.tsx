@@ -1,9 +1,10 @@
+import { Box, Code, Diff, Input, Markdown, Span, Text } from "../elements.ts";
 import { TextAttributes, type SyntaxStyle } from "@opentui/core";
 import type { ElementNode } from "@openuidev/lang-core";
 import type React from "react";
 import { displayCardRefs } from "../../board/cardIds.ts";
 import type { VisualAnnotation } from "../../board/types.ts";
-import type { AnnotatableBlock, OpenUiControl, ParsedOpenUi } from "../openui-parse.ts";
+import type { AnnotatableBlock, OpenUiControl, ParsedOpenUi, PinnedNote } from "../openui-parse.ts";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
 
@@ -21,7 +22,7 @@ export interface OpenUiViewProps {
   readonly surfaceBg?: string;
   readonly annotateMode?: boolean;
   readonly activeBlockIndex?: number;
-  readonly annotations?: readonly VisualAnnotation[];
+  readonly annotations?: readonly PinnedNote[];
   readonly onSelectBlock?: (index: number, openEditor: boolean) => void;
   readonly onFocusControl?: (index: number) => void;
   readonly onChangeField?: (name: string, value: unknown) => void;
@@ -46,7 +47,7 @@ export function OpenUiView(props: OpenUiViewProps) {
     const out: Array<{ readonly num: number; readonly pin: VisualAnnotation }> = [];
     for (let i = 0; i < annotations.length; i += 1) {
       const pin = annotations[i];
-      if (pin && pin.selector === block.selector) out.push({ num: i + 1, pin });
+      if (pin && pin.blockId === block.id) out.push({ num: i + 1, pin: pin.pin });
     }
     return out;
   };
@@ -54,9 +55,9 @@ export function OpenUiView(props: OpenUiViewProps) {
   const renderPinNotes = (pins: ReadonlyArray<{ readonly num: number; readonly pin: VisualAnnotation }>, key: string) => {
     if (pins.length === 0) return null;
     return (
-      <box key={`${key}-pins`} flexDirection="column" gap={0} marginTop={0}>
+      <Box key={`${key}-pins`} flexDirection="column" gap={0} marginTop={0}>
         {pins.map(({ num, pin }) => (
-          <box
+          <Box
             key={`${key}-pin-${pin.id}`}
             flexDirection="row"
             gap={1}
@@ -64,26 +65,26 @@ export function OpenUiView(props: OpenUiViewProps) {
             paddingLeft={1}
             paddingRight={1}
           >
-            <box backgroundColor={theme.primary} paddingLeft={1} paddingRight={1} flexShrink={0}>
-              <text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
+            <Box backgroundColor={theme.primary} paddingLeft={1} paddingRight={1} flexShrink={0}>
+              <Text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
                 {num}
-              </text>
-            </box>
-            <text fg={theme.text} wrapMode="word" flexGrow={1}>
+              </Text>
+            </Box>
+            <Text fg={theme.text} wrapMode="word" flexGrow={1}>
               {pin.comment}
-            </text>
-          </box>
+            </Text>
+          </Box>
         ))}
-      </box>
+      </Box>
     );
   };
 
   if (!parsed.root) {
     if (!parsed.fallbackText) {
-      return <text fg={theme.textMuted}>No content.</text>;
+      return <Text fg={theme.textMuted}>No content.</Text>;
     }
     return (
-      <markdown
+      <Markdown
         syntaxStyle={syntaxStyle}
         content={parsed.fallbackText}
         conceal
@@ -134,9 +135,10 @@ export function OpenUiView(props: OpenUiViewProps) {
     }
 
     return (
-      <box
+      <Box
         key={key}
         width="100%"
+        id={`block-${blockIdx}`}
         border={borderColor ? ["left"] : undefined}
         borderColor={borderColor}
         customBorderChars={borderColor ? SplitBorderChars : undefined}
@@ -157,16 +159,16 @@ export function OpenUiView(props: OpenUiViewProps) {
         }}
       >
         {targeted ? (
-          <box flexDirection="row" justifyContent="space-between">
-            <text fg={theme.primary} attributes={TextAttributes.BOLD}>
+          <Box flexDirection="row" justifyContent="space-between">
+            <Text fg={theme.primary} attributes={TextAttributes.BOLD}>
               ● {block?.targetLabel ?? "Block"}
-            </text>
-            <text fg={theme.primary}>enter pin note</text>
-          </box>
+            </Text>
+            <Text fg={theme.primary}>enter pin note</Text>
+          </Box>
         ) : null}
         {inner}
         {renderPinNotes(pins, key)}
-      </box>
+      </Box>
     );
   };
 
@@ -176,17 +178,17 @@ export function OpenUiView(props: OpenUiViewProps) {
     if (ctrl.kind === "radio" || ctrl.kind === "select") {
       const current = String(formState[ctrl.name] ?? "");
       const body = (
-        <box flexDirection="column" gap={0}>
+        <Box flexDirection="column" gap={0}>
           {ctrl.label ? (
-            <text fg={isFocused ? theme.primary : theme.textMuted} attributes={TextAttributes.BOLD}>
+            <Text fg={isFocused ? theme.primary : theme.textMuted} attributes={TextAttributes.BOLD}>
               {ctrl.label}
-            </text>
+            </Text>
           ) : null}
           {ctrl.items.map((item, i) => {
             const selected = item.value === current;
             const activeRow = isFocused && selected;
             return (
-              <box
+              <Box
                 key={`${key}-opt-${i}`}
                 border={["left"]}
                 borderColor={activeRow ? theme.primary : selected ? theme.secondary : theme.borderSubtle}
@@ -204,33 +206,33 @@ export function OpenUiView(props: OpenUiViewProps) {
                   props.onChangeField?.(ctrl.name, item.value);
                 }}
               >
-                <text
+                <Text
                   fg={selected ? theme.text : theme.textMuted}
                   attributes={selected ? TextAttributes.BOLD : undefined}
                   wrapMode="word"
                 >
-                  <span fg={activeRow ? theme.primary : selected ? theme.secondary : theme.textDim}>
+                  <Span fg={activeRow ? theme.primary : selected ? theme.secondary : theme.textDim}>
                     {selected ? "●" : "○"}
-                  </span>{" "}
+                  </Span>{" "}
                   {displayCardRefs(item.label)}
-                </text>
+                </Text>
                 {item.description ? (
-                  <text fg={theme.textMuted} paddingLeft={2} wrapMode="word">
+                  <Text fg={theme.textMuted} paddingLeft={2} wrapMode="word">
                     {displayCardRefs(item.description)}
-                  </text>
+                  </Text>
                 ) : null}
-              </box>
+              </Box>
             );
           })}
-        </box>
+        </Box>
       );
-      return blockIdx !== undefined ? wrapAnnotatable(blockIdx, key, body) : <box key={key}>{body}</box>;
+      return blockIdx !== undefined ? wrapAnnotatable(blockIdx, key, body) : <Box key={key}>{body}</Box>;
     }
 
     if (ctrl.kind === "checkbox") {
       const checked = Boolean(formState[ctrl.name]);
       return (
-        <box
+        <Box
           key={key}
           border={["left"]}
           borderColor={isFocused ? theme.primary : checked ? theme.success : theme.borderSubtle}
@@ -244,11 +246,11 @@ export function OpenUiView(props: OpenUiViewProps) {
             props.onChangeField?.(ctrl.name, !checked);
           }}
         >
-          <text fg={checked ? theme.text : theme.textMuted}>
-            <span fg={checked ? theme.success : theme.textDim}>{checked ? "[x]" : "[ ]"}</span>{" "}
+          <Text fg={checked ? theme.text : theme.textMuted}>
+            <Span fg={checked ? theme.success : theme.textDim}>{checked ? "[x]" : "[ ]"}</Span>{" "}
             {displayCardRefs(ctrl.label)}
-          </text>
-        </box>
+          </Text>
+        </Box>
       );
     }
 
@@ -256,13 +258,13 @@ export function OpenUiView(props: OpenUiViewProps) {
       const value = String(formState[ctrl.name] ?? "");
       const editing = !annotateMode && props.editingInputName === ctrl.name;
       return (
-        <box key={key} flexDirection="column">
+        <Box key={key} flexDirection="column">
           {ctrl.label ? (
-            <text fg={isFocused || editing ? theme.primary : theme.textMuted} attributes={TextAttributes.BOLD}>
+            <Text fg={isFocused || editing ? theme.primary : theme.textMuted} attributes={TextAttributes.BOLD}>
               {ctrl.label}
-            </text>
+            </Text>
           ) : null}
-          <box
+          <Box
             border={["left"]}
             borderColor={editing ? theme.primary : isFocused ? theme.secondary : theme.border}
             customBorderChars={SplitBorderChars}
@@ -276,7 +278,7 @@ export function OpenUiView(props: OpenUiViewProps) {
             }}
           >
             {editing ? (
-              <input
+              <Input
                 width="100%"
                 value={value}
                 focused
@@ -290,12 +292,12 @@ export function OpenUiView(props: OpenUiViewProps) {
                 onSubmit={() => props.onFinishEditInput?.()}
               />
             ) : (
-              <text fg={value ? theme.text : theme.textMuted} wrapMode="word">
+              <Text fg={value ? theme.text : theme.textMuted} wrapMode="word">
                 {value || ctrl.placeholder || "Press Enter to edit..."}
-              </text>
+              </Text>
             )}
-          </box>
-        </box>
+          </Box>
+        </Box>
       );
     }
 
@@ -304,7 +306,7 @@ export function OpenUiView(props: OpenUiViewProps) {
       const bg = isFocused ? theme.primary : isPrimary ? theme.text : theme.backgroundElement;
       const fg = isFocused || isPrimary ? theme.primaryText : theme.text;
       return (
-        <box
+        <Box
           key={key}
           alignSelf="flex-start"
           backgroundColor={bg}
@@ -313,13 +315,15 @@ export function OpenUiView(props: OpenUiViewProps) {
           onMouseUp={() => {
             if (annotateMode) return;
             props.onFocusControl?.(idx);
-            props.onSubmitButton?.(ctrl.label, ctrl.message);
+            if (ctrl.disabled) return;
+            if (ctrl.message === undefined) props.onOpenWeb?.();
+            else props.onSubmitButton?.(ctrl.label, ctrl.message);
           }}
         >
-          <text fg={fg} attributes={TextAttributes.BOLD}>
-            {ctrl.label}
-          </text>
-        </box>
+          <Text fg={fg} attributes={TextAttributes.BOLD}>
+            {ctrl.label}{ctrl.disabled ? " (disabled)" : ctrl.message === undefined ? " ↗ web" : ""}
+          </Text>
+        </Box>
       );
     }
 
@@ -341,7 +345,7 @@ export function OpenUiView(props: OpenUiViewProps) {
             : theme.textMuted;
 
     const row = (
-      <box
+      <Box
         border={["left"]}
         borderColor={isFocused ? theme.primary : accent}
         customBorderChars={SplitBorderChars}
@@ -361,21 +365,21 @@ export function OpenUiView(props: OpenUiViewProps) {
           else props.onOpenWeb?.();
         }}
       >
-        <box flexDirection="row" gap={2} flexGrow={1} minWidth={0}>
-          <text fg={accent} attributes={TextAttributes.BOLD} flexShrink={0}>
+        <Box flexDirection="row" gap={2} flexGrow={1} minWidth={0}>
+          <Text fg={accent} attributes={TextAttributes.BOLD} flexShrink={0}>
             {kindLabel}
-          </text>
-          <text fg={theme.text} wrapMode="none" truncate flexGrow={1}>
+          </Text>
+          <Text fg={theme.text} wrapMode="none" truncate flexGrow={1}>
             {ctrl.label}
-          </text>
-        </box>
-        <text fg={isFocused ? theme.primary : theme.textMuted} flexShrink={0}>
+          </Text>
+        </Box>
+        <Text fg={isFocused ? theme.primary : theme.textMuted} flexShrink={0}>
           {annotateMode ? "click to pin" : ctrl.mediaKind === "card" ? "enter open" : "o open in web"}
-        </text>
-      </box>
+        </Text>
+      </Box>
     );
 
-    return blockIdx !== undefined ? wrapAnnotatable(blockIdx, key, row) : <box key={key}>{row}</box>;
+    return blockIdx !== undefined ? wrapAnnotatable(blockIdx, key, row) : <Box key={key}>{row}</Box>;
   };
 
   const renderNode = (raw: unknown, key: string, parentBg: string): React.ReactNode => {
@@ -385,13 +389,20 @@ export function OpenUiView(props: OpenUiViewProps) {
     if (!isElement(raw)) return null;
     const p = (raw.props ?? {}) as Record<string, unknown>;
 
+    if (raw.typeName === "Title" || raw.typeName === "Markdown" || raw.typeName === "Text") {
+      return wrapAnnotatable(nextBlockIndex(), key, renderElement(raw, p, key, parentBg));
+    }
+    return renderElement(raw, p, key, parentBg);
+  };
+
+  const renderElement = (raw: ElementNode, p: Record<string, unknown>, key: string, parentBg: string): React.ReactNode => {
     switch (raw.typeName) {
       case "Col":
       case "Form": {
         return (
-          <box key={key} flexDirection="column" gap={1} width="100%">
+          <Box key={key} flexDirection="column" gap={1} width="100%">
             {renderNode(p["children"], `${key}-c`, parentBg)}
-          </box>
+          </Box>
         );
       }
 
@@ -400,7 +411,7 @@ export function OpenUiView(props: OpenUiViewProps) {
         const hasSpacer = children.some((c) => isElement(c) && c.typeName === "Spacer");
         const filtered = children.filter((c) => !(isElement(c) && c.typeName === "Spacer"));
         return (
-          <box
+          <Box
             key={key}
             flexDirection="row"
             flexWrap={p["wrap"] ? "wrap" : "no-wrap"}
@@ -409,7 +420,7 @@ export function OpenUiView(props: OpenUiViewProps) {
             width="100%"
           >
             {renderNode(filtered, `${key}-r`, parentBg)}
-          </box>
+          </Box>
         );
       }
 
@@ -418,9 +429,9 @@ export function OpenUiView(props: OpenUiViewProps) {
       case "Carousel": {
         const dir = p["direction"] === "row" ? "row" : "column";
         return (
-          <box key={key} flexDirection={dir} gap={1} width="100%">
+          <Box key={key} flexDirection={dir} gap={1} width="100%">
             {renderNode(p["children"], `${key}-b`, parentBg)}
-          </box>
+          </Box>
         );
       }
 
@@ -437,11 +448,11 @@ export function OpenUiView(props: OpenUiViewProps) {
       }
 
       case "Spacer":
-        return <box key={key} flexGrow={1} />;
+        return <Box key={key} flexGrow={1} />;
 
       case "Divider":
         return (
-          <box
+          <Box
             key={key}
             height={1}
             width="100%"
@@ -455,14 +466,14 @@ export function OpenUiView(props: OpenUiViewProps) {
         const text = displayCardRefs(String(p["text"] ?? ""));
         const size = String(p["size"] ?? "md");
         return (
-          <text
+          <Text
             key={key}
             fg={size === "lg" || size === "xl" ? theme.primary : theme.text}
             attributes={TextAttributes.BOLD}
             wrapMode="word"
           >
             {text}
-          </text>
+          </Text>
         );
       }
 
@@ -470,7 +481,7 @@ export function OpenUiView(props: OpenUiViewProps) {
         const text = displayCardRefs(String(p["text"] ?? ""));
         if (/(?:\*\*|`|\[[^\]]+\]\([^)]+\))/u.test(text)) {
           return (
-            <markdown
+            <Markdown
               key={key}
               syntaxStyle={syntaxStyle}
               content={text}
@@ -482,14 +493,14 @@ export function OpenUiView(props: OpenUiViewProps) {
         }
         const color = typeof p["color"] === "string" ? badgeColor(p["color"]) : theme.text;
         return (
-          <text
+          <Text
             key={key}
             fg={color}
             attributes={p["weight"] === "bold" || p["weight"] === "semibold" ? TextAttributes.BOLD : undefined}
             wrapMode="word"
           >
             {text}
-          </text>
+          </Text>
         );
       }
 
@@ -497,9 +508,9 @@ export function OpenUiView(props: OpenUiViewProps) {
       case "Label": {
         const text = displayCardRefs(String(p["text"] ?? ""));
         return (
-          <text key={key} fg={theme.textMuted} flexShrink={0}>
+          <Text key={key} fg={theme.textMuted} flexShrink={0}>
             {text}
-          </text>
+          </Text>
         );
       }
 
@@ -507,18 +518,18 @@ export function OpenUiView(props: OpenUiViewProps) {
         const text = String(p["text"] ?? "");
         const color = badgeColor(typeof p["color"] === "string" ? p["color"] : undefined);
         return (
-          <box key={key} backgroundColor={theme.backgroundElement} paddingLeft={1} paddingRight={1} flexShrink={0}>
-            <text fg={color}>{text}</text>
-          </box>
+          <Box key={key} backgroundColor={theme.backgroundElement} paddingLeft={1} paddingRight={1} flexShrink={0}>
+            <Text fg={color}>{text}</Text>
+          </Box>
         );
       }
 
       case "Link": {
         const text = String(p["text"] ?? p["url"] ?? "");
         return (
-          <text key={key} fg={theme.secondary} attributes={TextAttributes.UNDERLINE} wrapMode="none" truncate>
+          <Text key={key} fg={theme.secondary} attributes={TextAttributes.UNDERLINE} wrapMode="none" truncate>
             {text}
-          </text>
+          </Text>
         );
       }
 
@@ -526,7 +537,7 @@ export function OpenUiView(props: OpenUiViewProps) {
         const content = displayCardRefs(String(p["text"] ?? ""));
         if (!content.trim()) return null;
         return (
-          <markdown
+          <Markdown
             key={key}
             syntaxStyle={syntaxStyle}
             content={content}
@@ -540,7 +551,7 @@ export function OpenUiView(props: OpenUiViewProps) {
       case "Quote": {
         const text = displayCardRefs(String(p["text"] ?? ""));
         return (
-          <box
+          <Box
             key={key}
             border={["left"]}
             borderColor={theme.border}
@@ -548,10 +559,10 @@ export function OpenUiView(props: OpenUiViewProps) {
             paddingLeft={2}
             flexDirection="column"
           >
-            <text fg={theme.textMuted} wrapMode="word">
+            <Text fg={theme.textMuted} wrapMode="word">
               {text}
-            </text>
-          </box>
+            </Text>
+          </Box>
         );
       }
 
@@ -559,9 +570,9 @@ export function OpenUiView(props: OpenUiViewProps) {
         const code = String(p["code"] ?? "");
         const lang = typeof p["language"] === "string" ? p["language"] : undefined;
         return (
-          <box key={key} backgroundColor={theme.backgroundElement} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
-            <code content={code} filetype={lang} syntaxStyle={syntaxStyle} />
-          </box>
+          <Box key={key} backgroundColor={theme.backgroundElement} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
+            <Code content={code} filetype={lang} syntaxStyle={syntaxStyle} />
+          </Box>
         );
       }
 
@@ -572,13 +583,13 @@ export function OpenUiView(props: OpenUiViewProps) {
         return wrapAnnotatable(
           bIdx,
           key,
-          <box flexDirection="column" width="100%">
+          <Box flexDirection="column" width="100%">
             {typeof p["filename"] === "string" ? (
-              <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+              <Text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
                 {p["filename"]}
-              </text>
+              </Text>
             ) : null}
-            <diff
+            <Diff
               diff={hunks}
               view="unified"
               syntaxStyle={syntaxStyle}
@@ -593,16 +604,16 @@ export function OpenUiView(props: OpenUiViewProps) {
               removedLineNumberBg={theme.diffRemovedLineNumberBg}
               showLineNumbers
             />
-          </box>,
+          </Box>,
         );
       }
 
       case "List": {
         const items = Array.isArray(p["items"]) ? p["items"] : [];
         return (
-          <box key={key} flexDirection="column" gap={0} width="100%">
+          <Box key={key} flexDirection="column" gap={0} width="100%">
             {renderNode(items, `${key}-li`, parentBg)}
-          </box>
+          </Box>
         );
       }
 
@@ -613,13 +624,13 @@ export function OpenUiView(props: OpenUiViewProps) {
         return wrapAnnotatable(
           bIdx,
           key,
-          <box flexDirection="column" paddingLeft={1}>
-            <text fg={theme.text} wrapMode="word">
-              <span fg={theme.primary}>•</span> <span fg={theme.text}>{title}</span>
-              {desc ? <span fg={theme.textMuted}>  {desc}</span> : null}
-            </text>
+          <Box flexDirection="column" paddingLeft={1}>
+            <Text fg={theme.text} wrapMode="word">
+              <Span fg={theme.primary}>•</Span> <Span fg={theme.text}>{title}</Span>
+              {desc ? <Span fg={theme.textMuted}>  {desc}</Span> : null}
+            </Text>
             {p["children"] ? renderNode(p["children"], `${key}-lic`, parentBg) : null}
-          </box>,
+          </Box>,
         );
       }
 
@@ -627,43 +638,37 @@ export function OpenUiView(props: OpenUiViewProps) {
         const cols = Array.isArray(p["columns"]) ? p["columns"].map(String) : [];
         const rows = Array.isArray(p["rows"]) ? (p["rows"] as unknown[]) : [];
         return (
-          <box key={key} flexDirection="column" width="100%">
-            <box flexDirection="row" gap={2} border={["bottom"]} borderColor={theme.borderSubtle} customBorderChars={ThinRuleChars}>
+          <Box key={key} flexDirection="column" width="100%">
+            <Box flexDirection="row" gap={2} border={["bottom"]} borderColor={theme.borderSubtle} customBorderChars={ThinRuleChars}>
               {cols.map((col, ci) => (
-                <text key={`${key}-h-${ci}`} fg={theme.textMuted} attributes={TextAttributes.BOLD} flexGrow={1}>
+                <Text key={`${key}-h-${ci}`} fg={theme.textMuted} attributes={TextAttributes.BOLD} flexGrow={1}>
                   {col}
-                </text>
+                </Text>
               ))}
-            </box>
+            </Box>
             {rows.map((row, ri) => {
               const cells = Array.isArray(row) ? row : [];
               return (
-                <box key={`${key}-r-${ri}`} flexDirection="row" gap={2}>
+                <Box key={`${key}-r-${ri}`} flexDirection="row" gap={2}>
                   {cols.map((_, ci) => (
-                    <text key={`${key}-c-${ri}-${ci}`} fg={theme.text} flexGrow={1} wrapMode="word">
+                    <Text key={`${key}-c-${ri}-${ci}`} fg={theme.text} flexGrow={1} wrapMode="word">
                       {displayCardRefs(String(cells[ci] ?? ""))}
-                    </text>
+                    </Text>
                   ))}
-                </box>
+                </Box>
               );
             })}
-          </box>
+          </Box>
         );
       }
 
-      case "RadioGroup": {
-        const bIdx = nextBlockIndex();
-        const idx = nextControlIndex();
-        const ctrl = parsed.controls[idx];
-        return ctrl ? renderControl(ctrl, idx, key, bIdx) : null;
-      }
-
+      case "RadioGroup":
       case "Video":
       case "Image": {
         const bIdx = nextBlockIndex();
         const idx = nextControlIndex();
         const ctrl = parsed.controls[idx];
-        return ctrl ? renderControl(ctrl, idx, key, bIdx) : null;
+        return ctrl ? <Box id={`control-${idx}`} key={key}>{renderControl(ctrl, idx, key, bIdx)}</Box> : null;
       }
 
       case "Select":
@@ -677,15 +682,15 @@ export function OpenUiView(props: OpenUiViewProps) {
       case "CardEmbed": {
         const idx = nextControlIndex();
         const ctrl = parsed.controls[idx];
-        return ctrl ? renderControl(ctrl, idx, key) : null;
+        return ctrl ? <Box id={`control-${idx}`} key={key}>{renderControl(ctrl, idx, key)}</Box> : null;
       }
 
       default: {
         if (p["children"] !== undefined) {
           return (
-            <box key={key} flexDirection="column" gap={1}>
+            <Box key={key} flexDirection="column" gap={1}>
               {renderNode(p["children"], `${key}-d`, parentBg)}
-            </box>
+            </Box>
           );
         }
         return null;
@@ -694,8 +699,8 @@ export function OpenUiView(props: OpenUiViewProps) {
   };
 
   return (
-    <box flexDirection="column" gap={1} width="100%">
+    <Box flexDirection="column" gap={1} width="100%">
       {renderNode(parsed.root, "root", baseBg)}
-    </box>
+    </Box>
   );
 }

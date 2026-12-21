@@ -1,8 +1,9 @@
+import { Box, Input, ScrollBox, Span, Text } from "../elements.ts";
 import { TextAttributes, type KeyEvent, type ScrollBoxRenderable, type SyntaxStyle } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { VisualAnnotation } from "../../board/types.ts";
-import { buildSubmissionReply, parseOpenUiBody } from "../openui-parse.ts";
+import { buildSubmissionReply, parseOpenUiBody, type PinnedNote } from "../openui-parse.ts";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
 import type { DecisionCard } from "../types.ts";
@@ -14,6 +15,7 @@ export function InboxCardPage(props: {
   readonly syntaxStyle: SyntaxStyle;
   readonly card: DecisionCard;
   readonly active: boolean;
+  readonly initialAnnotate?: boolean;
   readonly onBackToChat: () => void;
   readonly onSubmitDecision: (
     card: DecisionCard,
@@ -28,42 +30,30 @@ export function InboxCardPage(props: {
   readonly onEditingChange: (editing: boolean) => void;
 }) {
   const { theme, syntaxStyle, card } = props;
-  const parsed = useMemo(
-    () => parseOpenUiBody(card.cardUi?.openui ?? card.body),
-    [card.id, card.cardUi?.openui, card.body],
-  );
-
   const [formState, setFormState] = useState<Record<string, unknown>>({});
+  const source = card.cardUi?.openui ?? card.cardUi?.summary ?? card.body;
+  const parsed = useMemo(
+    () => parseOpenUiBody(source, { ...card.cardUi?.uiState, ...formState }),
+    [source, card.cardUi?.uiState, formState],
+  );
   const [focusedCtrl, setFocusedCtrl] = useState(0);
   const [editingInputName, setEditingInputName] = useState<string | null>(null);
   const [quickReplyOpen, setQuickReplyOpen] = useState(false);
   const [quickReplyText, setQuickReplyText] = useState("");
 
-  const [annotateMode, setAnnotateMode] = useState(false);
+  const [annotateMode, setAnnotateMode] = useState(props.initialAnnotate ?? false);
   const [activeBlockIdx, setActiveBlockIdx] = useState(0);
   const [pinDraftBlockIdx, setPinDraftBlockIdx] = useState<number | null>(null);
   const [pinDraftText, setPinDraftText] = useState("");
-  const [annotations, setAnnotations] = useState<VisualAnnotation[]>([]);
+  const [annotations, setAnnotations] = useState<PinnedNote[]>([]);
 
   const scrollRef = useRef<ScrollBoxRenderable | null>(null);
   const pinSeq = useRef(0);
 
-  useEffect(() => {
-    setFormState({});
-    setFocusedCtrl(0);
-    setEditingInputName(null);
-    setQuickReplyOpen(false);
-    setQuickReplyText("");
-    setAnnotateMode(false);
-    setActiveBlockIdx(0);
-    setPinDraftBlockIdx(null);
-    setPinDraftText("");
-    setAnnotations([]);
-  }, [card.id]);
-
   const isTyping = editingInputName !== null || quickReplyOpen || pinDraftBlockIdx !== null;
   useEffect(() => {
     props.onEditingChange(isTyping);
+    return () => props.onEditingChange(false);
   }, [isTyping]);
 
   const mergedState = useMemo(
@@ -74,6 +64,11 @@ export function InboxCardPage(props: {
     }),
     [parsed.defaults, card.cardUi?.uiState, formState],
   );
+
+  useEffect(() => {
+    if (annotateMode) scrollRef.current?.scrollChildIntoView(`block-${activeBlockIdx}`);
+    else if (parsed.controls.length) scrollRef.current?.scrollChildIntoView(`control-${focusedCtrl}`);
+  }, [activeBlockIdx, annotateMode, focusedCtrl]);
 
   const updateField = (name: string, value: unknown) => {
     setFormState((prev) => ({ ...prev, [name]: value }));
@@ -88,30 +83,30 @@ export function InboxCardPage(props: {
       const pin: VisualAnnotation = {
         id: `tui-pin-${Date.now()}-${pinSeq.current}`,
         version: 1,
-        source: "openui",
+        source: card.cardUi?.openui ? "openui" : "card",
         targetLabel: block.targetLabel,
-        selector: block.selector,
         quote: block.quote || undefined,
         comment,
       };
-      setAnnotations((prev) => [...prev, pin]);
+      setAnnotations((prev) => [...prev, { blockId: block.id, pin }]);
     }
     setPinDraftBlockIdx(null);
     setPinDraftText("");
   };
 
   const sendWithAnnotations = (mode: "iterate" | "resolve", buttonLabel?: string) => {
+    if (mode === "iterate" && !quickReplyText.trim() && !annotations.length) return;
     const reply =
       mode === "iterate"
-        ? quickReplyText.trim() || `Sent ${annotations.length} annotation${annotations.length === 1 ? "" : "s"}`
+        ? quickReplyText.trim()
         : buildSubmissionReply(parsed.controls, mergedState, buttonLabel, quickReplyText);
-    props.onSubmitDecision(card, reply, mergedState, annotations, mode);
+    props.onSubmitDecision(card, reply, mergedState, annotations.map(({ pin }) => pin), mode);
     setQuickReplyOpen(false);
     setQuickReplyText("");
   };
 
   useKeyboard((key: KeyEvent) => {
-    if (!props.active) return;
+    if (!props.active || key.defaultPrevented) return;
 
     if (pinDraftBlockIdx !== null) {
       if (key.name === "escape") {
@@ -127,6 +122,7 @@ export function InboxCardPage(props: {
         key.preventDefault();
         setEditingInputName(null);
         setQuickReplyOpen(false);
+        setQuickReplyText("");
       }
       return;
     }
@@ -249,7 +245,9 @@ export function InboxCardPage(props: {
 
     if (ctrl.kind === "button" && (key.name === "return" || key.name === "linefeed" || key.name === "space")) {
       key.preventDefault();
-      sendWithAnnotations("resolve", ctrl.message || ctrl.label);
+      if (ctrl.disabled) return;
+      if (ctrl.message === undefined) props.onOpenWeb(card.id);
+      else sendWithAnnotations("resolve", ctrl.message || ctrl.label);
       return;
     }
 
@@ -263,8 +261,8 @@ export function InboxCardPage(props: {
   const draftBlock = pinDraftBlockIdx !== null ? parsed.blocks[pinDraftBlockIdx] : null;
 
   return (
-    <box flexGrow={1} minWidth={0} minHeight={0} flexDirection="column" backgroundColor={theme.background}>
-      <box
+    <Box flexGrow={1} minWidth={0} minHeight={0} flexDirection="column" backgroundColor={theme.background}>
+      <Box
         paddingLeft={3}
         paddingRight={3}
         paddingTop={1}
@@ -277,62 +275,62 @@ export function InboxCardPage(props: {
         justifyContent="space-between"
         gap={2}
       >
-        <box flexDirection="column" flexGrow={1} minWidth={0}>
-          <box flexDirection="row" gap={2} alignItems="center">
-            <text fg={theme.textMuted} onMouseUp={props.onBackToChat} flexShrink={0}>
-              ← First Mate <span fg={theme.textDim}>esc</span>
-            </text>
-            <text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode="none" truncate flexGrow={1}>
-              <span fg={theme.primary}>{cardNumber(card.id)}</span> {card.title}
-            </text>
-          </box>
-          <text fg={theme.textMuted}>
+        <Box flexDirection="column" flexGrow={1} minWidth={0}>
+          <Box flexDirection="row" gap={2} alignItems="center">
+            <Text fg={theme.textMuted} onMouseUp={props.onBackToChat} flexShrink={0}>
+              ← First Mate <Span fg={theme.textDim}>esc</Span>
+            </Text>
+            <Text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode="none" truncate flexGrow={1}>
+              <Span fg={theme.primary}>{cardNumber(card.id)}</Span> {card.title}
+            </Text>
+          </Box>
+          <Text fg={theme.textMuted}>
             {card.project ?? "fleet"}   needs your decision
             {parsed.hasMedia ? "   includes media" : ""}
             {annotations.length > 0 ? `   ${annotations.length} pin${annotations.length === 1 ? "" : "s"}` : ""}
-          </text>
-        </box>
+          </Text>
+        </Box>
 
-        <box flexDirection="row" gap={1} flexShrink={0} alignItems="center">
-          <box
+        <Box flexDirection="row" gap={1} flexShrink={0} alignItems="center">
+          <Box
             backgroundColor={annotateMode ? theme.primary : theme.backgroundElement}
             paddingLeft={1}
             paddingRight={1}
             onMouseUp={() => setAnnotateMode((prev) => !prev)}
           >
-            <text
+            <Text
               fg={annotateMode ? theme.primaryText : theme.text}
               attributes={annotateMode ? TextAttributes.BOLD : undefined}
             >
               a {annotateMode ? "annotating" : "annotate"}
               {annotations.length > 0 ? ` (${annotations.length})` : ""}
-            </text>
-          </box>
-          <box
+            </Text>
+          </Box>
+          <Box
             backgroundColor={theme.backgroundElement}
             paddingLeft={1}
             paddingRight={1}
             onMouseUp={() => props.onOpenWeb(card.id)}
           >
-            <text fg={theme.text}>
-              <span fg={theme.primary}>o</span> web
-            </text>
-          </box>
-          <box
+            <Text fg={theme.text}>
+              <Span fg={theme.primary}>o</Span> web
+            </Text>
+          </Box>
+          <Box
             backgroundColor={theme.backgroundPanel}
             paddingLeft={1}
             paddingRight={1}
             onMouseUp={() => props.onSnooze(card)}
           >
-            <text fg={theme.textMuted}>
-              <span fg={theme.text}>s</span> snooze
-            </text>
-          </box>
-        </box>
-      </box>
+            <Text fg={theme.textMuted}>
+              <Span fg={theme.text}>s</Span> snooze
+            </Text>
+          </Box>
+        </Box>
+      </Box>
 
       {annotateMode ? (
-        <box
+        <Box
           paddingLeft={3}
           paddingRight={3}
           paddingTop={0}
@@ -346,16 +344,16 @@ export function InboxCardPage(props: {
           justifyContent="space-between"
           gap={2}
         >
-          <text fg={theme.primary} attributes={TextAttributes.BOLD}>
+          <Text fg={theme.primary} attributes={TextAttributes.BOLD}>
             Annotate mode ({parsed.blocks.length} blocks)
-          </text>
-          <text fg={theme.textMuted}>
-            <span fg={theme.text}>↑/↓</span> target   <span fg={theme.text}>enter</span> pin note   <span fg={theme.text}>x</span> undo   <span fg={theme.text}>a</span> done
-          </text>
-        </box>
+          </Text>
+          <Text fg={theme.textMuted}>
+            <Span fg={theme.text}>↑/↓</Span> target   <Span fg={theme.text}>enter</Span> pin note   <Span fg={theme.text}>x</Span> undo   <Span fg={theme.text}>a</Span> done
+          </Text>
+        </Box>
       ) : null}
 
-      <scrollbox
+      <ScrollBox
         ref={scrollRef}
         flexGrow={1}
         minHeight={0}
@@ -371,7 +369,7 @@ export function InboxCardPage(props: {
           },
         }}
       >
-        <box flexDirection="column" gap={1} paddingBottom={2}>
+        <Box flexDirection="column" gap={1} paddingBottom={2}>
           <OpenUiView
             parsed={parsed}
             theme={theme}
@@ -397,17 +395,17 @@ export function InboxCardPage(props: {
             onOpenWeb={() => props.onOpenWeb(card.id)}
             onJumpCard={props.onOpenWorkerCard}
           />
-        </box>
-      </scrollbox>
+        </Box>
+      </ScrollBox>
 
       {draftBlock ? (
-        <box
+        <Box
           paddingLeft={3}
           paddingRight={3}
           paddingBottom={1}
           flexShrink={0}
         >
-          <box
+          <Box
             width="100%"
             border={["left"]}
             borderColor={theme.primary}
@@ -420,18 +418,18 @@ export function InboxCardPage(props: {
             flexDirection="column"
             gap={0}
           >
-            <box flexDirection="row" justifyContent="space-between" gap={2}>
-              <text fg={theme.primary} attributes={TextAttributes.BOLD} wrapMode="none" truncate>
+            <Box flexDirection="row" justifyContent="space-between" gap={2}>
+              <Text fg={theme.primary} attributes={TextAttributes.BOLD} wrapMode="none" truncate>
                 Pin #{annotations.length + 1} on {draftBlock.targetLabel}
-              </text>
-              <text fg={theme.textMuted}>enter save   esc cancel</text>
-            </box>
+              </Text>
+              <Text fg={theme.textMuted}>enter save   esc cancel</Text>
+            </Box>
             {draftBlock.quote ? (
-              <text fg={theme.textDim} wrapMode="none" truncate>
+              <Text fg={theme.textDim} wrapMode="none" truncate>
                 "{truncateText(draftBlock.quote, 88)}"
-              </text>
+              </Text>
             ) : null}
-            <input
+            <Input
               width="100%"
               value={pinDraftText}
               focused
@@ -444,13 +442,13 @@ export function InboxCardPage(props: {
               onInput={(v: string) => setPinDraftText(v)}
               onSubmit={commitPin}
             />
-          </box>
-        </box>
+          </Box>
+        </Box>
       ) : null}
 
       {quickReplyOpen && !draftBlock ? (
-        <box paddingLeft={3} paddingRight={3} paddingBottom={1} flexShrink={0}>
-          <box
+        <Box paddingLeft={3} paddingRight={3} paddingBottom={1} flexShrink={0}>
+          <Box
             width="100%"
             border={["left"]}
             borderColor={theme.primary}
@@ -462,12 +460,12 @@ export function InboxCardPage(props: {
             paddingBottom={1}
             flexDirection="column"
           >
-            <text fg={theme.primary} attributes={TextAttributes.BOLD}>
+            <Text fg={theme.primary} attributes={TextAttributes.BOLD}>
               {annotations.length > 0
                 ? `Optional note with ${annotations.length} annotation${annotations.length === 1 ? "" : "s"} (enter sends)`
                 : "Reply to First Mate (enter sends, esc cancels)"}
-            </text>
-            <input
+            </Text>
+            <Input
               width="100%"
               value={quickReplyText}
               focused
@@ -478,15 +476,15 @@ export function InboxCardPage(props: {
               focusedBackgroundColor={theme.backgroundElement}
               cursorColor={theme.primary}
               onInput={(v: string) => setQuickReplyText(v)}
-              onSubmit={() => sendWithAnnotations(annotations.length > 0 ? "iterate" : "resolve")}
+              onSubmit={() => sendWithAnnotations("iterate")}
             />
-          </box>
-        </box>
+          </Box>
+        </Box>
       ) : null}
 
       {annotations.length > 0 && !draftBlock ? (
-        <box paddingLeft={3} paddingRight={3} paddingBottom={1} flexShrink={0}>
-          <box
+        <Box paddingLeft={3} paddingRight={3} paddingBottom={1} flexShrink={0}>
+          <Box
             width="100%"
             border={["left"]}
             borderColor={theme.warning}
@@ -499,44 +497,44 @@ export function InboxCardPage(props: {
             flexDirection="column"
             gap={0}
           >
-            <box flexDirection="row" justifyContent="space-between" alignItems="center" gap={2}>
-              <text fg={theme.text} attributes={TextAttributes.BOLD}>
+            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={2}>
+              <Text fg={theme.text} attributes={TextAttributes.BOLD}>
                 {annotations.length} annotation{annotations.length === 1 ? "" : "s"} ready to send together
-              </text>
-              <box flexDirection="row" gap={1}>
-                <box
+              </Text>
+              <Box flexDirection="row" gap={1}>
+                <Box
                   backgroundColor={theme.primary}
                   paddingLeft={2}
                   paddingRight={2}
                   onMouseUp={() => sendWithAnnotations("iterate")}
                 >
-                  <text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
+                  <Text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
                     ctrl+s send {annotations.length} pin{annotations.length === 1 ? "" : "s"}
-                  </text>
-                </box>
-                <box
+                  </Text>
+                </Box>
+                <Box
                   backgroundColor={theme.backgroundElement}
                   paddingLeft={1}
                   paddingRight={1}
                   onMouseUp={() => setAnnotations([])}
                 >
-                  <text fg={theme.textMuted}>clear</text>
-                </box>
-              </box>
-            </box>
-            {annotations.slice(-3).map((pin, idx) => {
+                  <Text fg={theme.textMuted}>clear</Text>
+                </Box>
+              </Box>
+            </Box>
+            {annotations.slice(-3).map(({ pin }, idx) => {
               const num = annotations.length > 3 ? annotations.length - 3 + idx + 1 : idx + 1;
               return (
-                <text key={pin.id} fg={theme.textMuted} wrapMode="none" truncate>
-                  <span fg={theme.primary}>[{num}]</span> <span fg={theme.text}>{pin.targetLabel}:</span> {pin.comment}
-                </text>
+                <Text key={pin.id} fg={theme.textMuted} wrapMode="none" truncate>
+                  <Span fg={theme.primary}>[{num}]</Span> <Span fg={theme.text}>{pin.targetLabel}:</Span> {pin.comment}
+                </Text>
               );
             })}
-          </box>
-        </box>
+          </Box>
+        </Box>
       ) : null}
 
-      <box
+      <Box
         paddingLeft={3}
         paddingRight={3}
         paddingBottom={1}
@@ -544,21 +542,21 @@ export function InboxCardPage(props: {
         flexDirection="row"
         justifyContent="space-between"
       >
-        <text fg={theme.textMuted}>
+        <Text fg={theme.textMuted}>
           {annotateMode ? (
             <>
-              <span fg={theme.text}>↑/↓</span> block   <span fg={theme.text}>enter</span> pin   <span fg={theme.text}>ctrl+s</span> send pins   <span fg={theme.text}>esc</span> exit annotate
+              <Span fg={theme.text}>↑/↓</Span> block   <Span fg={theme.text}>enter</Span> pin   <Span fg={theme.text}>ctrl+s</Span> send pins   <Span fg={theme.text}>esc</Span> exit annotate
             </>
           ) : (
             <>
-              <span fg={theme.text}>tab</span> control   <span fg={theme.text}>↑/↓</span> pick   <span fg={theme.text}>a</span> annotate   <span fg={theme.text}>r</span> reply   <span fg={theme.text}>esc</span> chat
+              <Span fg={theme.text}>tab</Span> control   <Span fg={theme.text}>↑/↓</Span> pick   <Span fg={theme.text}>a</Span> annotate   <Span fg={theme.text}>r</Span> reply   <Span fg={theme.text}>esc</Span> chat
             </>
           )}
-        </text>
-        <text fg={theme.textMuted}>
-          <span fg={theme.text}>o</span> web   <span fg={theme.text}>s</span> snooze
-        </text>
-      </box>
-    </box>
+        </Text>
+        <Text fg={theme.textMuted}>
+          <Span fg={theme.text}>o</Span> web   <Span fg={theme.text}>s</Span> snooze
+        </Text>
+      </Box>
+    </Box>
   );
 }

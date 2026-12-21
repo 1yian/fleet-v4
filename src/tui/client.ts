@@ -135,15 +135,9 @@ export class FleetClient {
     });
   }
 
-  patchCardUiState(cardId: string, patch: Record<string, unknown>, promptId?: string): Promise<{ card: Card }> {
-    return this.request<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/ui-state`, {
-      method: "PATCH",
-      body: JSON.stringify({ patch, promptId }),
-    });
-  }
-
   snoozeCard(cardId: string, snoozeUntil: number | null, reason: string): Promise<{ card: Card }> {
-    return this.request<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/snooze`, {
+    const action = snoozeUntil === null ? "unsnooze" : "snooze";
+    return this.request<{ card: Card }>(`/api/cards/${encodeURIComponent(cardId)}/${action}`, {
       method: "POST",
       body: JSON.stringify({ snoozeUntil, reason }),
     });
@@ -168,7 +162,6 @@ export class FleetClient {
           });
           if (!res.ok || !res.body) throw new Error(`SSE HTTP ${res.status}`);
           retryMs = 800;
-          onEvent({ kind: "status", connected: true });
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = "";
@@ -193,7 +186,7 @@ export class FleetClient {
 
           while (!closed) {
             const { value, done } = await reader.read();
-            if (done) break;
+            if (done) throw new Error("Event stream closed");
             buffer += decoder.decode(value, { stream: true });
             const lines = buffer.split("\n");
             buffer = lines.pop() ?? "";
@@ -225,16 +218,5 @@ export class FleetClient {
       closed = true;
       controller?.abort();
     };
-  }
-}
-
-export function openInBrowser(url: string): { readonly ok: boolean; readonly command: string } {
-  const cmd = process.platform === "darwin" ? ["open", url] : ["xdg-open", url];
-  try {
-    const proc = Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
-    proc.unref();
-    return { ok: true, command: cmd.join(" ") };
-  } catch {
-    return { ok: false, command: cmd.join(" ") };
   }
 }

@@ -1,5 +1,7 @@
+import { Box, Diff, Markdown, ScrollBox, Span, Text } from "../elements.ts";
 import { TextAttributes, type KeyEvent, type ScrollBoxRenderable, type SyntaxStyle } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
+import { parsePatch } from "diff";
 import { useEffect, useRef, useState } from "react";
 import type { CardDetailResponse, CardDiffResponse, FleetClient } from "../client.ts";
 import type { FleetTheme } from "../theme.ts";
@@ -7,47 +9,12 @@ import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
 import type { CardSnapshot } from "../types.ts";
 import { cardNumber, cardStatusLabel, formatTime, isDecision, truncateText } from "../utils.ts";
 
-function sanitizeUnifiedDiff(raw: string): string {
-  const lines = raw.split("\n");
-  const out: string[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i] ?? "";
-    const hunkMatch = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u.exec(line);
-    if (!hunkMatch) {
-      out.push(line);
-      i += 1;
-      continue;
-    }
-    const needOld = hunkMatch[1] === undefined ? 1 : Number(hunkMatch[1]);
-    const needNew = hunkMatch[2] === undefined ? 1 : Number(hunkMatch[2]);
-    let oldCount = 0;
-    let newCount = 0;
-    const hunkLines: string[] = [line];
-    let j = i + 1;
-    while (j < lines.length) {
-      const l = lines[j] ?? "";
-      if (l.startsWith("diff --git ") || l.startsWith("@@ ")) break;
-      if (l.startsWith("\\ No newline")) {
-        hunkLines.push(l);
-        j += 1;
-        continue;
-      }
-      if (l.startsWith("-")) oldCount += 1;
-      else if (l.startsWith("+")) newCount += 1;
-      else {
-        oldCount += 1;
-        newCount += 1;
-      }
-      hunkLines.push(l);
-      j += 1;
-    }
-    if (oldCount === needOld && newCount === needNew) {
-      out.push(...hunkLines);
-    }
-    i = j;
+function hasHunks(patch: string) {
+  try {
+    return Boolean(parsePatch(patch)[0]?.hunks.length);
+  } catch {
+    return false;
   }
-  return out.join("\n").trim();
 }
 
 export function WorkerCardPage(props: {
@@ -70,8 +37,6 @@ export function WorkerCardPage(props: {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    setDiff(null);
-    setTab("overview");
     props.client
       .getCardDetail(card.id)
       .then((res) => {
@@ -86,9 +51,10 @@ export function WorkerCardPage(props: {
     return () => {
       cancelled = true;
     };
-  }, [card.id]);
+  }, [card.id, card.updatedAt]);
 
   useEffect(() => {
+    scrollRef.current?.scrollTo(0);
     if (tab !== "diff") return;
     let cancelled = false;
     props.client
@@ -152,8 +118,8 @@ export function WorkerCardPage(props: {
     .reverse();
 
   return (
-    <box flexGrow={1} minWidth={0} minHeight={0} flexDirection="column" backgroundColor={theme.background}>
-      <box
+    <Box flexGrow={1} minWidth={0} minHeight={0} flexDirection="column" backgroundColor={theme.background}>
+      <Box
         paddingLeft={3}
         paddingRight={3}
         paddingTop={1}
@@ -165,70 +131,70 @@ export function WorkerCardPage(props: {
         flexDirection="column"
         gap={1}
       >
-        <box flexDirection="row" justifyContent="space-between" gap={2}>
-          <box flexDirection="row" gap={2} flexGrow={1} minWidth={0}>
-            <text fg={theme.textMuted} onMouseUp={props.onBackToChat} flexShrink={0}>
-              ← First Mate <span fg={theme.textDim}>esc</span>
-            </text>
-            <text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode="none" truncate flexGrow={1}>
-              <span fg={statusColor}>{cardNumber(card.id)}</span> {card.title}
-            </text>
-          </box>
-          <box flexDirection="row" gap={1} flexShrink={0}>
+        <Box flexDirection="row" justifyContent="space-between" gap={2}>
+          <Box flexDirection="row" gap={2} flexGrow={1} minWidth={0}>
+            <Text fg={theme.textMuted} onMouseUp={props.onBackToChat} flexShrink={0}>
+              ← First Mate <Span fg={theme.textDim}>esc</Span>
+            </Text>
+            <Text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode="none" truncate flexGrow={1}>
+              <Span fg={statusColor}>{cardNumber(card.id)}</Span> {card.title}
+            </Text>
+          </Box>
+          <Box flexDirection="row" gap={1} flexShrink={0}>
             {isDecision(card) ? (
-              <box
+              <Box
                 backgroundColor={theme.primary}
                 paddingLeft={1}
                 paddingRight={1}
                 onMouseUp={() => props.onOpenInboxCard(card.id)}
               >
-                <text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
+                <Text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
                   enter decide
-                </text>
-              </box>
+                </Text>
+              </Box>
             ) : null}
-            <box
+            <Box
               backgroundColor={theme.backgroundElement}
               paddingLeft={1}
               paddingRight={1}
               onMouseUp={() => props.onOpenWeb(card.id)}
             >
-              <text fg={theme.text}>
-                <span fg={theme.primary}>o</span> web
-              </text>
-            </box>
-          </box>
-        </box>
+              <Text fg={theme.text}>
+                <Span fg={theme.primary}>o</Span> web
+              </Text>
+            </Box>
+          </Box>
+        </Box>
 
-        <box flexDirection="row" justifyContent="space-between" gap={2}>
-          <text fg={theme.textMuted} wrapMode="none" truncate>
+        <Box flexDirection="row" justifyContent="space-between" gap={2}>
+          <Text fg={theme.textMuted} wrapMode="none" truncate>
             {cardStatusLabel(card)}   {card.project ?? "fleet"}
             {detail?.card.branchName ? `   ${detail.card.branchName}` : ""}
-          </text>
-          <box flexDirection="row" gap={1} flexShrink={0}>
-            <box
+          </Text>
+          <Box flexDirection="row" gap={1} flexShrink={0}>
+            <Box
               backgroundColor={tab === "overview" ? theme.backgroundElement : "transparent"}
               paddingLeft={1}
               paddingRight={1}
               onMouseUp={() => setTab("overview")}
             >
-              <text fg={tab === "overview" ? theme.text : theme.textMuted}>Overview</text>
-            </box>
-            <box
+              <Text fg={tab === "overview" ? theme.text : theme.textMuted}>Overview</Text>
+            </Box>
+            <Box
               backgroundColor={tab === "diff" ? theme.backgroundElement : "transparent"}
               paddingLeft={1}
               paddingRight={1}
               onMouseUp={() => setTab("diff")}
             >
-              <text fg={tab === "diff" ? theme.text : theme.textMuted}>
-                <span fg={theme.primary}>d</span> Diff
-              </text>
-            </box>
-          </box>
-        </box>
-      </box>
+              <Text fg={tab === "diff" ? theme.text : theme.textMuted}>
+                <Span fg={theme.primary}>d</Span> Diff
+              </Text>
+            </Box>
+          </Box>
+        </Box>
+      </Box>
 
-      <scrollbox
+      <ScrollBox
         ref={scrollRef}
         flexGrow={1}
         minHeight={0}
@@ -245,46 +211,57 @@ export function WorkerCardPage(props: {
         }}
       >
         {tab === "diff" ? (
-          <box flexDirection="column" gap={1} paddingBottom={2}>
+          <Box flexDirection="column" gap={1} paddingBottom={2}>
             {diff && diff.diff.trim() ? (
               <>
                 {diff.stat ? (
-                  <text fg={theme.textMuted} wrapMode="word">
+                  <Text fg={theme.textMuted} wrapMode="word">
                     {diff.stat.trim()}
-                  </text>
+                  </Text>
                 ) : null}
-                <diff
-                  diff={sanitizeUnifiedDiff(diff.diff)}
-                  view="unified"
-                  syntaxStyle={syntaxStyle}
-                  fg={theme.text}
-                  addedBg={theme.diffAddedBg}
-                  removedBg={theme.diffRemovedBg}
-                  contextBg={theme.diffContextBg}
-                  addedSignColor={theme.diffAdded}
-                  removedSignColor={theme.diffRemoved}
-                  lineNumberFg={theme.diffLineNumber}
-                  addedLineNumberBg={theme.diffAddedLineNumberBg}
-                  removedLineNumberBg={theme.diffRemovedLineNumberBg}
-                  showLineNumbers
-                />
+                {diff.diff.split(/\n(?=diff --git )/u).map((patch, index) => (
+                  <Box key={index}>
+                    {hasHunks(patch) ? <>
+                      <Text fg={theme.secondary}>{diff.files[index] ?? patch.split("\n", 1)[0]}</Text>
+                      <Diff
+                        diff={patch}
+                        wrapMode="word"
+                        view="unified"
+                        syntaxStyle={syntaxStyle}
+                        fg={theme.text}
+                        addedBg={theme.diffAddedBg}
+                        removedBg={theme.diffRemovedBg}
+                        contextBg={theme.diffContextBg}
+                        addedSignColor={theme.diffAdded}
+                        removedSignColor={theme.diffRemoved}
+                        lineNumberFg={theme.diffLineNumber}
+                        addedLineNumberBg={theme.diffAddedLineNumberBg}
+                        removedLineNumberBg={theme.diffRemovedLineNumberBg}
+                        showLineNumbers
+                      />
+                    </> : <>
+                      <Text fg={theme.warning}>Partial or non-text diff</Text>
+                      <Text fg={theme.textMuted}>{patch}</Text>
+                    </>}
+                  </Box>
+                ))}
               </>
             ) : (
-              <text fg={theme.textMuted}>No live worktree diff available for this card.</text>
+              <Text fg={theme.textMuted}>No live worktree diff available for this card.</Text>
             )}
-          </box>
+          </Box>
         ) : (
-          <box flexDirection="column" gap={1} paddingBottom={2}>
-            {loading ? <text fg={theme.textMuted}>Loading card activity...</text> : null}
+          <Box flexDirection="column" gap={1} paddingBottom={2}>
+            {loading ? <Text fg={theme.textMuted}>Loading card activity...</Text> : null}
 
             {detail?.card.prUrl ? (
-              <text fg={theme.secondary} wrapMode="none" truncate>
+              <Text fg={theme.secondary} wrapMode="none" truncate>
                 PR  {detail.card.prUrl}
-              </text>
+              </Text>
             ) : null}
 
             {detail?.card.result || detail?.card.body ? (
-              <box
+              <Box
                 backgroundColor={theme.backgroundPanel}
                 paddingLeft={2}
                 paddingRight={2}
@@ -292,23 +269,23 @@ export function WorkerCardPage(props: {
                 paddingBottom={1}
                 flexDirection="column"
               >
-                <markdown
+                <Markdown
                   syntaxStyle={syntaxStyle}
                   content={detail.card.result || detail.card.body}
                   conceal
                   fg={theme.text}
                   bg={theme.backgroundPanel}
                 />
-              </box>
+              </Box>
             ) : null}
 
             {visibleEntries.length > 0 ? (
-              <box flexDirection="column" gap={1} marginTop={1}>
-                <text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
+              <Box flexDirection="column" gap={1} marginTop={1}>
+                <Text fg={theme.textMuted} attributes={TextAttributes.BOLD}>
                   Recent activity
-                </text>
+                </Text>
                 {visibleEntries.map((entry) => (
-                  <box
+                  <Box
                     key={entry.id}
                     border={["left"]}
                     borderColor={entry.by === "captain" ? theme.primary : theme.borderSubtle}
@@ -316,35 +293,35 @@ export function WorkerCardPage(props: {
                     paddingLeft={2}
                     flexDirection="column"
                   >
-                    <text fg={theme.textMuted}>
-                      <span fg={entry.by === "captain" ? theme.primary : theme.text}>{entry.by}</span>{" "}
+                    <Text fg={theme.textMuted}>
+                      <Span fg={entry.by === "captain" ? theme.primary : theme.text}>{entry.by}</Span>{" "}
                       {entry.kind}   {formatTime(entry.createdAt)}
-                    </text>
-                    <markdown
+                    </Text>
+                    <Markdown
                       syntaxStyle={syntaxStyle}
                       content={truncateText(entry.text, 420)}
                       conceal
                       fg={theme.text}
                       bg={theme.background}
                     />
-                  </box>
+                  </Box>
                 ))}
-              </box>
+              </Box>
             ) : !loading ? (
-              <text fg={theme.textMuted}>No activity recorded yet.</text>
+              <Text fg={theme.textMuted}>No activity recorded yet.</Text>
             ) : null}
-          </box>
+          </Box>
         )}
-      </scrollbox>
+      </ScrollBox>
 
-      <box paddingLeft={3} paddingRight={3} paddingBottom={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
-        <text fg={theme.textMuted}>
-          <span fg={theme.text}>d</span> toggle diff   <span fg={theme.text}>pgup/pgdn</span> scroll   <span fg={theme.text}>esc</span> back to First Mate
-        </text>
-        <text fg={theme.textMuted}>
-          <span fg={theme.text}>o</span> web ui
-        </text>
-      </box>
-    </box>
+      <Box paddingLeft={3} paddingRight={3} paddingBottom={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
+        <Text fg={theme.textMuted}>
+          <Span fg={theme.text}>d</Span> toggle diff   <Span fg={theme.text}>pgup/pgdn</Span> scroll   <Span fg={theme.text}>esc</Span> back to First Mate
+        </Text>
+        <Text fg={theme.textMuted}>
+          <Span fg={theme.text}>o</Span> web ui
+        </Text>
+      </Box>
+    </Box>
   );
 }

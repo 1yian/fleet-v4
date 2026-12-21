@@ -1,9 +1,6 @@
 import type { CardSnapshot, ChatMessage } from "./types.ts";
 
-export function cardNumber(id: string): string {
-  const m = /^c-(\d+)$/u.exec(id);
-  return m ? `#${m[1]}` : id;
-}
+export { cardLabel as cardNumber } from "../board/cardIds.ts";
 
 export function formatTime(ts?: number): string {
   if (!ts) return "";
@@ -47,9 +44,9 @@ export function cardStatusLabel(card: CardSnapshot): string {
 }
 
 export function isVisibleChatMessage(msg: ChatMessage): boolean {
-  if (msg.role === "system") return false;
+  if (msg.role === "system" || msg.delivery === "withdrawn" || msg.fleetWake) return false;
   const text = (msg.text ?? "").trim();
-  if (!text && (!msg.tools || msg.tools.length === 0)) return false;
+  if (!text && !msg.ui?.openui && (!msg.tools || msg.tools.length === 0)) return false;
   if (msg.role === "user" && /^\[(?:worker|system|wake|pulse|card-event|timer)/iu.test(text)) return false;
   return true;
 }

@@ -1,7 +1,9 @@
+import { Box, Span, Text } from "./elements.ts";
 import { TextAttributes, type KeyEvent } from "@opentui/core";
 import { useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { VisualAnnotation } from "../board/types.ts";
+import { cardKey } from "../board/cardIds.ts";
+import type { LiveBusEvent, VisualAnnotation } from "../board/types.ts";
 import { FleetClient, isDecisionCard } from "./client.ts";
 import { ChatView } from "./components/chat-view.tsx";
 import { HelpDialog, SelectDialog, type DialogOption } from "./components/dialog.tsx";
@@ -67,107 +69,95 @@ export function FleetTuiApp(props: FleetTuiProps) {
     };
   }, []);
 
-  const inboxCards = useMemo(() => cards.filter(isDecisionCard), [cards]);
-  const runningCards = useMemo(() => cards.filter((c) => c.state === "running"), [cards]);
+  const [now, setNow] = useState(Date.now);
+  const decisions = useMemo(() => cards.filter(isDecisionCard), [cards]);
+  const inboxCards = useMemo(() => decisions.filter(c => !c.snoozeUntil || c.snoozeUntil <= now), [decisions, now]);
+  const workers = useMemo(() => cards.filter(c => !isDecisionCard(c)), [cards]);
+  const runningCards = useMemo(() => workers.filter(c => c.state === "running"), [workers]);
+
+  useEffect(() => {
+    const next = Math.min(...decisions.map(c => c.snoozeUntil ?? 0).filter(t => t > now));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(next - Date.now(), 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [decisions, now]);
 
   const openCardById = useCallback(
-    (rawId: string, list: readonly CardSnapshot[] = cards) => {
-      const norm = rawId.startsWith("#") ? `c-${rawId.slice(1)}` : rawId;
-      const found = list.find((c) => c.id === norm);
-      if (!found) {
-        setPage({ kind: "worker", cardId: norm });
-        return;
-      }
-      if (isDecisionCard(found)) {
-        setPage({ kind: "inbox", cardId: found.id });
-      } else {
-        setPage({ kind: "worker", cardId: found.id });
-      }
-    },
-    [cards],
+    (rawId: string, list: readonly CardSnapshot[]) => {
+      const cardId = cardKey(rawId);
+      const found = list.find(c => c.id === cardId);
+      if (!found) return showToast(`Card ${cardNumber(cardId)} not found`, "warning");
+      setPage(isDecisionCard(found) ? { kind: "inbox", cardId } : { kind: "worker", cardId });
+    }, [showToast],
   );
 
+  const applyEvent = useCallback((event: LiveBusEvent) => {
+    if (event.type === "chat.stream") {
+      const stream = event.data.stream as LiveStreamState;
+      if (stream.mateId === "firstmate") setStream(stream);
+    } else if (event.type === "chat.message") {
+      const msg = event.data.message as ChatMessage;
+      if (msg.mateId === "firstmate") {
+        setMessages(rows => [...rows.filter(m => m.id !== msg.id), msg].sort((a, b) => a.ts - b.ts).slice(-32));
+      }
+    } else if (event.data.card) {
+      const card = event.data.card as CardSnapshot;
+      setCards(rows => {
+        if (rows.some(c => c.id === card.id && c.updatedAt > card.updatedAt)) return rows;
+        return [card, ...rows.filter(c => c.id !== card.id)].sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+      setNow(event.ts);
+    }
+  }, []);
+
+  const pending = useRef<LiveBusEvent[] | null>(null);
   const refreshAll = useCallback(async () => {
+    const changes: LiveBusEvent[] = [];
+    pending.current = changes;
     try {
       const [boot, chat] = await Promise.all([client.bootstrap(), client.getChat(32)]);
+      if (pending.current !== changes) return;
       setCards(boot.cards);
+      setNow(boot.inboxNow);
       setMessages(chat.messages);
       setStream(chat.stream);
-      setConnected(true);
+      for (const event of changes) {
+        if (event.data.card || event.seq > chat.seq) applyEvent(event);
+      }
       if (!initializedRef.current) {
         initializedRef.current = true;
         if (props.initialCardId) {
           openCardById(props.initialCardId, boot.cards);
         } else if (props.initialView === "inbox") {
-          const first = boot.cards.find(isDecisionCard);
+          const first = boot.cards.find(c => isDecisionCard(c) && (!c.snoozeUntil || c.snoozeUntil <= boot.inboxNow));
           if (first) setPage({ kind: "inbox", cardId: first.id });
         } else if (props.initialView === "board") {
-          const first = boot.cards.find((c) => c.state === "running") ?? boot.cards[0];
+          const first = boot.cards.find(c => c.state === "running") ?? boot.cards.find(c => !isDecisionCard(c));
           if (first) setPage({ kind: "worker", cardId: first.id });
         }
       }
     } catch (err) {
-      setConnected(false);
-      showToast(err instanceof Error ? err.message : "Failed to reach Fleet server", "error", "Connection error");
+      if (pending.current === changes) showToast(err instanceof Error ? err.message : "Failed to reach Fleet server", "error", "Connection error");
+    } finally {
+      if (pending.current === changes) pending.current = null;
     }
-  }, [client, openCardById, props.initialCardId, props.initialView, showToast]);
+  }, [applyEvent, client, openCardById, props.initialCardId, props.initialView, showToast]);
+
+  useEffect(() => client.subscribeEvents(evt => {
+    if (evt.kind === "status") {
+      setConnected(false);
+    } else if (evt.kind === "connected") {
+      setConnected(true);
+      void refreshAll();
+    } else {
+      pending.current?.push(evt.event);
+      applyEvent(evt.event);
+    }
+  }), [client, refreshAll, applyEvent]);
 
   useEffect(() => {
-    void refreshAll();
-    const unsub = client.subscribeEvents((evt) => {
-      if (evt.kind === "status") {
-        setConnected(evt.connected);
-        return;
-      }
-      if (evt.kind === "connected") {
-        setConnected(true);
-        return;
-      }
-      const ev = evt.event;
-      const data = ev.data ?? {};
-      const mateId = typeof data["mateId"] === "string" ? data["mateId"] : "";
-      if (ev.type === "chat:delta" && mateId === "firstmate") {
-        const delta = typeof data["delta"] === "string" ? data["delta"] : "";
-        setStream((prev) => ({
-          mateId: "firstmate",
-          busy: true,
-          partialText: (prev?.partialText ?? "") + delta,
-          activeTools: prev?.activeTools ?? [],
-          startedAt: prev?.startedAt ?? Date.now(),
-        }));
-        return;
-      }
-      if (ev.type === "chat:tool" && mateId === "firstmate") {
-        const name = typeof data["name"] === "string" ? data["name"] : "tool";
-        setStream((prev) => ({
-          mateId: "firstmate",
-          busy: true,
-          partialText: prev?.partialText ?? "",
-          activeTools: [...(prev?.activeTools ?? []), { name, input: data["input"] }],
-          startedAt: prev?.startedAt ?? Date.now(),
-        }));
-        return;
-      }
-      if (ev.type === "chat:done" && mateId === "firstmate") {
-        setStream(null);
-        void client
-          .getChat(32)
-          .then((chat) => {
-            setMessages(chat.messages);
-            setStream(chat.stream);
-          })
-          .catch(() => undefined);
-        return;
-      }
-      if (ev.type === "card:updated" || ev.type === "card:created" || ev.type === "card:removed" || ev.type === "pulse") {
-        void client
-          .bootstrap()
-          .then((boot) => setCards(boot.cards))
-          .catch(() => undefined);
-      }
-    });
-    return unsub;
-  }, [client, refreshAll]);
+    if (page.kind === "inbox" && !decisions.some(c => c.id === page.cardId)) setPage({ kind: "chat" });
+  }, [page, decisions]);
 
   useSelectionHandler((selection) => {
     const selectedText = selection.getSelectedText();
@@ -202,9 +192,6 @@ export function FleetTuiApp(props: FleetTuiProps) {
       }
       try {
         await client.sendChat(text);
-        const chat = await client.getChat(32);
-        setMessages(chat.messages);
-        setStream(chat.stream);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to send message", "error");
       }
@@ -226,6 +213,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
     }
   }, [client, props.preview, showToast]);
 
+  const sending = useRef(false);
   const handleSubmitDecision = useCallback(
     async (
       card: DecisionCard,
@@ -246,6 +234,8 @@ export function FleetTuiApp(props: FleetTuiProps) {
         );
         return;
       }
+      if (sending.current) return;
+      sending.current = true;
       try {
         await client.resolveCard(card.id, {
           promptId: card.cardUi?.promptId,
@@ -260,11 +250,11 @@ export function FleetTuiApp(props: FleetTuiProps) {
             : `Submitted decision for ${cardNumber(card.id)}`,
           "success",
         );
-        setPage({ kind: "chat" });
-        const boot = await client.bootstrap();
-        setCards(boot.cards);
+        setPage(current => current.kind === "inbox" && current.cardId === card.id ? { kind: "chat" } : current);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to submit decision", "error");
+      } finally {
+        sending.current = false;
       }
     },
     [client, props.preview, showToast],
@@ -281,9 +271,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
         const until = minutes === null ? null : Date.now() + minutes * 60_000;
         await client.snoozeCard(card.id, until, reason);
         showToast(`Snoozed ${cardNumber(card.id)} (${reason})`, "info");
-        setPage({ kind: "chat" });
-        const boot = await client.bootstrap();
-        setCards(boot.cards);
+        setPage(current => current.kind === "inbox" && current.cardId === card.id ? { kind: "chat" } : current);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to snooze card", "error");
       }
@@ -331,11 +319,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
       return;
     }
 
-    if (key.ctrl && key.name === "i") {
-      key.preventDefault();
-      cycleInboxCard();
-      return;
-    }
+    if (modal.kind !== "none" || cardEditing) return;
 
     if (key.name === "f1") {
       key.preventDefault();
@@ -349,18 +333,10 @@ export function FleetTuiApp(props: FleetTuiProps) {
     }
     if (key.name === "f3") {
       key.preventDefault();
-      const firstWorker = runningCards[0] ?? cards[0];
+      const firstWorker = runningCards[0] ?? workers[0];
       if (firstWorker) setPage({ kind: "worker", cardId: firstWorker.id });
       return;
     }
-
-    if (key.name === "escape" && modal.kind === "none" && page.kind === "chat" && stream?.busy) {
-      key.preventDefault();
-      void handleInterrupt();
-      return;
-    }
-
-    if (modal.kind !== "none" || cardEditing) return;
 
     if (page.kind !== "chat" && key.raw === "?") {
       key.preventDefault();
@@ -368,7 +344,34 @@ export function FleetTuiApp(props: FleetTuiProps) {
     }
   });
 
-  const paletteOptions = useMemo<DialogOption[]>(() => {
+  const commands: DialogOption[] = [
+    {
+      id: "inbox", title: "/inbox", description: "Open the next decision", shortcut: "f2",
+      onSelect: () => { setModal({ kind: "none" }); cycleInboxCard(); },
+    },
+    {
+      id: "annotate", title: "/annotate", description: "Pin feedback on the first Inbox card",
+      onSelect: () => {
+        setModal({ kind: "none" });
+        const first = inboxCards[0];
+        if (first) setPage({ kind: "inbox", cardId: first.id, annotate: true });
+        else showToast("Inbox is clear");
+      },
+    },
+    {
+      id: "theme", title: "/theme", description: "Switch theme", shortcut: "ctrl+t",
+      onSelect: () => setModal({ kind: "theme" }),
+    },
+    {
+      id: "web", title: "/web", description: "Open Fleet Web UI", shortcut: page.kind === "chat" ? undefined : "o",
+      onSelect: () => {
+        setModal({ kind: "none" });
+        handleOpenWeb(page.kind === "chat" ? undefined : page.cardId);
+      },
+    },
+  ];
+
+  const paletteOptions = () => {
     const items: DialogOption[] = [
       {
         id: "page-chat",
@@ -384,10 +387,10 @@ export function FleetTuiApp(props: FleetTuiProps) {
       },
     ];
 
-    for (const c of inboxCards.slice(0, 8)) {
+    for (const c of decisions) {
       items.push({
         id: `inbox-${c.id}`,
-        category: "Inbox",
+        category: inboxCards.includes(c) ? "Inbox" : "Snoozed",
         title: `${cardNumber(c.id)} ${c.title}`,
         description: c.project ?? "needs you",
         current: page.kind === "inbox" && page.cardId === c.id,
@@ -398,12 +401,12 @@ export function FleetTuiApp(props: FleetTuiProps) {
       });
     }
 
-    for (const c of runningCards.slice(0, 6)) {
+    for (const c of workers) {
       items.push({
         id: `worker-${c.id}`,
         category: "Workers",
         title: `${cardNumber(c.id)} ${c.title}`,
-        description: c.project ?? "running",
+        description: c.project ?? c.state,
         current: page.kind === "worker" && page.cardId === c.id,
         onSelect: () => {
           setPage({ kind: "worker", cardId: c.id });
@@ -423,25 +426,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
           setModal({ kind: "none" });
         },
       },
-      {
-        id: "switch-theme",
-        category: "View",
-        title: "Switch theme",
-        description: theme.name,
-        shortcut: "ctrl+t",
-        onSelect: () => setModal({ kind: "theme" }),
-      },
-      {
-        id: "open-web",
-        category: "Actions",
-        title: "Open Fleet Web UI",
-        description: client.webUrl,
-        shortcut: "o",
-        onSelect: () => {
-          setModal({ kind: "none" });
-          handleOpenWeb(page.kind === "chat" ? undefined : page.cardId);
-        },
-      },
+      ...commands.filter(c => page.kind === "chat" || c.id !== "annotate").map(c => ({ ...c, category: "Actions" })),
       {
         id: "refresh",
         category: "Actions",
@@ -449,7 +434,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
         onSelect: () => {
           setModal({ kind: "none" });
           void refreshAll();
-          showToast("Refreshed Fleet snapshot", "info");
+          showToast("Refreshing Fleet snapshot", "info");
         },
       },
       {
@@ -469,18 +454,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
     );
 
     return items;
-  }, [
-    page,
-    inboxCards,
-    runningCards,
-    sidebarOpen,
-    theme.name,
-    client.webUrl,
-    handleOpenWeb,
-    refreshAll,
-    showToast,
-    props,
-  ]);
+  };
 
   const themeOptions = useMemo<DialogOption[]>(
     () =>
@@ -500,7 +474,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
   );
 
   const activeInboxCard =
-    page.kind === "inbox" ? inboxCards.find((c) => c.id === page.cardId) ?? null : null;
+    page.kind === "inbox" ? decisions.find((c) => c.id === page.cardId) ?? null : null;
   const activeWorkerCard =
     page.kind === "worker" ? cards.find((c) => c.id === page.cardId) ?? null : null;
 
@@ -508,14 +482,14 @@ export function FleetTuiApp(props: FleetTuiProps) {
   const serverLabel = client.apiUrl.replace(/^https?:\/\//u, "");
 
   return (
-    <box
+    <Box
       width={dimensions.width}
       height={dimensions.height}
       flexDirection="column"
       backgroundColor={theme.background}
       position="relative"
     >
-      <box
+      <Box
         height={2}
         width="100%"
         flexShrink={0}
@@ -529,49 +503,51 @@ export function FleetTuiApp(props: FleetTuiProps) {
         justifyContent="space-between"
         alignItems="center"
       >
-        <box flexDirection="row" gap={1} alignItems="center" flexGrow={1} minWidth={0}>
-          <text
+        <Box flexDirection="row" gap={1} alignItems="center" flexGrow={1} minWidth={0}>
+          <Text
             fg={theme.text}
             attributes={TextAttributes.BOLD}
             onMouseUp={() => setPage({ kind: "chat" })}
             flexShrink={0}
           >
             fleet
-          </text>
+          </Text>
           {page.kind === "chat" ? (
-            <text fg={theme.textMuted} flexShrink={0}>
+            <Text fg={theme.textMuted} flexShrink={0}>
               / First Mate
-            </text>
+            </Text>
           ) : (
-            <text fg={theme.textMuted} wrapMode="none" truncate flexGrow={1}>
+            <Text fg={theme.textMuted} wrapMode="none" truncate flexGrow={1}>
               /{" "}
-              <span fg={page.kind === "inbox" ? theme.primary : theme.secondary}>
+              <Span fg={page.kind === "inbox" ? theme.primary : theme.secondary}>
                 {cardNumber(page.cardId)}
-              </span>{" "}
+              </Span>{" "}
               {truncateText(activeInboxCard?.title ?? activeWorkerCard?.title ?? "", 48)}
-            </text>
+            </Text>
           )}
-        </box>
+        </Box>
 
-        <box flexDirection="row" gap={2} alignItems="center" flexShrink={0}>
-          <text fg={theme.textMuted} onMouseUp={() => setModal({ kind: "theme" })}>
+        <Box flexDirection="row" gap={2} alignItems="center" flexShrink={0}>
+          <Text fg={theme.textMuted} onMouseUp={() => setModal({ kind: "theme" })}>
             {theme.name.toLowerCase()}
-          </text>
-          <text fg={connected ? theme.success : theme.warning}>
-            ● <span fg={theme.textMuted}>{props.preview ? "preview" : connected ? "live" : "offline"}</span>
-          </text>
-          <text fg={theme.textMuted} onMouseUp={() => setModal({ kind: "palette" })}>
-            <span fg={theme.text}>ctrl+p</span>
-          </text>
-        </box>
-      </box>
+          </Text>
+          <Text fg={connected ? theme.success : theme.warning}>
+            ● <Span fg={theme.textMuted}>{props.preview ? "preview" : connected ? "live" : "offline"}</Span>
+          </Text>
+          <Text fg={theme.textMuted} onMouseUp={() => setModal({ kind: "palette" })}>
+            <Span fg={theme.text}>ctrl+p</Span>
+          </Text>
+        </Box>
+      </Box>
 
-      <box flexGrow={1} minHeight={0} minWidth={0} flexDirection="row">
+      <Box flexGrow={1} minHeight={0} minWidth={0} flexDirection="row">
         {page.kind === "inbox" && activeInboxCard ? (
           <InboxCardPage
             theme={theme}
             syntaxStyle={syntaxStyle}
+            key={`${activeInboxCard.id}:${activeInboxCard.cardUi?.promptId ?? ""}`}
             card={activeInboxCard}
+            initialAnnotate={page.annotate}
             active={modal.kind === "none"}
             onBackToChat={() => setPage({ kind: "chat" })}
             onSubmitDecision={(card, reply, uiState, annotations, mode) =>
@@ -579,7 +555,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
             }
             onOpenWeb={(id) => handleOpenWeb(id)}
             onSnooze={(card) => setModal({ kind: "snooze", card })}
-            onOpenWorkerCard={(cardId) => openCardById(cardId)}
+            onOpenWorkerCard={(cardId) => openCardById(cardId, cards)}
             onEditingChange={setCardEditing}
           />
         ) : page.kind === "worker" && activeWorkerCard ? (
@@ -587,6 +563,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
             theme={theme}
             syntaxStyle={syntaxStyle}
             client={client}
+            key={activeWorkerCard.id}
             card={activeWorkerCard}
             active={modal.kind === "none"}
             onBackToChat={() => setPage({ kind: "chat" })}
@@ -603,6 +580,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
             preview={props.preview}
             connected={connected}
             serverLabel={serverLabel}
+            commands={commands}
             onSendMessage={(text) => void handleSendMessage(text)}
             onInterrupt={() => void handleInterrupt()}
             onOpenPalette={() => setModal({ kind: "palette" })}
@@ -612,23 +590,23 @@ export function FleetTuiApp(props: FleetTuiProps) {
         {showSidebar ? (
           <Sidebar
             theme={theme}
-            cards={cards}
+            cards={workers}
+            inbox={inboxCards}
             page={page}
             connected={connected}
             preview={props.preview}
-            serverLabel={serverLabel}
             onSelectChat={() => setPage({ kind: "chat" })}
             onSelectInboxCard={(cardId) => setPage({ kind: "inbox", cardId })}
             onSelectWorkerCard={(cardId) => setPage({ kind: "worker", cardId })}
           />
         ) : null}
-      </box>
+      </Box>
 
       {modal.kind === "palette" ? (
         <SelectDialog
           title="Commands"
           placeholder="Search commands, inbox, or workers..."
-          options={paletteOptions}
+          options={paletteOptions()}
           theme={theme}
           width={dimensions.width}
           height={dimensions.height}
@@ -679,6 +657,6 @@ export function FleetTuiApp(props: FleetTuiProps) {
       ) : null}
 
       <ToastOverlay toast={toast} theme={theme} maxWidth={dimensions.width} onDismiss={() => setToast(null)} />
-    </box>
+    </Box>
   );
 }

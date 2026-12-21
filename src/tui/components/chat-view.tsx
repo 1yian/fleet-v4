@@ -1,3 +1,4 @@
+import { Box, Markdown, ScrollBox, Span, Text } from "../elements.ts";
 import { type ScrollBoxRenderable, type SyntaxStyle } from "@opentui/core";
 import { useEffect, useRef } from "react";
 import { looksLikeOpenUi, parseOpenUiBody } from "../openui-parse.ts";
@@ -6,6 +7,7 @@ import { SplitBorderChars } from "../theme.ts";
 import type { ChatMessage, LiveStreamState } from "../types.ts";
 import { cleanToolLabel, formatTime, isVisibleChatMessage } from "../utils.ts";
 import { OpenUiView } from "./openui-view.tsx";
+import type { DialogOption } from "./dialog.tsx";
 import { PromptBox } from "./prompt.tsx";
 
 export function ChatView(props: {
@@ -17,6 +19,7 @@ export function ChatView(props: {
   readonly preview: boolean;
   readonly connected: boolean;
   readonly serverLabel: string;
+  readonly commands: readonly DialogOption[];
   readonly onSendMessage: (text: string) => void;
   readonly onInterrupt: () => void;
   readonly onOpenPalette: () => void;
@@ -26,16 +29,11 @@ export function ChatView(props: {
   const visible = props.messages.filter(isVisibleChatMessage);
   const streaming = Boolean(props.stream?.busy);
 
-  useEffect(() => {
-    const sb = scrollRef.current;
-    if (sb) {
-      sb.scrollTo(sb.scrollHeight);
-    }
-  }, [visible.length, props.stream?.partialText]);
+  useEffect(() => { scrollRef.current?.scrollTo(Infinity); }, [visible.length]);
 
   return (
-    <box flexGrow={1} minWidth={0} minHeight={0} flexDirection="column" backgroundColor={theme.background}>
-      <scrollbox
+    <Box flexGrow={1} minWidth={0} minHeight={0} flexDirection="column" backgroundColor={theme.background}>
+      <ScrollBox
         ref={scrollRef}
         flexGrow={1}
         minHeight={0}
@@ -53,20 +51,20 @@ export function ChatView(props: {
           },
         }}
       >
-        <box flexDirection="column" gap={1} paddingBottom={1}>
+        <Box flexDirection="column" gap={1} paddingBottom={1}>
           {visible.length === 0 ? (
-            <box paddingLeft={2} paddingTop={2} flexDirection="column" gap={1}>
-              <text fg={theme.text}>Welcome to Fleet.</text>
-              <text fg={theme.textMuted}>
-                Message First Mate below, or press 2 for Inbox decisions and 3 for the live Board.
-              </text>
-            </box>
+            <Box paddingLeft={2} paddingTop={2} flexDirection="column" gap={1}>
+              <Text fg={theme.text}>Welcome to Fleet.</Text>
+              <Text fg={theme.textMuted}>
+                Message First Mate below, or press / for commands or Ctrl+P to jump to a card.
+              </Text>
+            </Box>
           ) : null}
 
           {visible.map((msg) => {
             if (msg.role === "user") {
               return (
-                <box
+                <Box
                   key={msg.id}
                   width="100%"
                   border={["left"]}
@@ -74,7 +72,7 @@ export function ChatView(props: {
                   customBorderChars={SplitBorderChars}
                   flexShrink={0}
                 >
-                  <box
+                  <Box
                     width="100%"
                     backgroundColor={theme.backgroundPanel}
                     paddingTop={1}
@@ -83,43 +81,43 @@ export function ChatView(props: {
                     paddingRight={2}
                     flexDirection="column"
                   >
-                    <text fg={theme.text} wrapMode="word">
+                    <Text fg={theme.text} wrapMode="word">
                       {(msg.text ?? "").trim()}
-                    </text>
-                  </box>
-                </box>
+                    </Text>
+                  </Box>
+                </Box>
               );
             }
 
             const tools = msg.tools ?? [];
-            const body = (msg.text ?? "").trim();
+            const body = (msg.ui?.openui ?? msg.text ?? "").trim();
 
             return (
-              <box key={msg.id} flexDirection="column" paddingLeft={3} paddingRight={1} gap={0} flexShrink={0}>
+              <Box key={msg.id} flexDirection="column" paddingLeft={3} paddingRight={1} gap={0} flexShrink={0}>
                 {tools.length > 0 ? (
-                  <box flexDirection="column" marginBottom={body ? 1 : 0}>
+                  <Box flexDirection="column" marginBottom={body ? 1 : 0}>
                     {tools.slice(0, 6).map((t, ti) => (
-                      <text key={`${msg.id}-t-${ti}`} fg={theme.textMuted} wrapMode="none" truncate>
-                        <span fg={t.status === "error" ? theme.error : theme.textDim}>→</span>{" "}
+                      <Text key={`${msg.id}-t-${ti}`} fg={theme.textMuted} wrapMode="none" truncate>
+                        <Span fg={t.status === "error" ? theme.error : theme.textDim}>→</Span>{" "}
                         {cleanToolLabel(t.name, t.input)}
-                      </text>
+                      </Text>
                     ))}
                     {tools.length > 6 ? (
-                      <text fg={theme.textDim}>  +{tools.length - 6} more tool calls</text>
+                      <Text fg={theme.textDim}>  +{tools.length - 6} more tool calls</Text>
                     ) : null}
-                  </box>
+                  </Box>
                 ) : null}
 
                 {body ? (
                   looksLikeOpenUi(body) ? (
                     <OpenUiView
-                      parsed={parseOpenUiBody(body)}
+                      parsed={parseOpenUiBody(body, msg.ui?.uiState)}
                       theme={theme}
                       syntaxStyle={syntaxStyle}
                       surfaceBg={theme.background}
                     />
                   ) : (
-                    <markdown
+                    <Markdown
                       syntaxStyle={syntaxStyle}
                       content={body}
                       conceal
@@ -129,22 +127,22 @@ export function ChatView(props: {
                   )
                 ) : null}
 
-                <text fg={theme.textDim} marginTop={0}>
-                  <span fg={theme.primary}>▣</span> First Mate{msg.ts ? `  ${formatTime(msg.ts)}` : ""}
-                </text>
-              </box>
+                <Text fg={theme.textDim} marginTop={0}>
+                  <Span fg={theme.primary}>▣</Span> First Mate{msg.ts ? `  ${formatTime(msg.ts)}` : ""}
+                </Text>
+              </Box>
             );
           })}
 
           {streaming ? (
-            <box flexDirection="column" paddingLeft={3} paddingRight={1} flexShrink={0}>
+            <Box flexDirection="column" paddingLeft={3} paddingRight={1} flexShrink={0}>
               {(props.stream?.activeTools ?? []).slice(-1).map((tool, i) => (
-                <text key={`stream-tool-${i}`} fg={theme.textMuted}>
-                  <span fg={theme.primary}>→</span> {cleanToolLabel(tool.name, tool.input)}
-                </text>
+                <Text key={`stream-tool-${i}`} fg={theme.textMuted}>
+                  <Span fg={theme.primary}>→</Span> {cleanToolLabel(tool.name, tool.input)}
+                </Text>
               ))}
               {props.stream?.partialText?.trim() ? (
-                <markdown
+                <Markdown
                   syntaxStyle={syntaxStyle}
                   content={props.stream.partialText.trim()}
                   streaming
@@ -153,14 +151,14 @@ export function ChatView(props: {
                   bg={theme.background}
                 />
               ) : (
-                <text fg={theme.textMuted}>Thinking...</text>
+                <Text fg={theme.textMuted}>Thinking...</Text>
               )}
-            </box>
+            </Box>
           ) : null}
-        </box>
-      </scrollbox>
+        </Box>
+      </ScrollBox>
 
-      <box paddingLeft={2} paddingRight={2} paddingBottom={1} flexShrink={0}>
+      <Box paddingLeft={2} paddingRight={2} paddingBottom={1} flexShrink={0}>
         <PromptBox
           theme={theme}
           focused={props.promptFocused}
@@ -168,11 +166,12 @@ export function ChatView(props: {
           preview={props.preview}
           connected={props.connected}
           serverLabel={props.serverLabel}
+          commands={props.commands}
           onSubmit={props.onSendMessage}
           onInterrupt={props.onInterrupt}
           onOpenPalette={props.onOpenPalette}
         />
-      </box>
-    </box>
+      </Box>
+    </Box>
   );
 }

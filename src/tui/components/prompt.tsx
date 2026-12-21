@@ -1,5 +1,7 @@
+import { Box, Span, Text, TextArea } from "../elements.ts";
 import { TextAttributes, type KeyEvent, type TextareaRenderable } from "@opentui/core";
 import { useEffect, useRef, useState } from "react";
+import type { DialogOption } from "./dialog.tsx";
 import type { FleetTheme } from "../theme.ts";
 import { OPENCODE_BLOCK_FRAMES, PromptBottomHalfChars, PromptLeftCapChars, SplitBorderChars } from "../theme.ts";
 
@@ -10,6 +12,7 @@ export function PromptBox(props: {
   readonly preview: boolean;
   readonly connected: boolean;
   readonly serverLabel: string;
+  readonly commands: readonly DialogOption[];
   readonly onSubmit: (text: string) => void;
   readonly onInterrupt: () => void;
   readonly onOpenPalette: () => void;
@@ -26,24 +29,54 @@ export function PromptBox(props: {
 
   const accentColor = props.streaming ? theme.warning : props.focused ? theme.primary : theme.border;
 
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState(0);
+  const matches = (text: string) => text.startsWith("/") ? props.commands.filter(c => c.title.startsWith(text.toLowerCase())) : [];
+  const options = matches(query);
+  const run = (command: DialogOption) => {
+    inputRef.current?.clear();
+    command.onSelect();
+  };
+
   const handleSubmit = () => {
     const node = inputRef.current;
     if (!node) return;
     const text = node.plainText.trim();
     if (!text) return;
+    const command = matches(node.plainText)[selected];
+    if (command) return run(command);
     node.clear();
     props.onSubmit(text);
   };
 
   return (
-    <box width="100%" flexDirection="column" flexShrink={0}>
-      <box
+    <Box width="100%" flexDirection="column" flexShrink={0}>
+      {props.focused && options.length > 0 ? (
+        <Box backgroundColor={theme.backgroundPanel} paddingY={1} marginBottom={1}>
+          {options.map((option, i) => (
+            <Box
+              key={option.id}
+              flexDirection="row"
+              paddingX={3}
+              backgroundColor={i === selected ? theme.backgroundElement : theme.backgroundPanel}
+              onMouseOver={() => setSelected(i)}
+              onMouseUp={() => run(option)}
+            >
+              <Text width={13} fg={i === selected ? theme.primary : theme.text} attributes={TextAttributes.BOLD}>
+                {option.title}
+              </Text>
+              <Text fg={theme.textMuted}>{option.description}</Text>
+            </Box>
+          ))}
+        </Box>
+      ) : null}
+      <Box
         width="100%"
         border={["left"]}
         borderColor={accentColor}
         customBorderChars={{ ...SplitBorderChars, bottomLeft: "╹" }}
       >
-        <box
+        <Box
           width="100%"
           paddingLeft={2}
           paddingRight={2}
@@ -51,7 +84,7 @@ export function PromptBox(props: {
           backgroundColor={theme.backgroundPanel}
           flexDirection="column"
         >
-          <textarea
+          <TextArea
             ref={inputRef}
             width="100%"
             minHeight={1}
@@ -63,7 +96,32 @@ export function PromptBox(props: {
             focusedTextColor={theme.text}
             focusedBackgroundColor="transparent"
             cursorColor={props.focused ? theme.primary : theme.backgroundPanel}
+            onContentChange={() => {
+              setQuery(inputRef.current?.plainText ?? "");
+              setSelected(0);
+            }}
             onKeyDown={(e: KeyEvent) => {
+              const node = inputRef.current;
+              if (!node || !props.focused) return;
+              const choices = matches(node.plainText);
+              if (e.name === "escape") {
+                e.preventDefault();
+                if (choices.length) node.clear();
+                else if (props.streaming) props.onInterrupt();
+                return;
+              }
+              if (choices.length && (e.name === "up" || e.name === "down")) {
+                e.preventDefault();
+                setSelected(i => (i + (e.name === "down" ? 1 : -1) + choices.length) % choices.length);
+                return;
+              }
+              if (choices[selected] && e.name === "tab") {
+                e.preventDefault();
+                const title = choices[selected]!.title;
+                node.setText(title);
+                node.cursorOffset = title.length;
+                return;
+              }
               if ((e.name === "return" || e.name === "linefeed") && !e.shift && !e.meta && !e.option) {
                 e.preventDefault();
                 handleSubmit();
@@ -71,50 +129,50 @@ export function PromptBox(props: {
             }}
             onSubmit={handleSubmit}
           />
-          <box flexDirection="row" paddingTop={1} gap={2} justifyContent="space-between">
-            <box flexDirection="row" gap={1}>
-              <text fg={props.focused ? theme.primary : theme.textMuted} attributes={TextAttributes.BOLD}>
+          <Box flexDirection="row" paddingTop={1} gap={2} justifyContent="space-between">
+            <Box flexDirection="row" gap={1}>
+              <Text fg={props.focused ? theme.primary : theme.textMuted} attributes={TextAttributes.BOLD}>
                 First Mate
-              </text>
-              <text fg={theme.textMuted}>
+              </Text>
+              <Text fg={theme.textMuted}>
                 {props.preview ? "preview mode" : props.connected ? "live" : "reconnecting"}
-              </text>
-            </box>
-            <text fg={theme.textDim}>enter send   shift+enter newline</text>
-          </box>
-        </box>
-      </box>
-      <box height={1} width="100%" border={["left"]} borderColor={accentColor} customBorderChars={PromptLeftCapChars}>
-        <box
+              </Text>
+            </Box>
+            <Text fg={theme.textDim}>{options.length ? "↑/↓ pick   tab complete   enter run" : "/ commands   enter send   shift+enter newline"}</Text>
+          </Box>
+        </Box>
+      </Box>
+      <Box height={1} width="100%" border={["left"]} borderColor={accentColor} customBorderChars={PromptLeftCapChars}>
+        <Box
           height={1}
           width="100%"
           border={["bottom"]}
           borderColor={theme.backgroundPanel}
           customBorderChars={PromptBottomHalfChars}
         />
-      </box>
-      <box width="100%" flexDirection="row" justifyContent="space-between" gap={2} paddingLeft={1} paddingRight={1}>
+      </Box>
+      <Box width="100%" flexDirection="row" justifyContent="space-between" gap={2} paddingLeft={1} paddingRight={1}>
         {props.streaming ? (
-          <box flexDirection="row" gap={1}>
-            <text fg={theme.primary}>{OPENCODE_BLOCK_FRAMES[frame]}</text>
-            <text fg={theme.text} onMouseUp={props.onInterrupt}>
-              esc <span fg={theme.textMuted}>interrupt</span>
-            </text>
-          </box>
+          <Box flexDirection="row" gap={1}>
+            <Text fg={theme.primary}>{OPENCODE_BLOCK_FRAMES[frame]}</Text>
+            <Text fg={theme.text} onMouseUp={props.onInterrupt}>
+              esc <Span fg={theme.textMuted}>interrupt</Span>
+            </Text>
+          </Box>
         ) : (
-          <text fg={theme.textMuted} wrapMode="none" truncate>
+          <Text fg={theme.textMuted} wrapMode="none" truncate>
             {props.serverLabel}
-          </text>
+          </Text>
         )}
-        <box flexDirection="row" gap={2} flexShrink={0}>
-          <text fg={theme.textMuted} onMouseUp={props.onOpenPalette}>
-            <span fg={theme.text}>ctrl+p</span> commands
-          </text>
-          <text fg={theme.textMuted}>
-            <span fg={theme.text}>ctrl+b</span> sidebar
-          </text>
-        </box>
-      </box>
-    </box>
+        <Box flexDirection="row" gap={2} flexShrink={0}>
+          <Text fg={theme.textMuted} onMouseUp={props.onOpenPalette}>
+            <Span fg={theme.text}>ctrl+p</Span> jump
+          </Text>
+          <Text fg={theme.textMuted}>
+            <Span fg={theme.text}>ctrl+b</Span> sidebar
+          </Text>
+        </Box>
+      </Box>
+    </Box>
   );
 }

@@ -38,9 +38,15 @@ function patchBoard(data: BoardData, event: LiveBusEvent & { pulse?: FleetPulse 
   return { ...data, cards: upsert(data.cards, card), pulse: event.pulse ?? data.pulse, inboxNow: Math.max(data.inboxNow, event.ts) };
 }
 
+function linkedView(): NavView | undefined {
+  if (location.hash === "#browser") return { kind: "browser" };
+  const id = /^#card\/(c-[a-z0-9-]+|\d+)$/iu.exec(location.hash)?.[1];
+  if (id) return { kind: "card", cardId: /^\d+$/u.test(id) ? `c-${id}` : id };
+}
+
 export function App() {
   const [data, setData] = useState<BoardData | null>(null), [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<NavView>(() => location.hash === "#browser" ? { kind: "browser" } : { kind: "chat", mateId: "firstmate" });
+  const [view, setView] = useState<NavView>(() => linkedView() ?? { kind: "chat", mateId: "firstmate" });
   const [theme, setTheme] = useState<"dark" | "light">(() => (localStorage.getItem("fleet-theme") === "light" ? "light" : "dark"));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const sidebarToggle = useSidebarToggle(theme);
@@ -229,13 +235,15 @@ export function App() {
     } finally { void loadMateChat(mateId); void refreshBootstrap(); }
   };
   const selectView = useCallback((next: NavView) => {
-    if (next.kind === "browser" || location.hash === "#browser") history.replaceState(null, "", next.kind === "browser" ? "#browser" : location.pathname + location.search);
+    const hash = next.kind === "browser" ? "#browser" : next.kind === "card" ? `#card/${encodeURIComponent(next.cardId)}` : "";
+    if (hash || linkedView()) history.replaceState(null, "", hash || location.pathname + location.search);
     setView(next); closeMobileNav();
   }, [closeMobileNav]);
   useEffect(() => {
     const onHash = () => {
-      if (location.hash === "#browser") selectView({ kind: "browser" });
-      else if (activeView.current.kind === "browser") selectView({ kind: "chat", mateId: "firstmate" });
+      const next = linkedView();
+      if (next) selectView(next);
+      else if (activeView.current.kind === "browser" || activeView.current.kind === "card") selectView({ kind: "chat", mateId: "firstmate" });
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);

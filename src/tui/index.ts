@@ -1,5 +1,5 @@
 import { resolveApiUrl } from "./client.ts";
-import type { TuiLaunchOptions, TuiView } from "./types.ts";
+import type { TuiView } from "./types.ts";
 
 function parseFlag(args: readonly string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -32,9 +32,8 @@ export async function runTui(args: readonly string[]): Promise<void> {
     rawView === "chat" || rawView === "inbox" || rawView === "board" ? rawView : undefined;
   const initialCardId = parseFlag(args, "--card");
 
-  const launchHref = new URL("./launch.tsx", import.meta.url).href;
-  const mod = (await import(launchHref)) as { launchTui: (opts: TuiLaunchOptions) => Promise<void> };
-  await mod.launchTui({ apiUrl, webUrl, preview, initialView, initialCardId });
+  const { launchTui } = await import("./launch.tsx");
+  await launchTui({ apiUrl, webUrl, preview, initialView, initialCardId });
 }
 
 if (import.meta.main) {
