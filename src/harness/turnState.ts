@@ -219,8 +219,8 @@ export class MateTurns {
   poll(store: CardStore, prepare: (batch: WakeBatch) => Promise<WakeAdmission>, onError: (err: unknown) => void) {
     const now = Date.now();
     if (this.admitting || this.retryAfter > now || now - this.lastWakeAt < this.minWakeGapMs) return;
-    const pending = store.pendingWake();
-    if (!pending || (!pending.hasBatch && now - pending.earliestAt < this.coalesceMs)) return;
+    const pending = store.pendingWake(this.coalesceMs);
+    if (!pending || (!pending.hasBatch && now < pending.dueAt)) return;
     const admitting = this.admitting = this.admitWake(store, prepare)
       .catch((err: unknown) => { this.retryAfter = Date.now() + 60_000; onError(err); })
       .finally(() => { if (this.admitting === admitting) this.admitting = undefined; });

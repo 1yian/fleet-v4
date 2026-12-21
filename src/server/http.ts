@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { FleetPulse, LiveBusEvent } from "../board/types.ts";
+import { presenceAction } from "../board/presence.ts";
 import { createCardSnapshotter } from "../board/snapshot.ts";
 import { attachedText } from "../attachments.ts";
 import { HostConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../config/schema.ts";
@@ -156,13 +157,18 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       try { runtime.router.accounts.patch(id, z.object({ name: z.string().trim().min(1).max(64).optional(), preferred: z.boolean().optional(), paused: z.boolean().optional() }).strict().parse(await req.json())); return json({ ok: true }); } catch { return json({ error: "Invalid account update" }, 400); }
     }],
     ["DELETE", /^\/api\/accounts\/([\w-]+)$/u, async ({ m }) => { const id = dec(m); if (!(await runtime.router.getAccountStatuses()).some((a) => a.id === id)) return notFound(); await runtime.router.accounts.delete(id); return json({ ok: true }); }],
+    ["POST", /^\/api\/presence$/u, async ({ req }) => {
+      const input = presenceAction.safeParse(await req.json().catch(() => null));
+      if (!input.success) return json({ error: "Invalid presence action" }, 400);
+      return json(runtime.cards.presence.update(input.data));
+    }],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
     ["GET", /^\/api\/health$/u, () => json({ ok: true })],
     ["GET", /^\/api\/service-check$/u, async () => json(await runtime.checkLocalService())],
     ["GET", /^\/api\/bootstrap$/u, () => {
       const config = runtime.configStore.get(), now = Date.now();
       return json({
-        config, inboxNow: now, pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
+        config, inboxNow: now, presence: runtime.cards.presence.current, pulse: runtime.cards.getPulse(), cards: runtime.cards.list().map(snapshotCard),
         forks: runtime.cards.listForks(),
         triggers: triggerSummaries(runtime, now), initiatives: runtime.cards.listInitiatives(), jev: runtime.decisions.getStats(),
         scrubber: runtime.scrubber.getStats(), secrets: runtime.secretStore.listMeta(),
@@ -230,6 +236,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const { text, whenBusy, attachments, clientId } = await readJson<{ text?: string; attachments?: string[]; whenBusy?: "steer" | "followUp"; clientId?: string }>(req);
       if (whenBusy !== undefined && whenBusy !== "steer" && whenBusy !== "followUp") return json({ error: "Invalid whenBusy mode" }, 400);
       if (clientId !== undefined && !validChatClientId(clientId)) return json({ error: "Invalid chat client ID" }, 400);
+      runtime.cards.presence.update({ action: "back" });
       return json({ message: await runtime.sendForkMessage(dec(m), text ?? "", whenBusy, resolveAttachments(attachments), clientId) });
     }],
     ["DELETE", /^\/api\/forks\/([^/]+)\/messages\/([^/]+)$/u, async ({ m }) => json({ withdrawn: await runtime.withdrawForkMessage(dec(m, 1), dec(m, 2)) })],
@@ -453,7 +460,9 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         }
         if (req.method === "POST" && req.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return Response.json({ error: "Expected application/json" }, { status: 415 });
         if (path === "stream") listener.timeout(req, 0);
-        return runtime.browser.handle(req, path);
+        const response = await runtime.browser.handle(req, path);
+        if (response.ok && path === "control") runtime.cards.presence.update({ action: "back" });
+        return response;
       }
       const voiceRoute = /^\/api\/voice(?:\/|$)/u.test(url.pathname);
       if (voiceRoute && req.method !== "GET") {
@@ -491,6 +500,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
           const m = re.exec(url.pathname);
           if (m) {
             const response = await handler({ req, url, m, cardReview });
+            if (response.ok && routeMethod === "POST" && /^\/api\/cards(?:\/[^/]+\/(?:reply|snooze|unsnooze|cancel|stop))?$/u.test(url.pathname)) runtime.cards.presence.update({ action: "back" });
             if (privateRoute || voiceRoute || openLinkRoute) for (const k of Object.keys(CORS)) response.headers.delete(k);
             return response;
           }

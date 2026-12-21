@@ -116,7 +116,17 @@ root = Col([Card([Title("Report export"), Text("Export the current report, inclu
 
   await session([], async see => {
     await see(card.title);
-    await see("The export is ready", "What needs review?\r");
+    await see("/afk", "/af");
+    await see("!Go AFK", "k\r");
+    await see("AFK");
+    assert.equal(runtime.cards.presence.current.mode, "manual");
+    await see("!AFK", "/back\r");
+    assert.equal(runtime.cards.presence.current.mode, "active");
+    runtime.cards.presence.update({ action: "afk" });
+    await see("AFK");
+    await see("!AFK", "W");
+    assert.equal(runtime.cards.presence.current.mode, "active");
+    await see("The export is ready", "hat needs review?\r");
     release.resolve();
     await see("ready for your review.");
     const live = runtime.cards.create({ mate: "firstmate", title: "Check file sizes", body: "Confirm byte counts." });
