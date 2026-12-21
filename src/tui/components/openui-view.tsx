@@ -1,8 +1,11 @@
 import { Box, Code, Diff, Input, Markdown, Span, Text } from "../elements.ts";
 import { TextAttributes, type SyntaxStyle } from "@opentui/core";
 import type { ElementNode } from "@openuidev/lang-core";
-import type React from "react";
-import { displayCardRefs } from "../../board/cardIds.ts";
+import { useRenderer } from "@opentui/react";
+import { useMemo, useState } from "react";
+import { cardPreview, type CardSnapshot } from "../../board/snapshot.ts";
+import { cardNumber, cardStatusLabel, openExternalUrl } from "../utils.ts";
+import { cardKey, displayCardRefs } from "../../board/cardIds.ts";
 import type { VisualAnnotation } from "../../board/types.ts";
 import type { AnnotatableBlock, OpenUiControl, ParsedOpenUi, PinnedNote } from "../openui-parse.ts";
 import type { FleetTheme } from "../theme.ts";
@@ -30,7 +33,47 @@ export interface OpenUiViewProps {
   readonly onFinishEditInput?: () => void;
   readonly onSubmitButton?: (label: string, message?: string) => void;
   readonly onOpenWeb?: () => void;
-  readonly onJumpCard?: (cardId: string) => void;
+  readonly cards: ReadonlyMap<string, CardSnapshot>;
+  readonly onJumpCard: (cardId: string) => void;
+}
+
+function InlineCard({ theme, card, label, open }: {
+  theme: FleetTheme;
+  card?: CardSnapshot;
+  label: string;
+  open: () => void;
+}) {
+  const renderer = useRenderer();
+  const [hover, setHover] = useState(false);
+  const preview = useMemo(() => card && ("body" in card ? cardPreview(card) : card.preview), [card]);
+  const status = card ? cardStatusLabel(card) : "Unavailable";
+  const accent = card?.holder === "captain" ? theme.primary : theme.secondary;
+  return (
+    <Box
+      width="100%"
+      border={["left"]}
+      customBorderChars={SplitBorderChars}
+      borderColor={hover ? theme.primary : accent}
+      backgroundColor={hover ? theme.backgroundMenu : theme.backgroundElement}
+      paddingX={2}
+      onMouseOver={() => setHover(true)}
+      onMouseOut={() => setHover(false)}
+      onMouseUp={e => {
+        if (e.button !== 0 || renderer.getSelection()?.getSelectedText()) return;
+        e.stopPropagation();
+        open();
+      }}
+    >
+      <Box flexDirection="row" gap={2}>
+        <Text fg={theme.text} attributes={TextAttributes.BOLD} flexGrow={1} truncate wrapMode="none">
+          <Span fg={accent}>{card ? cardNumber(card.id) : label}</Span>  {card ? displayCardRefs(card.title) : "Card unavailable"}
+        </Text>
+        <Text fg={accent} flexShrink={0}>{status}</Text>
+        <Text fg={hover ? theme.primary : theme.text} attributes={TextAttributes.BOLD} flexShrink={0}>{card ? "Open ›" : "Open in web ↗"}</Text>
+      </Box>
+      {preview || card?.project ? <Text fg={theme.textMuted} truncate wrapMode="none">{preview || card?.project}</Text> : null}
+    </Box>
+  );
 }
 
 export function OpenUiView(props: OpenUiViewProps) {
@@ -163,7 +206,7 @@ export function OpenUiView(props: OpenUiViewProps) {
             <Text fg={theme.primary} attributes={TextAttributes.BOLD}>
               ● {block?.targetLabel ?? "Block"}
             </Text>
-            <Text fg={theme.primary}>enter pin note</Text>
+            <Text fg={theme.primary}>Pin note</Text>
           </Box>
         ) : null}
         {inner}
@@ -293,7 +336,7 @@ export function OpenUiView(props: OpenUiViewProps) {
               />
             ) : (
               <Text fg={value ? theme.text : theme.textMuted} wrapMode="word">
-                {value || ctrl.placeholder || "Press Enter to edit..."}
+                {value || ctrl.placeholder || "Click to edit..."}
               </Text>
             )}
           </Box>
@@ -327,23 +370,13 @@ export function OpenUiView(props: OpenUiViewProps) {
       );
     }
 
-    const kindLabel =
-      ctrl.mediaKind === "video"
-        ? "Video"
-        : ctrl.mediaKind === "image"
-          ? "Image"
-          : ctrl.mediaKind === "secret"
-            ? "Secret"
-            : "Card";
-    const accent =
-      ctrl.mediaKind === "secret"
-        ? theme.warning
-        : ctrl.mediaKind === "card"
-          ? theme.secondary
-          : isFocused
-            ? theme.primary
-            : theme.textMuted;
+    if (ctrl.mediaKind === "card" && ctrl.detail) {
+      const id = cardKey(ctrl.detail);
+      return <InlineCard theme={theme} card={props.cards.get(id)} label={ctrl.label} open={() => props.onJumpCard(id)} />;
+    }
 
+    const kindLabel = ctrl.mediaKind === "video" ? "Video" : ctrl.mediaKind === "image" ? "Image" : "Secret";
+    const accent = ctrl.mediaKind === "secret" ? theme.warning : isFocused ? theme.primary : theme.textMuted;
     const row = (
       <Box
         border={["left"]}
@@ -361,8 +394,7 @@ export function OpenUiView(props: OpenUiViewProps) {
             return;
           }
           props.onFocusControl?.(idx);
-          if (ctrl.mediaKind === "card" && ctrl.detail) props.onJumpCard?.(ctrl.detail);
-          else props.onOpenWeb?.();
+          props.onOpenWeb?.();
         }}
       >
         <Box flexDirection="row" gap={2} flexGrow={1} minWidth={0}>
@@ -374,7 +406,7 @@ export function OpenUiView(props: OpenUiViewProps) {
           </Text>
         </Box>
         <Text fg={isFocused ? theme.primary : theme.textMuted} flexShrink={0}>
-          {annotateMode ? "click to pin" : ctrl.mediaKind === "card" ? "enter open" : "o open in web"}
+          {annotateMode ? "Pin note" : "Open in web ↗"}
         </Text>
       </Box>
     );
@@ -525,9 +557,11 @@ export function OpenUiView(props: OpenUiViewProps) {
       }
 
       case "Link": {
-        const text = String(p["text"] ?? p["url"] ?? "");
+        const url = String(p["url"] ?? "");
+        const text = String(p["text"] ?? url);
         return (
-          <Text key={key} fg={theme.secondary} attributes={TextAttributes.UNDERLINE} wrapMode="none" truncate>
+          <Text key={key} fg={theme.secondary} attributes={TextAttributes.UNDERLINE} wrapMode="none" truncate
+            onMouseUp={() => { if (!annotateMode && /^https?:\/\//iu.test(url)) openExternalUrl(url); }}>
             {text}
           </Text>
         );

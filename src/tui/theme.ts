@@ -230,23 +230,6 @@ export const ThinRuleChars: BorderCharacters = {
 
 export const OPENCODE_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
-export const OPENCODE_BLOCK_FRAMES = [
-  "⬝⬝⬝⬝⬝⬝",
-  "■⬝⬝⬝⬝⬝",
-  "■■⬝⬝⬝⬝",
-  "⬝■■⬝⬝⬝",
-  "⬝⬝■■⬝⬝",
-  "⬝⬝⬝■■⬝",
-  "⬝⬝⬝⬝■■",
-  "⬝⬝⬝⬝⬝■",
-  "⬝⬝⬝⬝■■",
-  "⬝⬝⬝■■⬝",
-  "⬝⬝■■⬝⬝",
-  "⬝■■⬝⬝⬝",
-  "■■⬝⬝⬝⬝",
-  "■⬝⬝⬝⬝⬝",
-] as const;
-
 export function createSyntaxStyle(theme: FleetTheme, owner: NativeResourceOwner): SyntaxStyle {
   const rules: ThemeTokenStyle[] = [
     { scope: ["default"], style: { foreground: theme.text } },

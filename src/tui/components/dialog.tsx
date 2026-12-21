@@ -1,4 +1,4 @@
-import { Box, Input, ScrollBox, Span, Text } from "../elements.ts";
+import { Box, Input, ScrollBox, Text } from "../elements.ts";
 import { RGBA, TextAttributes, type KeyEvent, type ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -9,7 +9,6 @@ export interface DialogOption {
   readonly title: string;
   readonly description?: string;
   readonly category?: string;
-  readonly shortcut?: string;
   readonly current?: boolean;
   readonly onSelect: () => void;
   readonly onHighlight?: () => void;
@@ -105,9 +104,7 @@ export function SelectDialog(props: {
           <Text fg={theme.text} attributes={TextAttributes.BOLD}>
             {props.title}
           </Text>
-          <Text fg={theme.textMuted} onMouseUp={props.onClose}>
-            esc
-          </Text>
+          <Text fg={theme.primary} onMouseUp={props.onClose}>Close</Text>
         </Box>
 
         <Box paddingLeft={3} paddingRight={3} paddingTop={1} paddingBottom={1}>
@@ -182,11 +179,6 @@ export function SelectDialog(props: {
                         </Text>
                       ) : null}
                     </Box>
-                    {opt.shortcut ? (
-                      <Text fg={active ? theme.primaryText : theme.textMuted} flexShrink={0}>
-                        {opt.shortcut}
-                      </Text>
-                    ) : null}
                   </Box>
                 </Box>
               );
@@ -194,14 +186,6 @@ export function SelectDialog(props: {
           </Box>
         </ScrollBox>
 
-        <Box flexDirection="row" justifyContent="space-between" paddingLeft={3} paddingRight={3} paddingTop={1}>
-          <Text fg={theme.textMuted}>
-            <Span fg={theme.text}>↑/↓</Span> navigate   <Span fg={theme.text}>enter</Span> select
-          </Text>
-          <Text fg={theme.textMuted}>
-            <Span fg={theme.text}>esc</Span> close
-          </Text>
-        </Box>
       </Box>
     </Box>
   );
@@ -270,9 +254,7 @@ export function HelpDialog(props: {
           <Text fg={theme.text} attributes={TextAttributes.BOLD}>
             Keyboard shortcuts
           </Text>
-          <Text fg={theme.textMuted} onMouseUp={props.onClose}>
-            esc
-          </Text>
+          <Text fg={theme.primary} onMouseUp={props.onClose}>Close</Text>
         </Box>
         <Box flexDirection="column">
           {rows.map(([keys, desc]) => (

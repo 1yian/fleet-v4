@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { looksLikeOpenUi, parseOpenUiBody } from "../openui-parse.ts";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars } from "../theme.ts";
-import type { ChatMessage, LiveStreamState } from "../types.ts";
+import type { CardSnapshot, ChatMessage, LiveStreamState } from "../types.ts";
 import { cleanToolLabel, formatTime, isVisibleChatMessage } from "../utils.ts";
 import { OpenUiView } from "./openui-view.tsx";
 import type { DialogOption } from "./dialog.tsx";
@@ -16,11 +16,13 @@ export function ChatView(props: {
   readonly messages: readonly ChatMessage[];
   readonly stream: LiveStreamState | null;
   readonly promptFocused: boolean;
-  readonly serverLabel: string;
+  readonly visible: boolean;
+  readonly cards: ReadonlyMap<string, CardSnapshot>;
+  readonly onJumpCard: (id: string) => void;
+  readonly onOpenWeb: (id?: string) => void;
   readonly commands: readonly DialogOption[];
   readonly onSendMessage: (text: string) => void;
   readonly onInterrupt: () => void;
-  readonly onOpenPalette: () => void;
 }) {
   const { theme, syntaxStyle } = props;
   const scrollRef = useRef<ScrollBoxRenderable | null>(null);
@@ -30,7 +32,7 @@ export function ChatView(props: {
   useEffect(() => { scrollRef.current?.scrollTo(Infinity); }, [visible.length]);
 
   return (
-    <Box flexGrow={1} minWidth={0} minHeight={0} flexDirection="column" backgroundColor={theme.background}>
+    <Box visible={props.visible} flexGrow={1} minWidth={0} minHeight={0} flexDirection="column" backgroundColor={theme.background}>
       <ScrollBox
         ref={scrollRef}
         flexGrow={1}
@@ -54,7 +56,7 @@ export function ChatView(props: {
             <Box paddingLeft={2} paddingTop={2} flexDirection="column" gap={1}>
               <Text fg={theme.text}>Welcome to Fleet.</Text>
               <Text fg={theme.textMuted}>
-                Message First Mate below, or press / for commands or Ctrl+P to jump to a card.
+                Message First Mate below or use Search to find a card.
               </Text>
             </Box>
           ) : null}
@@ -112,6 +114,9 @@ export function ChatView(props: {
                       parsed={parseOpenUiBody(body, msg.ui?.uiState)}
                       theme={theme}
                       syntaxStyle={syntaxStyle}
+                      cards={props.cards}
+                      onJumpCard={props.onJumpCard}
+                      onOpenWeb={() => props.onOpenWeb(msg.cardId)}
                       surfaceBg={theme.background}
                     />
                   ) : (
@@ -161,11 +166,9 @@ export function ChatView(props: {
           theme={theme}
           focused={props.promptFocused}
           streaming={streaming}
-          serverLabel={props.serverLabel}
           commands={props.commands}
           onSubmit={props.onSendMessage}
           onInterrupt={props.onInterrupt}
-          onOpenPalette={props.onOpenPalette}
         />
       </Box>
     </Box>

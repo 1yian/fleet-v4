@@ -134,7 +134,7 @@ export function WorkerCardPage(props: {
         <Box flexDirection="row" justifyContent="space-between" gap={2}>
           <Box flexDirection="row" gap={2} flexGrow={1} minWidth={0}>
             <Text fg={theme.textMuted} onMouseUp={props.onBackToChat} flexShrink={0}>
-              ← First Mate <Span fg={theme.textDim}>esc</Span>
+              ← Chat
             </Text>
             <Text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode="none" truncate flexGrow={1}>
               <Span fg={statusColor}>{cardNumber(card.id)}</Span> {card.title}
@@ -149,7 +149,7 @@ export function WorkerCardPage(props: {
                 onMouseUp={() => props.onOpenInboxCard(card.id)}
               >
                 <Text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
-                  enter decide
+                  Decide
                 </Text>
               </Box>
             ) : null}
@@ -160,7 +160,7 @@ export function WorkerCardPage(props: {
               onMouseUp={() => props.onOpenWeb(card.id)}
             >
               <Text fg={theme.text}>
-                <Span fg={theme.primary}>o</Span> web
+                Open in web ↗
               </Text>
             </Box>
           </Box>
@@ -187,7 +187,7 @@ export function WorkerCardPage(props: {
               onMouseUp={() => setTab("diff")}
             >
               <Text fg={tab === "diff" ? theme.text : theme.textMuted}>
-                <Span fg={theme.primary}>d</Span> Diff
+                Diff
               </Text>
             </Box>
           </Box>
@@ -313,15 +313,6 @@ export function WorkerCardPage(props: {
           </Box>
         )}
       </ScrollBox>
-
-      <Box paddingLeft={3} paddingRight={3} paddingBottom={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
-        <Text fg={theme.textMuted}>
-          <Span fg={theme.text}>d</Span> toggle diff   <Span fg={theme.text}>pgup/pgdn</Span> scroll   <Span fg={theme.text}>esc</Span> back to First Mate
-        </Text>
-        <Text fg={theme.textMuted}>
-          <Span fg={theme.text}>o</Span> web ui
-        </Text>
-      </Box>
     </Box>
   );
 }
