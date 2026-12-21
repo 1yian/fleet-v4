@@ -1,9 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CardSnapshot, DecisionCard } from "../board/snapshot.ts";
 import type { Card, Entry, FleetPulse, Initiative, LiveBusEvent } from "../board/types.ts";
 import { resolveFleetHome } from "../config/home.ts";
-import type { ChatMessage, LiveStreamState } from "../harness/runtime.ts";
+import type { CardSnapshot, ChatMessage, DecisionCard, LiveStreamState } from "./types.ts";
 
 export interface BootstrapData {
   readonly pulse: FleetPulse;
