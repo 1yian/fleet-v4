@@ -40,6 +40,8 @@ export const TIERS = {
   background: { group: "background", label: "Background", pi: "compact", storage: "fleet", chain: ["openai-codex/gpt-6.1-terra:low", "openai-codex/gpt-5.6-terra:low", "anthropic/claude-haiku-4-5:low"] },
 } as const satisfies Record<string, { readonly group: TierGroup; readonly label: string; readonly description?: string; readonly pi: string | null; readonly storage: TierStorage; readonly chain: readonly string[] }>;
 export type TierId = keyof typeof TIERS;
+export const reviewTiers = ["reviewer", "nm-fixer"] as const;
+const isReviewTier = (tier: string): tier is typeof reviewTiers[number] => reviewTiers.some((name) => name === tier);
 export type WorkerTierId = { [K in TierId]: (typeof TIERS)[K]["group"] extends "crew" ? K : never }[TierId];
 export const workerTierCriteria = Object.fromEntries(
   (Object.entries(TIERS) as Array<[TierId, (typeof TIERS)[TierId]]>)
@@ -173,8 +175,7 @@ export class ModelRouter {
     this.piTiersSig = piTiersSignature(this.piTiersPath);
     const loaded = readPiTiers(this.piTiersPath);
     for (const [alias, ids] of Object.entries(loaded.accounts)) { this.accountAliases.set(alias, ids); this.piAccountAliases.set(alias, ids); }
-    const piOwned = new Set<string>(Object.values(TIERS).flatMap((t) => (t.storage === "pi" && t.pi ? [t.pi] : [])));
-    for (const [name, chain] of Object.entries(loaded.tiers)) if (!piOwned.has(name)) this.piTiers[name] = chain;
+    for (const [name, chain] of Object.entries(loaded.tiers)) if (!isReviewTier(name)) this.piTiers[name] = chain;
     this.loadPiTierChains(loaded.tiers);
     this.applyTiers(config.tiers);
   }
@@ -191,9 +192,8 @@ export class ModelRouter {
   }
 
   private loadPiTierChains(fileTiers: Readonly<Record<string, readonly string[]>>) {
-    for (const [id, meta] of Object.entries(TIERS)) {
-      if (meta.storage !== "pi" || !meta.pi) continue;
-      const chain = fileTiers[meta.pi];
+    for (const id of reviewTiers) {
+      const chain = fileTiers[id];
       if (chain) this.piTierChains.set(id, chain); else this.piTierChains.delete(id);
     }
   }
@@ -214,8 +214,7 @@ export class ModelRouter {
     this.reloadPiTiers();
   }
 
-  getTierChain = (tier: string) => this.tierChains.get(tier) ?? [];
-  getEditableTierChain = (tier: TierId) => TIERS[tier].storage === "pi" ? this.piTierChains.get(tier) ?? TIERS[tier].chain : this.getTierChain(tier);
+  getTierChain = (tier: string) => isReviewTier(tier) ? this.piTierChains.get(tier) ?? (tier === "reviewer" ? TIERS.reviewer.chain : []) : this.tierChains.get(tier) ?? [];
   private inheritedChain = (pi: string | null) => (pi ? this.piTiers[pi] : undefined);
   private piAccountsRecord = (): Record<string, readonly string[]> => Object.fromEntries(this.piAccountAliases.entries());
   private piProvidersOf = (account: string): string[] => {
@@ -294,7 +293,12 @@ export class ModelRouter {
     let providers: string[];
     if (piNative) {
       const group = this.piAccountAliases.get(providerKey);
-      providers = [...(group ?? [providerKey === "claude" ? "anthropic" : providerKey])];
+      const base = providerKey === "claude" ? "anthropic" : providerKey;
+      providers = [...(group ?? [base])];
+      const pinned = [...this.piAccountAliases.values()].some((members) => members.includes(providerKey));
+      if (!group && !pinned && accountBase(base) === base) {
+        for (const id of this.accounts.ids()) if (accountBase(id) === base && id !== base) providers.push(id);
+      }
     } else {
       const group = this.accountAliases.get(providerKey) ?? [...this.accountAliases.values()].find((m) => m.includes(providerKey));
       providers = [...(group ?? [providerKey === "claude" ? "anthropic" : providerKey])];
@@ -305,21 +309,24 @@ export class ModelRouter {
     return providers.map((provider) => ({ provider, modelId, thinking }));
   }
 
-  async resolve(tier: string, opts?: { readonly stickyKey?: string; readonly excludeFamily?: ModelFamily; readonly override?: { readonly provider: string; readonly modelId: string; readonly thinkingLevel?: ModelThinkingLevel } }): Promise<ModelSelection | null> {
+  async resolve(tier: string, opts?: { readonly stickyKey?: string; readonly excludeFamily?: ModelFamily; readonly excludeModels?: ReadonlySet<string>; readonly override?: { readonly provider: string; readonly modelId: string; readonly thinkingLevel?: ModelThinkingLevel } }): Promise<ModelSelection | null> {
+    const review = isReviewTier(tier);
+    if (review) this.reloadPiTiers();
     const statuses = await this.getAccountStatuses(), preferred = new Set(statuses.filter((a) => a.preferred).map((a) => a.id)), active = new Set(statuses.filter((a) => a.healthy).map((a) => a.id));
-    if (opts?.override && active.has(opts.override.provider)) {
+    if (!review && opts?.override && active.has(opts.override.provider)) {
       const found = this.models.getModel(opts.override.provider, opts.override.modelId);
       if (found) return { provider: found.provider, modelId: found.id, thinkingLevel: opts.override.thinkingLevel ?? "low", tier: "override", family: modelFamily(found.provider) };
     }
-    const now = Date.now(), cached = opts?.stickyKey ? this.stickyByKey.get(opts.stickyKey) : undefined;
+    const now = Date.now(), cached = !review && opts?.stickyKey ? this.stickyByKey.get(opts.stickyKey) : undefined;
     if (cached && cached.tier === tier && active.has(cached.provider) && ![...active].some((id) => accountBase(id) === accountBase(cached.provider) && id !== cached.provider && preferred.has(id)) && (this.cooldowns.get(cached.provider) ?? 0) <= now) return cached;
-    const chosen = this.choose(tier, (await this.models.getAvailable()).filter((m) => active.has(m.provider)), preferred, opts?.excludeFamily);
-    if (chosen && opts?.stickyKey) this.stickyByKey.set(opts.stickyKey, chosen);
+    const chosen = this.choose(tier, (await this.models.getAvailable()).filter((m) => active.has(m.provider) && !opts?.excludeModels?.has(`${m.provider}/${m.id}`)), preferred, opts?.excludeFamily);
+    if (!review && chosen && opts?.stickyKey) this.stickyByKey.set(opts.stickyKey, chosen);
     return chosen;
   }
 
-  private choose(tier: string, available: readonly Model<Api>[], preferred: Set<string>, excludeFamily?: ModelFamily, preview = false, piNative = false): ModelSelection | null {
-    const now = Date.now(), chain = piNative ? this.getEditableTierChain(tier as TierId) : this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [], byKey = new Map(available.map((m) => [`${m.provider}/${m.id}`, m]));
+  private choose(tier: string, available: readonly Model<Api>[], preferred: Set<string>, excludeFamily?: ModelFamily, preview = false): ModelSelection | null {
+    const piNative = isReviewTier(tier);
+    const now = Date.now(), chain = piNative ? this.getTierChain(tier) : this.tierChains.get(tier) ?? this.tierChains.get("default") ?? [], byKey = new Map(available.map((m) => [`${m.provider}/${m.id}`, m]));
     for (const spec of chain) for (const c of this.expandEntry(spec, preview, piNative)) {
       const fam = modelFamily(c.provider);
       if ((this.cooldowns.get(c.provider) ?? 0) > now || (excludeFamily && fam === excludeFamily)) continue;
@@ -352,9 +359,9 @@ export class ModelRouter {
       return usable.length ? "Cooling down" : accountById.get(listed[0]!.provider)?.status ?? "Unavailable";
     };
     const tiers = (Object.keys(TIERS) as TierId[]).map((id) => {
-      const meta = TIERS[id], { group, label, pi, storage } = meta, piNative = storage === "pi", description = "description" in meta ? meta.description : undefined, chain = this.getEditableTierChain(id), inherited = piNative ? this.piTierChains.get(id) : this.inheritedChain(pi);
+      const meta = TIERS[id], { group, label, pi, storage } = meta, piNative = storage === "pi", description = "description" in meta ? meta.description : undefined, chain = this.getTierChain(id), inherited = piNative ? this.piTierChains.get(id) : this.inheritedChain(pi);
       const overridden = piNative ? (!!inherited && !chainsEqual(inherited, meta.chain)) : !!this.overrides[id]?.chain;
-      const resolved = this.choose(id, active, preferred, undefined, true, piNative);
+      const resolved = this.choose(id, active, preferred, undefined, true);
       const liveIndex = resolved ? chain.findIndex((spec) => this.expandEntry(spec, true, piNative).some((c) => c.provider === resolved.provider && c.modelId === resolved.modelId)) : -1;
       const entries = chain.map((spec, i) => {
         const parsed = parseTierSpec(spec, piNative ? "medium" : "low");

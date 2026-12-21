@@ -6,6 +6,12 @@ export const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
 export const resolveRemotePathExpr = (raw: string) => (raw === "~" ? '"$HOME"' : raw.startsWith("~/") ? `"$HOME"/${shellQuote(raw.slice(2))}` : shellQuote(raw));
 
 const options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
+export const forwardUnixSocket = (host: HostConfig, remote: string, local: string, signal: AbortSignal) => {
+  if (!host.sshTarget) throw Error("SSH requires a remote host");
+  return Bun.spawn(["ssh", ...options, "-S", "none", "-o", "ExitOnForwardFailure=yes", "-NT", "-R", `${remote}:${local}`, "--", host.sshTarget], {
+    signal, stdin: "ignore", stdout: "ignore", stderr: "ignore",
+  }).exited;
+};
 let directory: string | undefined;
 
 function socketDirectory() {

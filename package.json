@@ -19,6 +19,7 @@
     "e2e:browser": "bun install --frozen-lockfile && bun run build:web && bun e2e/browser.ts"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
     "@assistant-ui/react": "0.15.40",
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
@@ -59,6 +60,7 @@
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.5.0",
     "@xterm/headless": "6.0.0",
+    "acpx": "0.27.1",
     "oxlint": "latest",
     "playwright": "^1.52.0",
     "tailwindcss": "^4.1.0",

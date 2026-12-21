@@ -123,7 +123,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       if (!parsed.success || (parsed.data.chain === undefined && parsed.data.useTypeSafe === undefined) || (parsed.data.useTypeSafe !== undefined && tierId !== "background")) return json({ error: "Invalid routing chain" }, 400);
       const { chain, useTypeSafe } = parsed.data;
       if (TIERS[tierId].storage === "pi") runtime.router.reloadPiTiers();
-      if (chain && chain.length > Math.max(64, runtime.router.getEditableTierChain(tierId).length)) return json({ error: "Invalid routing chain" }, 400);
+      if (chain && chain.length > Math.max(64, runtime.router.getTierChain(tierId).length)) return json({ error: "Invalid routing chain" }, 400);
       if (TIERS[tierId].storage === "pi") {
         try {
           runtime.router.saveReviewerTier(chain!);
