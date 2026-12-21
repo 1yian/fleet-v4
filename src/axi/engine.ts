@@ -32,7 +32,7 @@ export interface CreateCardAxiArgs {
 }
 export interface UpdateCardAxiArgs {
   readonly cardId: string; readonly title?: string; readonly body?: string; readonly project?: string;
-  readonly summary?: string; readonly openui?: string;
+  readonly summary?: string; readonly openui?: string; readonly reply?: string;
 }
 export interface DispatchCardAxiArgs {
   readonly sharedBrowser?: boolean; readonly fromChat?: boolean;
@@ -50,7 +50,7 @@ export interface PromoteForkAxiArgs {
   readonly forkId: string; readonly dispatch?: boolean; readonly body?: string;
 }
 export interface AskCardAxiArgs {
-  readonly cardId: string; readonly title?: string; readonly summary?: string; readonly openui?: string; readonly forceAsk?: boolean;
+  readonly cardId: string; readonly title?: string; readonly summary?: string; readonly openui?: string; readonly reply?: string; readonly forceAsk?: boolean;
 }
 export interface AttachCardAxiArgs {
   readonly cardId: string; readonly paths: readonly string[]; readonly name?: string; readonly mimeType?: string;
@@ -353,14 +353,16 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       title: ["string", "Updated title"],
       body: ["string", "Updated brief or background notes"],
       project: ["string", "Assign project id"],
+      reply: ["string", "Answer to the captain's question or note shown inside the card"],
       ...CARD_VISUAL_FLAGS,
     }, { repo: "project" });
     if (!p.ok) return p.res;
     if (!p.pos[0] || p.pos.length !== 1) return usageErr("Expected one card ID", p.help);
     const visualParsed = parseOpenUiFlag(p.f, p.help);
     if (!visualParsed.ok) return visualParsed.res;
-    const hasChanges = p.f.title !== undefined || p.f.body !== undefined || p.f.project !== undefined || p.f.summary !== undefined || visualParsed.value !== undefined;
-    if (!hasChanges) return usageErr("Provide at least one field to update (--openui, --file, --title, --body, --summary, or --project).", p.help);
+    const rawReply = typeof p.f.reply === "string" ? p.f.reply.trim() : "";
+    const hasChanges = p.f.title !== undefined || p.f.body !== undefined || p.f.project !== undefined || p.f.summary !== undefined || visualParsed.value !== undefined || Boolean(rawReply);
+    if (!hasChanges) return usageErr("Provide at least one field to update (--openui, --file, --title, --body, --summary, --reply, or --project).", p.help);
     const reply = await backend.updateCard(principal, {
       cardId: p.pos[0],
       title: p.f.title as string | undefined,
@@ -368,6 +370,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
       project: p.f.project as string | undefined,
       summary: p.f.summary as string | undefined,
       openui: visualParsed.value,
+      reply: rawReply || undefined,
     });
     return reply.status === "failed" ? cmdErr(displayCardRefs(reply.message)) : cardResult(reply);
   }
@@ -402,6 +405,7 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
   if (sub === "ask") {
     const p = parseCardCmd(args, `${bin} card ask <card_id> [flags]`, "Put an existing card in the captain's Inbox for review or decision. Use CardEmbed(id) in your OpenUI reply to show it inline in chat.", {
       title: ["string", "Optional updated title"],
+      reply: ["string", "Answer to the captain's question or note shown directly inside the Inbox card"],
       "force-ask": ["boolean", "Bypass repeat-decision gate"],
       ...CARD_VISUAL_FLAGS,
     });
@@ -411,11 +415,13 @@ async function runMateCardAxi(principal: Extract<AxiPrincipal, { readonly role: 
     if (!visualParsed.ok) return visualParsed.res;
     const rawSummary = typeof p.f.summary === "string" ? p.f.summary.trim() : "";
     const summary = rawSummary || undefined;
+    const rawReply = typeof p.f.reply === "string" ? p.f.reply.trim() : "";
     const reply = await backend.askCard(principal, {
       cardId: p.pos[0],
       title: typeof p.f.title === "string" && p.f.title.trim() ? p.f.title.trim() : undefined,
       summary,
       openui: visualParsed.value,
+      reply: rawReply || undefined,
       forceAsk: Boolean(p.f["force-ask"]),
     });
     return cardResult(reply);

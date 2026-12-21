@@ -113,7 +113,7 @@ function entryMessages(card: Card, entries: readonly EntryRecord[]): ChatMessage
     if (e.internal || !e.text.trim()) continue;
     const delivery = e.meta?.cardChatDelivery, clientId = e.meta?.chatClientId;
     if (e.by === "captain" && (e.kind === "reply" || e.kind === "decision" || e.kind === "answer")) out.push({ id: e.id, mateId: card.mate, role: "user", text: e.text, ts: e.createdAt, clientId: typeof clientId === "string" ? clientId : undefined, attachments: e.meta?.attachments as Attachment[] | undefined, delivery: delivery === "withdrawn" || delivery === "failed" ? delivery : undefined });
-    else if (e.kind === "reply" || e.kind === "report") {
+    else if (e.kind === "reply" || e.kind === "answer" || e.kind === "report") {
       const report = e.kind === "report" && e.meta && typeof e.meta.report === "object" && e.meta.report !== null ? e.meta.report as { pr?: unknown } : null;
       const pr = typeof report?.pr === "string" ? report.pr : null;
       const text = pr && !e.text.includes(pr) ? `${e.text}\n\n[GitHub PR](${pr})` : e.text;

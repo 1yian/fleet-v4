@@ -261,6 +261,10 @@ code, pre, .font-mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", 
 .fleet-prose tbody tr:last-child td { border-bottom: 0; }
 .fleet-prose table:has(th:nth-child(4)) :is(th, td) { min-width: 9em; }
 .fleet-inline-code { background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-hairline); padding: 1.5px 5.5px; border-radius: 5px; font-size: 0.875em; font-weight: 500; overflow-wrap: anywhere; }
+.fleet-qa-prose { font-size: 13.5px; line-height: 1.58; }
+.fleet-qa-prose p { margin: 0.55em 0; }
+.fleet-qa-prose :is(ul, ol) { margin: 0.45em 0 0.65em; }
+.fleet-qa-prose li { margin: 0.25em 0; }
 
 @media (prefers-reduced-transparency: reduce) { .fleet-composer-fade { background: var(--chat-canvas); } }
 @media (prefers-reduced-motion: reduce) {
