@@ -1,5 +1,4 @@
 import { resolveApiUrl } from "./client.ts";
-import type { TuiView } from "./types.ts";
 
 function parseFlag(args: readonly string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -16,8 +15,6 @@ export async function runTui(args: readonly string[]): Promise<void> {
         "  --url <http://...>        Fleet server API URL (defaults to $FLEET_API_URL or local daemon)",
         "  --web-url <http://...>    Base Web UI URL opened by 'o' hotkey (defaults to --url)",
         "  --preview                 Read-only safe preview mode (simulates chat send & Inbox submit)",
-        "  --live                    Live write mode (default unless --preview is passed)",
-        "  --view <chat|inbox|board> Starting view (default: chat)",
         "  --card <id>               Jump directly to a card (e.g. #454 or c-454)",
       ].join("\n"),
     );
@@ -26,14 +23,11 @@ export async function runTui(args: readonly string[]): Promise<void> {
 
   const apiUrl = resolveApiUrl(parseFlag(args, "--url"));
   const webUrl = parseFlag(args, "--web-url");
-  const preview = args.includes("--preview") && !args.includes("--live");
-  const rawView = parseFlag(args, "--view");
-  const initialView: TuiView | undefined =
-    rawView === "chat" || rawView === "inbox" || rawView === "board" ? rawView : undefined;
+  const preview = args.includes("--preview");
   const initialCardId = parseFlag(args, "--card");
 
   const { launchTui } = await import("./launch.tsx");
-  await launchTui({ apiUrl, webUrl, preview, initialView, initialCardId });
+  await launchTui({ apiUrl, webUrl, preview, initialCardId });
 }
 
 if (import.meta.main) {

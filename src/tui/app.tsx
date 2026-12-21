@@ -12,14 +12,13 @@ import { Sidebar } from "./components/sidebar.tsx";
 import { ToastOverlay, type ToastState } from "./components/toast.tsx";
 import { WorkerCardPage } from "./components/worker-card-page.tsx";
 import { THEME_LIST, THEMES, ThinRuleChars, createSyntaxStyle, type ThemeId } from "./theme.ts";
-import type { CardSnapshot, ChatMessage, DecisionCard, LiveStreamState, MainPage, TuiView } from "./types.ts";
+import type { CardSnapshot, ChatMessage, DecisionCard, LiveStreamState, MainPage } from "./types.ts";
 import { cardNumber, copyToClipboard, openExternalUrl, truncateText } from "./utils.ts";
 
 export interface FleetTuiProps {
   readonly apiUrl: string;
   readonly webUrl?: string;
   readonly preview: boolean;
-  readonly initialView?: TuiView;
   readonly initialCardId?: string;
   readonly onExit: () => void;
 }
@@ -128,12 +127,6 @@ export function FleetTuiApp(props: FleetTuiProps) {
         initializedRef.current = true;
         if (props.initialCardId) {
           openCardById(props.initialCardId, boot.cards);
-        } else if (props.initialView === "inbox") {
-          const first = boot.cards.find(c => isDecisionCard(c) && (!c.snoozeUntil || c.snoozeUntil <= boot.inboxNow));
-          if (first) setPage({ kind: "inbox", cardId: first.id });
-        } else if (props.initialView === "board") {
-          const first = boot.cards.find(c => c.state === "running") ?? boot.cards.find(c => !isDecisionCard(c));
-          if (first) setPage({ kind: "worker", cardId: first.id });
         }
       }
     } catch (err) {
@@ -141,7 +134,7 @@ export function FleetTuiApp(props: FleetTuiProps) {
     } finally {
       if (pending.current === changes) pending.current = null;
     }
-  }, [applyEvent, client, openCardById, props.initialCardId, props.initialView, showToast]);
+  }, [applyEvent, client, openCardById, props.initialCardId, showToast]);
 
   useEffect(() => client.subscribeEvents(evt => {
     if (evt.kind === "status") {

@@ -35,7 +35,6 @@ export async function launchTui(opts: TuiLaunchOptions): Promise<void> {
         apiUrl={opts.apiUrl}
         webUrl={opts.webUrl}
         preview={opts.preview}
-        initialView={opts.initialView}
         initialCardId={opts.initialCardId}
         onExit={shutdown}
       />,
