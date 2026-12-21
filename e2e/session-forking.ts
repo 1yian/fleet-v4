@@ -384,7 +384,23 @@ try {
         await page.waitForTimeout(350);
         await page.screenshot({ path: join(shotsDir, "after-fork-modal-1440-dark.png") });
       }
-      await page.selectOption("#fork-project", "demo-app");
+      const project = page.getByRole("combobox", { name: /Project worktree/ });
+      assert.equal(await project.textContent(), "No project (chat only)");
+      await project.click();
+      await page.getByRole("option", { name: "Demo App" }).waitFor();
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => document.activeElement?.id === "fork-project");
+      await project.press("Enter");
+      await page.waitForSelector('[role="option"]:focus');
+      await page.keyboard.press("End");
+      await page.waitForFunction(() => document.activeElement?.textContent === "Demo App");
+      await page.keyboard.press("Enter");
+      assert.equal(await project.textContent(), "Demo App");
+      await project.click();
+      await page.getByRole("option", { name: "No project (chat only)" }).click();
+      assert.equal(await project.textContent(), "No project (chat only)");
+      await project.click();
+      await page.getByRole("option", { name: "Demo App" }).click();
       await page.fill("#fork-prompt", "Build the OAuth PKCE modal");
       await page.click('dialog[open] button[type="submit"]');
       await page.waitForSelector('button:has-text("Finish")');
@@ -439,6 +455,11 @@ try {
 
       await page.click('button:has-text("Finish")');
       await page.waitForSelector('dialog[open][aria-label="Finish forked session"]');
+      const wake = page.getByRole("checkbox", { name: "Wake First Mate to act on this" });
+      await wake.press("Space");
+      assert.equal(await wake.isChecked(), true);
+      await wake.click();
+      assert.equal(await wake.isChecked(), false);
       await page.click('dialog[open] button:has-text("Finish & hand back")');
       await page.waitForSelector('h1:has-text("First Mate")');
       await ctx.close();

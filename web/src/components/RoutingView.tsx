@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Pencil, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { api, type RoutingStatus } from "../api.ts";
-import { Badge, Button, errorMessage, Select, StatusDot } from "./ui.tsx";
+import { Badge, Button, IconButton, Input, Select, StatusDot, errorMessage } from "./ui";
 
 type Tier = RoutingStatus["tiers"][number];
 
@@ -141,7 +141,7 @@ function ModelPicker({ models, inChain, onPick, onClose }: {
     <div className="rounded-xl border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] bg-[var(--bg-surface)] overflow-hidden shadow-[var(--shadow-card)] transition-colors">
       <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
         <Search className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
-        <input
+        <Input variant="inline"
           ref={searchRef}
           type="text"
           value={query}
@@ -149,7 +149,7 @@ function ModelPicker({ models, inChain, onPick, onClose }: {
           onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } }}
           placeholder="Search models or providers..."
           aria-label="Search models"
-          className="h-7 flex-1 min-w-0 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:!outline-none"
+          className="h-7 flex-1 min-w-0 text-[13.5px] focus-visible:!outline-none"
         />
         {query && (
           <Button variant="ghost" size="xs" className="!h-7 !px-1.5" aria-label="Clear search" onClick={() => { setQuery(""); searchRef.current?.focus(); }}>
@@ -163,14 +163,13 @@ function ModelPicker({ models, inChain, onPick, onClose }: {
       {providers.length > 1 && (
         <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-inset)]/60 px-3 py-2">
           {["all", ...providers].map((p, i) => (
-            <button
+            <Button variant="plain"
               key={i === 0 ? "all-providers" : `provider:${p}`}
-              type="button"
               onClick={() => setProviderFilter(p)}
               className={`rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${providerFilter === p ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
             >
               {i === 0 ? "All providers" : providerLabel(p)}
-            </button>
+            </Button>
           ))}
         </div>
       )}
@@ -189,11 +188,10 @@ function ModelPicker({ models, inChain, onPick, onClose }: {
                 {items.map((m) => {
                   const alreadyAdded = inChain.has(`${m.provider}/${m.id}`);
                   return (
-                    <button
+                    <Button variant="plain"
                       key={`${m.provider}/${m.id}`}
-                      type="button"
                       onClick={() => onPick(m)}
-                      className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors"
                     >
                       <div className="min-w-0">
                         <div className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">{m.name}</div>
@@ -205,7 +203,7 @@ function ModelPicker({ models, inChain, onPick, onClose }: {
                         {alreadyAdded && <Badge tone="neutral">In chain</Badge>}
                         <Plus className="h-4 w-4 text-[var(--text-muted)]" />
                       </div>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -336,9 +334,8 @@ function TierEditor({ tier, data, accountNames, locked: busy, saving, onToggleEd
               className={`rounded-xl border bg-[var(--bg-surface)] p-3 space-y-2.5 transition-colors ${isDropTarget ? "border-[var(--brand)] ring-2 ring-[var(--brand-soft)]" : "border-[var(--border-subtle)]"} ${drag?.from === i ? "opacity-55" : ""}`}
             >
               <div className="flex items-start gap-2">
-                <button
+                <IconButton size="auto"
                   ref={(el) => { handleRefs.current[uid] = el; }}
-                  type="button"
                   aria-label={`Reorder ${name}, position ${i + 1} of ${draft.length}. Use Up and Down arrow keys.`}
                   title="Drag or press Up/Down arrows to reorder"
                   onKeyDown={(e) => {
@@ -348,7 +345,7 @@ function TierEditor({ tier, data, accountNames, locked: busy, saving, onToggleEd
                   className="inline-flex h-7 w-6 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-grab active:cursor-grabbing"
                 >
                   <GripVertical className="h-4 w-4" />
-                </button>
+                </IconButton>
                 <span className="mt-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
                   {i + 1}
                 </span>
@@ -376,33 +373,32 @@ function TierEditor({ tier, data, accountNames, locked: busy, saving, onToggleEd
                   Reasoning effort
                   <Select
                     aria-label={`Reasoning effort ${i + 1}`}
+                    disabled={busy}
                     value={effort}
-                    onChange={(e) => updateAt(i, buildSpec(provider, pin, modelId, e.target.value))}
-                    className="w-full min-w-0 text-[13px]"
-                  >
-                    {effortOptions.map((lvl) => (
-                      <option key={lvl} value={lvl}>{EFFORTS[lvl]?.[0] ?? lvl}</option>
-                    ))}
-                  </Select>
+                    onValueChange={next => updateAt(i, buildSpec(provider, pin, modelId, next))}
+                    className="w-full text-[13px]"
+                    options={effortOptions.map(value => ({ value, label: EFFORTS[value]?.[0] ?? value }))}
+                  />
                 </label>
                 <label className="grid min-w-0 gap-1 text-[12px] text-[var(--text-secondary)]">
                   Account
                   <Select
                     aria-label={`Account ${i + 1}`}
+                    disabled={busy}
                     value={pin}
-                    onChange={(e) => {
-                      const nextPin = e.target.value;
+                    onValueChange={nextPin => {
                       const next = resolve(provider, modelId, nextPin);
                       updateAt(i, buildSpec(provider, nextPin, modelId, next.connected && !next.efforts.includes(effort) ? defaultEffortFor(next.efforts) : specEffort));
                     }}
-                    className="w-full min-w-0 text-[13px]"
-                  >
-                    <option value="">{matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic"}</option>
-                    {[...accountIds].map((accId) => {
-                      const label = accountNames.get(accId);
-                      return <option key={accId} value={accId}>{label && label !== accId ? `${label} (${accId})` : accId}</option>;
-                    })}
-                  </Select>
+                    className="w-full text-[13px]"
+                    options={[
+                      { value: "", label: matches.length > 1 ? `Automatic (${matches.length} accounts)` : "Automatic" },
+                      ...[...accountIds].map(value => {
+                        const name = accountNames.get(value);
+                        return { value, label: name && name !== value ? `${name} (${value})` : value };
+                      }),
+                    ]}
+                  />
                 </label>
               </div>
             </div>
@@ -598,8 +594,7 @@ function ClassifierCard({
         )}
       </div>
       <div className="shrink-0 flex items-center pt-0.5 sm:pt-0">
-        <button
-          type="button"
+        <Button variant="plain"
           role="switch"
           aria-checked={classifier.enabled}
           aria-label="Use Jev fast classifier"
@@ -619,7 +614,7 @@ function ClassifierCard({
                 : "translate-x-0 bg-[var(--text-muted)]"
             }`}
           />
-        </button>
+        </Button>
       </div>
     </div>
   );

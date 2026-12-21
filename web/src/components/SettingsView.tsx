@@ -7,7 +7,7 @@ import { SourcesView } from "./SourcesView.tsx";
 import { VoiceSettings } from "./VoiceSettings.tsx";
 import { RoutingView } from "./RoutingView.tsx";
 import { InstructionsSection } from "./WorkspaceViews.tsx";
-import { Badge, Button, errorMessage, Input, PageFrame, SegmentedControl, Select, SettingRow, SettingSection, StatusDot, Textarea } from "./ui.tsx";
+import { Badge, Button, Input, PageFrame, SegmentedControl, Select, SettingRow, SettingSection, StatusDot, Textarea, errorMessage } from "./ui";
 
 export type SettingsTab = "general" | "projects" | "machines" | "memory" | "models" | "accounts" | "sources" | "voice";
 interface Props {
@@ -30,7 +30,7 @@ export function SettingsView(props: Props) {
   return <PageFrame title="Settings">
     <div className="flex-1 overflow-y-auto"><div className="mx-auto max-w-[1040px] px-4 sm:px-7 py-5 sm:py-7 flex flex-col md:flex-row gap-5 md:gap-10">
       <nav aria-label="Settings sections" className="md:w-[220px] shrink-0 grid grid-cols-2 min-[370px]:grid-cols-3 sm:grid-cols-4 md:flex md:flex-col gap-1.5 md:gap-1">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-2 md:gap-3 rounded-xl px-3 py-2 md:px-3.5 md:py-2.5 text-[13px] md:text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-inset ring-[var(--border-subtle)] md:ring-0" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className={`h-4 w-4 md:h-4.5 md:w-4.5 shrink-0 ${tab === id ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} /><span>{label}</span></button>)}
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => <Button variant="plain" key={id} aria-current={tab === id ? "true" : undefined} onClick={() => setTab(id)} className={`fleet-press flex items-center gap-2 md:gap-3 rounded-xl px-3 py-2 md:px-3.5 md:py-2.5 text-[13px] md:text-[14px] whitespace-nowrap cursor-pointer ${tab === id ? "bg-[var(--bg-active)] text-[var(--text-primary)] font-medium ring-1 ring-inset ring-[var(--border-subtle)] md:ring-0" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}><Icon className={`h-4 w-4 md:h-4.5 md:w-4.5 shrink-0 ${tab === id ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} /><span>{label}</span></Button>)}
       </nav>
       <div key={tab} className="fleet-view-enter flex-1 min-w-0 space-y-6 pb-10">
         {(tab === "projects" || tab === "machines") && props.diagnostics && props.diagnosticsCheck !== "current" && <Notice text="Showing last known health observations." />}
@@ -99,8 +99,8 @@ function ProjectsSection({ data, diagnostics, projectId, onRefresh, charterRevis
   return <div className="space-y-6">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap gap-1.5">
-        {repos.map((r) => <button key={r.id} type="button" onClick={() => selectRepo(r)} className={`rounded-lg border px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${form.selectedId === r.id ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}>{r.name}</button>)}
-        <button type="button" onClick={() => selectRepo(null)} className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${form.selectedId === "__new__" ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]" : "border-dashed border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}><Plus className="h-3.5 w-3.5" /> Add project</button>
+        {repos.map((r) => <Button variant="plain" key={r.id} onClick={() => selectRepo(r)} className={`rounded-lg border px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${form.selectedId === r.id ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}>{r.name}</Button>)}
+        <Button variant="plain" onClick={() => selectRepo(null)} className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${form.selectedId === "__new__" ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]" : "border-dashed border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"}`}><Plus className="h-3.5 w-3.5" /> Add project</Button>
       </div>
       <Button size="xs" disabled={busy === "scan"} onClick={async () => { setBusy("scan"); try { setDiscovered((await api.discoverRepos(form.hostId || localHostId)).repos); } finally { setBusy(""); } }}>{busy === "scan" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />} Scan machine</Button>
     </div>
@@ -117,7 +117,10 @@ function ProjectsSection({ data, diagnostics, projectId, onRefresh, charterRevis
       <SettingSection title={selectedRepo ? selectedRepo.name : "New project"} description="Fleet clones its own clean copy so Workers never touch your personal checkout." action={selectedRepo && <div className="flex items-center gap-1.5">{selectedHealth && !selectedHealth.managedClone && <Button size="xs" disabled={busy === "clone"} onClick={() => void runSave(selectedRepo.id)}>{busy === "clone" ? "Cloning..." : "Clone into Fleet"}</Button>}<Button variant="danger" size="xs" onClick={async () => { await api.deleteRepo(selectedRepo.id); await onRefresh(); selectRepo(null); }}><Trash2 className="h-3 w-3" /> Remove</Button></div>}>
         <SettingRow label="Git URL or source path" description="Remote URL or local repo to clone from."><Input value={form.source} onChange={(e) => patch({ source: e.target.value })} placeholder="https://example.com/org/repo.git or ~/code/my-app" className="w-full sm:w-72 xl:w-96 font-mono text-[12px]" /></SettingRow>
         <SettingRow label="Name" description="Optional display name (derived from repo if blank)."><Input value={form.name} onChange={(e) => patch({ name: e.target.value })} placeholder="e.g. Web App" className="w-full sm:w-56" /></SettingRow>
-        <SettingRow label="Preferred machine" description="Fleet chooses a machine for each card based on its needs and available capacity."><Select value={form.hostId} onChange={(e) => patch({ hostId: e.target.value })} className="w-full sm:w-56"><option value="">Automatic</option>{hosts.map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}</Select></SettingRow>
+        <SettingRow label="Preferred machine" description="Fleet chooses a machine for each card based on its needs and available capacity."><Select
+          aria-label="Preferred machine" value={form.hostId} onValueChange={hostId => patch({ hostId })} className="w-full sm:w-56"
+          options={[{ value: "", label: "Automatic" }, ...hosts.map(host => ({ value: host.id, label: host.label }))]}
+        /></SettingRow>
         <SettingRow label="Base branch" description="Target branch for new worktrees."><Input value={form.baseBranch} onChange={(e) => patch({ baseBranch: e.target.value })} className="w-full sm:w-40 font-mono text-[12px]" /></SettingRow>
         <SettingRow label="Copy-on-Write cache paths" description="Comma-separated folders cloned instantly into each worktree."><Input value={form.cowText} onChange={(e) => patch({ cowText: e.target.value })} className="w-full sm:w-72 font-mono text-[12px]" /></SettingRow>
         <SettingRow label="Worktree startup script" description="Runs before the Worker starts with this project's secrets injected." vertical>
@@ -134,7 +137,8 @@ function ProjectsSection({ data, diagnostics, projectId, onRefresh, charterRevis
     </form>
     <SettingSection title="Secrets" description="Write-only values injected into startup scripts and scrubbed from agent output.">
       <div className="px-4 py-3"><form onSubmit={async (e) => { e.preventDefault(); if (!secret.name.trim() || !secret.value.trim()) return; await api.setSecret(secret.scope, secret.name.trim(), secret.value); setSecret((s) => ({ ...s, name: "", value: "" })); await onRefresh(); }} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-        <Select value={secret.scope} onChange={(e) => setSecret((s) => ({ ...s, scope: e.target.value }))} className="sm:col-span-3"><option value="global">Global</option>{repos.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}</Select>
+        <Select aria-label="Secret scope" value={secret.scope} onValueChange={scope => setSecret(s => ({ ...s, scope }))} className="sm:col-span-3"
+          options={[{ value: "global", label: "Global" }, ...repos.map(repo => ({ value: repo.id, label: repo.id }))]} />
         <Input value={secret.name} onChange={(e) => setSecret((s) => ({ ...s, name: e.target.value }))} placeholder="SECRET_NAME" className="sm:col-span-3 font-mono text-[12px]" />
         <Input type="password" value={secret.value} onChange={(e) => setSecret((s) => ({ ...s, value: e.target.value }))} placeholder="Value" className="sm:col-span-4 font-mono text-[12px]" />
         <Button type="submit" variant="primary" className="sm:col-span-2"><KeyRound className="h-3 w-3" /> Save</Button>

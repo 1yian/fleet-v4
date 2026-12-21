@@ -5,7 +5,7 @@ import { useMateStream } from "../liveStream.ts";
 import type { CardSnapshot, DiagnosticsReport, FleetPulse, HostConfig, RepoConfig, SessionFork } from "../types.ts";
 import { MateTree, type useNavigationPrefs } from "./MateTree.tsx";
 import type { SettingsTab } from "./SettingsView.tsx";
-import { FleetMark, StatusDot, useSidebarToggleContext } from "./ui.tsx";
+import { Button, FleetMark, IconButton, StatusDot, useSidebarToggleContext } from "./ui";
 
 export type NavView =
   | { kind: "inbox" } | { kind: "browser" } | { kind: "routines" } | { kind: "project"; projectId: string }
@@ -38,7 +38,7 @@ function SidebarOptionsMenu({ options }: { options: Array<{ label: string; check
   const close = () => { trigger.current?.focus(); setOpen(false); };
   return (
     <div ref={root} className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
-      <button ref={trigger} type="button" title="Workspace options" aria-label="Workspace options" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} className="fleet-press rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer" onClick={() => { focusLast.current = false; setOpen(!open); }} onKeyDown={(e) => { if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return; e.preventDefault(); focusLast.current = e.key === "ArrowUp"; setOpen(true); }}><Ellipsis className="h-4 w-4" aria-hidden /></button>
+      <IconButton size="auto" ref={trigger} title="Workspace options" aria-label="Workspace options" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} className="rounded p-1" onClick={() => { focusLast.current = false; setOpen(!open); }} onKeyDown={(e) => { if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return; e.preventDefault(); focusLast.current = e.key === "ArrowUp"; setOpen(true); }}><Ellipsis className="h-4 w-4" aria-hidden /></IconButton>
       {open && (
         <div ref={menu} id={id} role="menu" aria-label="Workspace options" className="fleet-menu absolute right-0 top-full z-20 mt-1 min-w-max rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-lg" onKeyDown={(e) => {
           if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
@@ -47,9 +47,9 @@ function SidebarOptionsMenu({ options }: { options: Array<{ label: string; check
           if (next !== null) { e.preventDefault(); items[next]?.focus(); }
         }}>
           {options.map(({ label, checked, onSelect }) => (
-            <button key={label} type="button" role={checked === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={checked} tabIndex={-1} className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)]" onClick={() => { close(); onSelect(); }}>
+            <Button variant="plain" key={label} role={checked === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={checked} tabIndex={-1} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)]" onClick={() => { close(); onSelect(); }}>
               <span className="h-3.5 w-3.5" aria-hidden>{checked && <Check size={14} />}</span>{label}
-            </button>
+            </Button>
           ))}
         </div>
       )}
@@ -97,8 +97,7 @@ function ForkRow({ fork, active, onSelect }: { fork: SessionFork; active: boolea
   const busy = useMateStream(`fork:${fork.id}`, (s) => !!s?.busy);
   const subtitle = fork.project ? `${fork.project}${fork.branchName ? ` · ${fork.branchName}` : ""}` : null;
   return (
-    <button
-      type="button"
+    <Button variant="plain"
       data-fork-id={fork.id}
       aria-current={active ? "page" : undefined}
       title={[fork.title, subtitle].filter(Boolean).join(" · ")}
@@ -113,7 +112,7 @@ function ForkRow({ fork, active, onSelect }: { fork: SessionFork; active: boolea
         </span>
       </span>
       {busy && <StatusDot tone="ok" pulse />}
-    </button>
+    </Button>
   );
 }
 
@@ -130,9 +129,8 @@ export function Sidebar({ afkPill, view, onSelect, pulse, cards, forks, repos, h
   return (
     <aside className="fleet-sidebar w-[min(260px,90vw)] shrink-0 h-full overflow-hidden bg-[var(--bg-sidebar)] flex flex-col select-none">
       <div className="h-14 shrink-0 px-3 flex items-center justify-between gap-1">
-        <button
+        <Button variant="plain"
           ref={mobile ? undefined : sidebarToggle?.sidebar.button}
-          type="button"
           onClick={mobile ? () => onSelect({ kind: "chat", mateId: "firstmate" }) : onCollapse}
           title={mobile ? undefined : "Close sidebar (Cmd+B)"}
           aria-label={mobile ? undefined : "Close sidebar"}
@@ -142,34 +140,34 @@ export function Sidebar({ afkPill, view, onSelect, pulse, cards, forks, repos, h
         >
           <FleetMark theme={theme} svgRef={mobile ? undefined : sidebarToggle?.sidebar.mark} className={`h-[23px] w-[23px] shrink-0${!mobile && sidebarToggle?.flightHidden ? " opacity-0" : ""}`} />
           <span className="fleet-brand-wordmark text-[15px] font-semibold tracking-tight text-[var(--text-primary)] [text-box-trim:trim-both] [text-box-edge:cap_alphabetic]">Fleet</span>
-        </button>
+        </Button>
         <div className="flex items-center gap-1">
           {!mobile && afkPill}
-          <button type="button" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"><Search className="h-3.5 w-3.5" /><span className="font-mono text-[11px]">⌘K</span></button>
+          <Button variant="plain" onClick={onOpenPalette} title="Command Palette (Cmd+K)" aria-label="Open command palette" aria-haspopup="dialog" className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"><Search className="h-3.5 w-3.5" /><span className="font-mono text-[11px]">⌘K</span></Button>
           {mobile && onCollapse && (
-            <button type="button" onClick={onCollapse} aria-label="Close navigation" className="fleet-press inline-flex size-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2! cursor-pointer">
+            <IconButton size="auto" onClick={onCollapse} aria-label="Close navigation" className="size-[44px]">
               <X aria-hidden className="h-5 w-5" />
-            </button>
+            </IconButton>
           )}
         </div>
       </div>
 
       <nav aria-label="Main navigation" className="fleet-nav shrink-0 px-2.5 pt-1.5 pb-3.5 grid gap-0.5">
-        <button type="button" aria-current={homeActive ? "page" : undefined} onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className={navBtn(homeActive)}>
+        <Button variant="plain" aria-current={homeActive ? "page" : undefined} onClick={() => onSelect({ kind: "chat", mateId: "firstmate" })} className={navBtn(homeActive)}>
           <span className="flex items-center gap-2.5"><House aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Home</span>
           <HomeStatusBadge needsAttention={needsAttention} hasRunningCards={hasRunningCards} />
-        </button>
-        <button type="button" aria-current={inboxActive ? "page" : undefined} onClick={() => onSelect({ kind: "inbox" })} className={navBtn(inboxActive)}>
+        </Button>
+        <Button variant="plain" aria-current={inboxActive ? "page" : undefined} onClick={() => onSelect({ kind: "inbox" })} className={navBtn(inboxActive)}>
           <span className="flex items-center gap-2.5"><Inbox aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Inbox</span>
           {pulse.needsYou > 0 && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none tabular-nums">{pulse.needsYou}</span>}
-        </button>
-        <button type="button" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn(view.kind === "routines")}>
+        </Button>
+        <Button variant="plain" aria-current={view.kind === "routines" ? "page" : undefined} onClick={() => onSelect({ kind: "routines" })} className={navBtn(view.kind === "routines")}>
           <span className="flex items-center gap-2.5"><Repeat aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Routines</span>
-        </button>
-        <button type="button" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn(view.kind === "browser")}>
+        </Button>
+        <Button variant="plain" aria-current={view.kind === "browser" ? "page" : undefined} onClick={() => onSelect({ kind: "browser" })} className={navBtn(view.kind === "browser")}>
           <span className="flex items-center gap-2.5"><Globe aria-hidden className="h-4 w-4 text-[var(--text-muted)]" /> Browser</span>
           {cards.some((c) => c.state === "held" && ("body" in c ? c.cardUi?.browserHandoff : c.browserHandoff)) && <span className="fleet-pop-in rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--warn)] leading-none">Needs you</span>}
-        </button>
+        </Button>
       </nav>
 
       {activeForks.length > 0 && (
@@ -199,11 +197,11 @@ export function Sidebar({ afkPill, view, onSelect, pulse, cards, forks, repos, h
       </div>
 
       <div className="shrink-0 p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-1">
-        <button type="button" aria-label="Settings" onClick={() => onSelect({ kind: "settings", tab: "general" })} className={`flex-1 ${navBtn(view.kind === "settings")}`}>
+        <Button variant="plain" aria-label="Settings" onClick={() => onSelect({ kind: "settings", tab: "general" })} className={`flex-1 ${navBtn(view.kind === "settings")}`}>
           <span className="flex items-center gap-2.5"><Settings className="h-4 w-4 text-[var(--text-muted)]" /> Settings</span>
           {issues.length > 0 && <span role="img" aria-label={diagnosticsStale ? "Last known health issues" : "Health issues"} title={diagnosticsStale ? "Last known health issues" : "Health issues"}><StatusDot tone={issues.some((i) => i.severity === "error") ? "danger" : "warn"} /></span>}
-        </button>
-        <button type="button" onClick={onToggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} className="fleet-theme fleet-press rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer">{theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</button>
+        </Button>
+        <IconButton size="auto" onClick={onToggleTheme} title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} className="fleet-theme fleet-press rounded-lg p-2.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]">{theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</IconButton>
       </div>
     </aside>
   );

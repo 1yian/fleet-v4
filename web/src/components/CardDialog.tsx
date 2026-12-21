@@ -1,6 +1,7 @@
 import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { IconButton } from "./ui";
 
 export const cardAction = "fleet-press inline-flex size-10 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:h-8 sm:w-auto sm:px-2.5";
 
@@ -59,15 +60,15 @@ export function CardDialog({ title, header, navigation, onClose, children }: {
         className={`relative flex max-h-[calc(100dvh-1rem)] w-full max-w-[1024px] flex-col rounded-2xl bg-[var(--bg-surface)] shadow-[var(--shadow-popover)] outline-none ring-1 ring-[var(--border-subtle)] ${navigation ? "sm:max-h-[min(88dvh,100dvh-6rem)]" : "sm:max-h-[88dvh]"}`}>
         <header className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-[var(--border-subtle)] py-2 pl-4 pr-2 sm:flex-nowrap sm:gap-2 sm:py-3 sm:pl-6 sm:pr-4">
           {header}
-          <button type="button" className={cardAction} aria-label="Close" title="Close" onClick={onClose}><X className="size-5" /></button>
+          <IconButton size="auto" className={cardAction} aria-label="Close" title="Close" onClick={onClose}><X className="size-5" /></IconButton>
         </header>
         <div className="overflow-y-auto overscroll-contain rounded-b-2xl">
           <div className={`space-y-4 p-4 sm:p-6 ${navigation ? "max-sm:space-y-2 max-sm:py-2" : ""}`}><DialogHost.Provider value={host}>{children}</DialogHost.Provider></div>
         </div>
         {navigation && <nav aria-label="Inbox cards" className="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] px-3 py-1 sm:contents">
-          <button type="button" className={`${arrow} sm:-left-14`} aria-label="Previous card" aria-keyshortcuts="ArrowLeft" disabled={!navigation.previous} onClick={navigation.previous}><ChevronLeft className="size-5" /></button>
+          <IconButton size="auto" className={`${arrow} sm:-left-14`} aria-label="Previous card" aria-keyshortcuts="ArrowLeft" disabled={!navigation.previous} onClick={navigation.previous}><ChevronLeft className="size-5" /></IconButton>
           <span className="text-xs font-medium tabular-nums text-[var(--text-muted)] sm:absolute sm:top-full sm:left-1/2 sm:mt-3 sm:-translate-x-1/2 sm:rounded-full sm:bg-black/50 sm:px-3 sm:py-1 sm:text-white">{navigation.index + 1} / {navigation.count}</span>
-          <button type="button" className={`${arrow} sm:-right-14`} aria-label="Next card" aria-keyshortcuts="ArrowRight" disabled={!navigation.next} onClick={navigation.next}><ChevronRight className="size-5" /></button>
+          <IconButton size="auto" className={`${arrow} sm:-right-14`} aria-label="Next card" aria-keyshortcuts="ArrowRight" disabled={!navigation.next} onClick={navigation.next}><ChevronRight className="size-5" /></IconButton>
         </nav>}
       </div>
     </div>, document.body,

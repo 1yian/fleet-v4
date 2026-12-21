@@ -1,0 +1,28 @@
+{
+  "overrides": [
+    {
+      "files": ["web/src/**"],
+      "excludeFiles": ["web/src/components/ui/**"],
+      "plugins": ["unicorn", "typescript", "oxc", "react"],
+      "rules": {
+        "react/forbid-elements": ["error", {
+          "forbid": [
+            { "element": "select", "message": "Use Fleet UI Select." },
+            { "element": "option", "message": "Pass options to Fleet UI Select." },
+            { "element": "optgroup", "message": "Pass options to Fleet UI Select." },
+            { "element": "input", "message": "Use Fleet UI Input, Checkbox or FileInput." },
+            { "element": "textarea", "message": "Use Fleet UI Textarea." },
+            { "element": "button", "message": "Use Fleet UI Button or IconButton." },
+            { "element": "dialog", "message": "Use Fleet UI Dialog." }
+          ]
+        }],
+        "no-restricted-imports": ["error", {
+          "patterns": [{
+            "group": ["@radix-ui/*", "radix-ui", "radix-ui/*", "@openuidev/react-components"],
+            "message": "Use Fleet UI controls from web/src/components/ui."
+          }]
+        }]
+      }
+    }
+  ]
+}

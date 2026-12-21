@@ -3,7 +3,7 @@ import { SECRET_NAME_RE } from "../../../src/security/secretName.ts";
 import { BookOpenText, KeyRound, Pencil, Plus, Trash2, X } from "lucide-react";
 import { api } from "../api.ts";
 import type { SecretMeta, SourceConfig } from "../types.ts";
-import { Button, errorMessage, Input, SettingSection, Textarea } from "./ui.tsx";
+import { Button, Input, SettingSection, Textarea, errorMessage } from "./ui";
 
 interface Props { sources: SourceConfig[]; sourceSecrets: SecretMeta[]; onRefresh: () => Promise<void> }
 

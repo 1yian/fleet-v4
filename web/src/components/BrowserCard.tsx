@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { api } from "../api.ts";
 import type { CardSnapshot } from "../types.ts";
 import { useScreencast } from "../useScreencast.ts";
-import { errorMessage } from "./ui.tsx";
+import { Button, errorMessage } from "./ui";
 
 function BrowserHeading({ status, actions }: { status: string; actions?: ReactNode }) {
   return <div className="flex items-center gap-3">
@@ -55,9 +55,9 @@ function LiveBrowserCard({ id, note, actions }: { id: string; note: string; acti
       <canvas ref={canvas} aria-label="Live browser preview" className={`absolute inset-0 size-full object-contain ${live ? "" : "invisible"}`} />
       {!live && (disconnected ? "Reconnecting..." : unavailable ? "Preview unavailable" : <LoaderCircle aria-label="Loading preview" size={18} className="animate-spin" />)}
     </div>
-    <button type="button" disabled={taking} onClick={() => void open()} className={`fleet-press min-h-11 cursor-pointer rounded-full bg-[var(--inbox-pill-bg)] px-5 text-[14px] font-medium text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] [.dark_&]:bg-[var(--border-strong)] [.dark_&]:text-[var(--text-primary)] [.dark_&]:hover:bg-white/25 disabled:opacity-60 ${actions ? "sm:justify-self-start" : ""}`}>
+    <Button variant="plain" disabled={taking} onClick={() => void open()} className={`fleet-press min-h-11 cursor-pointer rounded-full bg-[var(--inbox-pill-bg)] px-5 text-[14px] font-medium text-[var(--inbox-pill-fg)] hover:bg-[var(--inbox-pill-hover)] [.dark_&]:bg-[var(--border-strong)] [.dark_&]:text-[var(--text-primary)] [.dark_&]:hover:bg-white/25 disabled:opacity-60 ${actions ? "sm:justify-self-start" : ""}`}>
       Take over browser
-    </button>
+    </Button>
     {error && <div role="alert" className="text-[13px] text-[var(--danger)]">{error}</div>}
   </div>;
 }

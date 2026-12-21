@@ -83,7 +83,10 @@ export async function verifyVoice(home: string) {
         if (index) runtime.configStore.update({ hosts: [remote] });
         await openVoice();
         const select = page.getByLabel("Voice machine");
-        if (await select.inputValue() !== host.id) await select.selectOption(host.id);
+        if (await select.textContent() !== host.label) {
+          await select.click();
+          await page.getByRole("option", { name: host.label, exact: true }).click();
+        }
         const name = index ? expectedModel("FLEET_VOICE_REMOTE_MODEL", host.id) : expectedModel("FLEET_VOICE_LOCAL_MODEL", localHostname);
         const row = page.getByText(name, { exact: true }).locator("../..");
         await row.getByText("Recommended", { exact: true }).waitFor();
@@ -107,8 +110,10 @@ export async function verifyVoice(home: string) {
         if (!index) {
           runtime.configStore.upsertHost({ ...remote, id: localHostname, label: localHostname });
           await openVoice();
-          await select.getByRole("option", { name: localHostname, exact: true }).waitFor({ state: "attached" });
-          if (await select.inputValue() !== local.id) throw Error("Adding an SSH machine with the server hostname changed the selected local fallback.");
+          await select.click();
+          await page.getByRole("option", { name: localHostname, exact: true }).waitFor();
+          await page.keyboard.press("Escape");
+          if (await select.textContent() !== local.label || (await (await page.request.get(`${url}/api/voice`)).json()).host !== local.id) throw Error("Adding an SSH machine with the server hostname changed the selected local fallback.");
           await row.getByText("Active", { exact: true }).waitFor();
         }
         const width = index ? "phone" : "desktop";
@@ -203,8 +208,8 @@ export async function verifyVoice(home: string) {
           if (!linked.ok) throw Error(`Could not prepare model weights at replacement destination: ${linked.stderr}`);
           const result = await page.request.post(`${url}/api/hosts`, { data: { ...replacement, bootstrap: false } });
           if (result.status() !== 201) throw Error(`Replacing the machine returned ${result.status()}.`);
-          await page.getByRole("option", { name: replacement.label, exact: true }).waitFor({ state: "attached" });
-          if (await select.inputValue() !== remote.id) throw Error("Voice stopped selecting the replaced machine ID.");
+          await select.getByText(replacement.label, { exact: true }).waitFor();
+          if ((await (await page.request.get(`${url}/api/voice`)).json()).host !== remote.id) throw Error("Voice stopped selecting the replaced machine ID.");
           await available.waitFor();
           await available.click();
           await row.getByText("Active", { exact: true }).waitFor();
@@ -244,7 +249,8 @@ export async function verifyVoice(home: string) {
       const proxyUrl = `http://127.0.0.1:${configured.port}`;
       try {
         await openVoice(proxyUrl);
-        await page.getByLabel("Transcription provider").selectOption("groq");
+        await page.getByLabel("Transcription provider").click();
+        await page.getByRole("option", { name: "Groq" }).click();
         await page.getByLabel("Groq API key").fill(syntheticKey);
         await page.getByRole("button", { name: "Save key", exact: true }).click();
         await page.getByText("A key is saved in Fleet’s secret store.").waitFor();

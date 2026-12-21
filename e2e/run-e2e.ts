@@ -1034,22 +1034,16 @@ async function run(webBuilt: boolean) {
 
       const initialPiRaw = readFileSync(piTiersPath, "utf8");
       await page.clickText(`${reviewerCard} button`, "Edit");
-      const reviewerAccounts = await page.eval<{ acc1: { value: string; label: string }; acc2: { value: string; label: string } }>(`(() => {
-        const read = (sel) => {
-          const el = document.querySelector(sel);
-          return { value: el?.value ?? "", label: el?.selectedOptions?.[0]?.textContent?.trim() ?? "" };
-        };
-        return { acc1: read('${reviewerCard} select[aria-label="Account 1"]'), acc2: read('${reviewerCard} select[aria-label="Account 2"]') };
-      })()`);
-      assert(reviewerAccounts.acc1.value === "" && reviewerAccounts.acc1.label === "Automatic", `Reviewer Sol account must read Automatic: ${JSON.stringify(reviewerAccounts.acc1)}`);
-      assert(reviewerAccounts.acc2.value === "" && reviewerAccounts.acc2.label === "Automatic", `Reviewer Claude Opus account must read Automatic: ${JSON.stringify(reviewerAccounts.acc2)}`);
+      const reviewerAccount = (step: number) => page.eval<string>(`document.querySelector('${reviewerCard} [role="combobox"][aria-label="Account ${step}"]')?.textContent.trim()`);
+      assert(await reviewerAccount(1) === "Automatic", "Reviewer Sol account must read Automatic");
+      assert(await reviewerAccount(2) === "Automatic", "Reviewer Claude Opus account must read Automatic");
       await page.clickText(`${reviewerCard} button`, "Save chain");
-      await page.waitFor(`!document.querySelector('${reviewerCard} select[aria-label="Account 1"]')`, "Reviewer unchanged save closed editor");
+      await page.waitFor(`!document.querySelector('${reviewerCard} [role="combobox"][aria-label="Account 1"]')`, "Reviewer unchanged save closed editor");
       assert(readFileSync(piTiersPath, "utf8") === initialPiRaw && !existsSync(`${piTiersPath}.bak`), "Saving Reviewer unchanged must keep pi tiers.json byte-identical");
 
       await page.clickText(`${reviewerCard} button`, "Edit");
       await page.clickSelector(`${reviewerCard} button[aria-label="Move step 2 earlier"]`);
-      await page.selectOption(`${reviewerCard} select[aria-label="Reasoning effort 1"]`, "medium");
+      await page.selectOption(`${reviewerCard} [role="combobox"][aria-label="Reasoning effort 1"]`, "Medium");
       await page.clickText(`${reviewerCard} button`, "Save chain");
       await page.waitFor(`document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Claude Opus 5.5') && document.querySelector('${reviewerCard} ol li')?.textContent?.includes('Medium effort')`, "Reviewer edit saved");
       const savedPiDoc = JSON.parse(readFileSync(piTiersPath, "utf8")) as Record<string, unknown>;
@@ -1076,33 +1070,22 @@ async function run(webBuilt: boolean) {
       assert(JSON.stringify(resetPiDoc.tiers["reviewer"]?.chain) === JSON.stringify(["openai-codex/gpt-6.2-sol:low", "claude/claude-opus-5-5:low"]) && JSON.stringify(resetPiDoc.rules) === JSON.stringify(initialPiTiers.rules), "Reviewer reset must restore default chain in pi tiers.json while preserving cnp rule");
 
       await page.clickText(`${reviewerCard} button`, "Edit");
-      await page.selectOption(`${reviewerCard} select[aria-label="Account 2"]`, "anthropic");
+      await page.selectOption(`${reviewerCard} [role="combobox"][aria-label="Account 2"]`, "anthropic");
       await page.clickText(`${reviewerCard} button`, "Save chain");
-      await page.waitFor(`!document.querySelector('${reviewerCard} select[aria-label="Account 2"]')`, "Reviewer pin saved");
+      await page.waitFor(`!document.querySelector('${reviewerCard} [role="combobox"][aria-label="Account 2"]')`, "Reviewer pin saved");
       const pinnedPiDoc = JSON.parse(readFileSync(piTiersPath, "utf8")) as { tiers: Record<string, { chain: string[] }> };
       assert(JSON.stringify(pinnedPiDoc.tiers["reviewer"]?.chain) === JSON.stringify(["openai-codex/gpt-6.2-sol:low", "anthropic/claude-opus-5-5:low"]), `Reviewer pinned account must save exact account in pi tiers.json: ${JSON.stringify(pinnedPiDoc.tiers["reviewer"]?.chain)}`);
       await page.clickText(`${reviewerCard} button`, "Edit");
-      const pinnedAccounts = await page.eval<{ acc1: { value: string; label: string }; acc2: { value: string; label: string } }>(`(() => {
-        const read = (sel) => {
-          const el = document.querySelector(sel);
-          return { value: el?.value ?? "", label: el?.selectedOptions?.[0]?.textContent?.trim() ?? "" };
-        };
-        return { acc1: read('${reviewerCard} select[aria-label="Account 1"]'), acc2: read('${reviewerCard} select[aria-label="Account 2"]') };
-      })()`);
-      assert(pinnedAccounts.acc1.value === "" && pinnedAccounts.acc1.label === "Automatic", `Unpinned Sol row must stay Automatic alongside pinned row: ${JSON.stringify(pinnedAccounts.acc1)}`);
-      assert(pinnedAccounts.acc2.value === "anthropic" && pinnedAccounts.acc2.label === "anthropic", `Genuinely pinned Reviewer account must show that account: ${JSON.stringify(pinnedAccounts.acc2)}`);
+      assert(await reviewerAccount(1) === "Automatic", "Unpinned Sol row must stay Automatic alongside pinned row");
+      assert(await reviewerAccount(2) === "anthropic", "Genuinely pinned Reviewer account must show that account");
       await page.clickText(`${reviewerCard} button`, "Reset to default");
-      await page.waitFor(`!document.querySelector('${reviewerCard} select[aria-label="Account 1"]')`, "Reviewer pin reset to default");
+      await page.waitFor(`!document.querySelector('${reviewerCard} [role="combobox"][aria-label="Account 1"]')`, "Reviewer pin reset to default");
 
       await page.clickText(`${reviewerCard} button`, "Edit");
       await page.clickText(`${reviewerCard} button`, "Add model");
       await page.fill(`${reviewerCard} input[aria-label="Search models"]`, "Astra");
       await page.clickText(`${reviewerCard} [aria-label="Available models"] button`, "GPT 6.2 Astra");
-      const addedNonAlias = await page.eval<{ value: string; label: string }>(`(() => {
-        const el = document.querySelector('${reviewerCard} select[aria-label="Account 3"]');
-        return { value: el?.value ?? "", label: el?.selectedOptions?.[0]?.textContent?.trim() ?? "" };
-      })()`);
-      assert(addedNonAlias.value === "" && addedNonAlias.label === "Automatic", `Newly added non-alias model in Reviewer must default to Automatic: ${JSON.stringify(addedNonAlias)}`);
+      assert(await reviewerAccount(3) === "Automatic", "Newly added non-alias model in Reviewer must default to Automatic");
       await page.clickSelector(`${reviewerCard} button[aria-label="Remove step 3"]`);
       await page.clickText(`${reviewerCard} button`, "Add model");
       await page.fill(`${reviewerCard} input[aria-label="Search models"]`, "Sonnet");
@@ -1125,12 +1108,12 @@ async function run(webBuilt: boolean) {
       await page.waitFor(`document.querySelector('${firstMateCard}')?.textContent?.includes('GPT 6.2 Astra') && document.querySelector('${firstMateCard}')?.textContent?.includes('fleet.yaml')`, "First Mate edit saved");
 
       await page.clickText(`${visualCard} button`, "Edit");
-      await page.selectOption(`${visualCard} select[aria-label="Reasoning effort 1"]`, "medium");
+      await page.selectOption(`${visualCard} [role="combobox"][aria-label="Reasoning effort 1"]`, "Medium");
       await page.clickText(`${visualCard} button`, "Save chain");
       await page.waitFor(`document.querySelector('${visualCard}')?.textContent?.includes('Medium effort')`, "Visual effort saved");
 
       await page.clickText(`${quickCard} button`, "Edit");
-      await page.selectOption(`${quickCard} select[aria-label="Reasoning effort 1"]`, "high");
+      await page.selectOption(`${quickCard} [role="combobox"][aria-label="Reasoning effort 1"]`, "High");
       await page.clickText(`${quickCard} button`, "Save chain");
       await page.waitFor(`document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml') && document.querySelector('${quickCard} ol li')?.textContent?.includes('High effort')`, "Quick override saved with High effort on step 1");
       await page.clickText(`${quickCard} button`, "Edit");
@@ -1148,7 +1131,7 @@ async function run(webBuilt: boolean) {
       runtime.bus.publish("account.renamed", { id: "openai-codex" });
       await page.setViewport(390, 844, SHOTS ? 2 : 1);
       await page.clickText(`${quickCard} button`, "Edit");
-      await page.selectOption(`${quickCard} select[aria-label="Account 1"]`, "openai-codex");
+      await page.selectOption(`${quickCard} [role="combobox"][aria-label="Account 1"]`, `${longLabel} (openai-codex)`);
       await page.clickText(`${quickCard} button`, "Save chain");
       await page.waitFor(`[...document.querySelectorAll('${quickCard} li span[title]')].some((el) => el.title.includes(${JSON.stringify(longLabel)}))`, "Pinned account label shown on phone");
       if (SHOTS) await page.screenshot(join(SHOTS_DIR, "07b-settings-models-phone.png"));
@@ -1165,7 +1148,7 @@ async function run(webBuilt: boolean) {
       })()`);
       assert(accountFit.labelTruncated && accountFit.labelInside, `Connected account label must truncate inside its section on a 390px phone: ${JSON.stringify(accountFit)}`);
       await page.clickText(`${quickCard} button`, "Edit");
-      await page.waitFor(`document.querySelector('${quickCard} select[aria-label="Account 1"]')?.value === 'openai-codex'`, "Pinned account retained after reopening the editor");
+      await page.waitFor(`document.querySelector('${quickCard} [role="combobox"][aria-label="Account 1"]')?.textContent.trim() === ${JSON.stringify(`${longLabel} (openai-codex)`)}`, "Pinned account retained after reopening the editor");
       await page.clickText(`${quickCard} button`, "Reset to default");
       await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick pin reset to default");
       runtime.router.accounts.patch("openai-codex", { name: codexName });

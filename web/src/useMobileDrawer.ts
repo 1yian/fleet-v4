@@ -31,10 +31,8 @@ export function useMobileDrawer() {
   useLayoutEffect(() => {
     const drawer = dialog.current;
     if (!modal || !drawer) return;
-    drawer.showModal();
     drawer.querySelector<HTMLButtonElement>('[aria-label="Close navigation"]')?.focus({ preventScroll: true });
     return () => {
-      drawer.close();
       if (!matchMedia(desktop).matches) trigger.current?.focus({ preventScroll: true });
     };
   }, [modal]);

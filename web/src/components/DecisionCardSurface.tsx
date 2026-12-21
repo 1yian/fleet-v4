@@ -13,6 +13,7 @@ import { cardStatus } from "../cardStatus.ts";
 import { CardStatusLabel } from "./CardStatusGlyph.tsx";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
 import { CardDialog, cardAction, type CardNavigation } from "./CardDialog.tsx";
+import { Button } from "./ui";
 
 interface Props {
   card: DecisionCard; onDismiss: () => void; onRefresh: () => Promise<void>;
@@ -53,7 +54,7 @@ export function DecisionCardSurface(props: Props) {
 }
 
 export function CardRefreshNotice({ retry }: { retry?: () => void }) {
-  return retry ? <p role="alert">Could not refresh this card. Showing the last loaded version. <button type="button" className="cursor-pointer underline underline-offset-4" onClick={retry}>Try again</button></p>
+  return retry ? <p role="alert">Could not refresh this card. Showing the last loaded version. <Button variant="link" className="underline-offset-4" onClick={retry}>Try again</Button></p>
     : <p role="status">Refreshing card...</p>;
 }
 
@@ -77,13 +78,12 @@ function CardQaThread({ qa }: { qa?: readonly CardQa[] }) {
           <span>{qa.length === 1 ? "First Mate replied" : `First Mate replies (${qa.length})`}</span>
         </div>
         {hiddenCount > 0 && (
-          <button
-            type="button"
+          <Button variant="plain"
             onClick={() => setExpanded((v) => !v)}
-            className="cursor-pointer rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {expanded ? "Hide earlier" : `Show ${hiddenCount} earlier`}
-          </button>
+          </Button>
         )}
       </div>
       <div className="divide-y divide-[var(--border-hairline)]">
@@ -175,9 +175,9 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
     const header = <>
       <CardHeading card={card} headingId={headingId} />
       {annotate}
-      {onOpenCard && <button type="button" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => { onDismiss(); onOpenCard(card.id); }}>
+      {onOpenCard && <Button variant="plain" className={cardAction} aria-label="Inspect" title="Inspect" onClick={() => { onDismiss(); onOpenCard(card.id); }}>
         <span className="hidden sm:inline">Inspect</span><ArrowUpRight className="size-4" />
-      </button>}
+      </Button>}
     </>;
     const content = readOnly && isCaptainHeld(card) ? <fieldset disabled className="contents">{body}</fieldset> : body;
     return <CardDialog title={displayCardRefs(card.title)} header={header} navigation={navigation} onClose={onDismiss}>{notice}<CardQaThread qa={qa} />{content}</CardDialog>;
@@ -198,18 +198,18 @@ function CardPrompt({ card, onDismiss, onRefresh, onSnooze, onUnsnooze, onUiStat
           {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
           <form {...attachmentEvents(composer.upload)} onSubmit={(e) => { e.preventDefault(); if (hasReply || pins.length) void send({ message: "", annotations: pins, uiState: snapshot() }, pins.length > 0).catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not send reply.")); }} className="fleet-field-shell flex min-w-0 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
             <ReplyField composer={composer} label="Decision reply" placeholder={pins.length ? "Optional note with your annotations..." : "Reply to First Mate..."} />
-            <button type="submit" disabled={busy || !!draft.uploading || (!hasReply && pins.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--bg-hover)] disabled:opacity-40">Send <CornerDownLeft className="size-3" /></button>
+            <Button variant="plain" type="submit" disabled={busy || !!draft.uploading || (!hasReply && pins.length === 0)} className="fleet-press inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--bg-hover)]">Send <CornerDownLeft className="size-3" /></Button>
           </form>
         </>}
         {card.attachments.length > 0 && <div className="flex flex-wrap gap-2" aria-label="Evidence">{card.attachments.map((att) => <a key={att.id} href={att.url} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1.5 text-xs"><Paperclip className="size-3 shrink-0" /><span className="truncate">{att.name}</span></a>)}</div>}
         {held && <div className="flex justify-end">
-          <button type="button" disabled={busy || deferring} popoverTarget={snoozed ? undefined : snoozeId} onClick={snoozed ? () => void defer() : undefined}
-            className="fleet-press inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs hover:bg-[var(--bg-hover)]">
+          <Button variant="plain" disabled={busy || deferring} popoverTarget={snoozed ? undefined : snoozeId} onClick={snoozed ? () => void defer() : undefined}
+            className="fleet-press inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs hover:bg-[var(--bg-hover)]">
             <Clock className="size-4" />{snoozed ? "Bring back now" : "Not now"}
-          </button>
+          </Button>
           <div id={snoozeId} popover="auto" className="m-auto max-h-[90dvh] w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-primary)] shadow-lg supports-[bottom:anchor(top)]:inset-auto supports-[bottom:anchor(top)]:right-[anchor(right)] supports-[bottom:anchor(top)]:bottom-[anchor(top)] supports-[bottom:anchor(top)]:mb-2">
             <p className="px-2 py-1 text-xs text-[var(--text-muted)]">Keeps the card held; wakes no agent.</p>
-            {SNOOZE_PRESETS.map((preset) => <button key={preset.label} type="button" disabled={deferring} popoverTarget={snoozeId} popoverTargetAction="hide" onClick={() => void defer(preset)} className="w-full cursor-pointer rounded-md px-2 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{preset.label}</button>)}
+            {SNOOZE_PRESETS.map((preset) => <Button variant="plain" key={preset.label} disabled={deferring} popoverTarget={snoozeId} popoverTargetAction="hide" onClick={() => void defer(preset)} className="w-full rounded-md px-2 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{preset.label}</Button>)}
           </div>
         </div>}
       </>} />

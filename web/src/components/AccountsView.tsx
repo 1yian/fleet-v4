@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { AccountStatus } from "../types.ts";
-import { Badge, Button, Input, SettingSection } from "./ui.tsx";
+import { Badge, Button, Input, SettingSection } from "./ui";
 
 const providers = [["openai-codex", "Codex", "ChatGPT"], ["xai", "Grok", "xAI"], ["anthropic", "Claude", "Anthropic"]] as const;
 interface Challenge { id: string; state: string; url?: string; userCode?: string; error?: string; }

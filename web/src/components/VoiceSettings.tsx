@@ -3,7 +3,7 @@ import type { VoiceChange, VoiceStatus } from "../../../src/server/voice.ts";
 import { api } from "../api.ts";
 import type { BootstrapPayload } from "../types.ts";
 import { microphoneHelp, VoiceMic } from "./VoiceMic.tsx";
-import { Badge, Button, Input, Select, SettingRow, SettingSection } from "./ui.tsx";
+import { Badge, Button, Input, Select, SettingRow, SettingSection } from "./ui";
 
 export function VoiceSettings({ data }: { data: BootstrapPayload }) {
   const [status, setStatus] = useState<VoiceStatus>();
@@ -65,13 +65,15 @@ export function VoiceSettings({ data }: { data: BootstrapPayload }) {
     <SettingSection title="Voice" description="Choose how Fleet turns spoken English into text. Testing your microphone won’t send a message.">
       {!status ? <SettingRow label={loadError || "Loading voice settings…"}>{null}</SettingRow> : <>
         <SettingRow label="Transcription provider" description={status.provider === "groq" ? "Recordings are sent to Groq for transcription." : "Recordings are processed on the selected Fleet machine."}>
-          <Select aria-label="Transcription provider" disabled={locked} value={status.provider} onChange={e => void change({ action: "provider", provider: e.target.value === "groq" ? "groq" : "local" })}><option value="local">Local</option><option value="groq">Groq</option></Select>
+          <Select aria-label="Transcription provider" disabled={locked} value={status.provider} onValueChange={value => void change({ action: "provider", provider: value === "groq" ? "groq" : "local" })}
+            options={[{ value: "local", label: "Local" }, { value: "groq", label: "Groq" }]} />
         </SettingRow>
         {status.provider === "local" ? <SettingRow label="Machine" description={status.hardware}>
-          <Select aria-label="Voice machine" className="max-w-full" disabled={locked} value={status.host} onChange={e => void change({ action: "machine", host: e.target.value })}>
-            {!selectedHost && <option value={status.host} disabled>Machine unavailable</option>}
-            {status.hosts.map(host => <option key={host.id} value={host.id}>{host.label}</option>)}
-          </Select>
+          <Select aria-label="Voice machine" disabled={locked} value={status.host} onValueChange={host => void change({ action: "machine", host })}
+            options={[
+              ...selectedHost ? [] : [{ value: status.host, label: "Machine unavailable", disabled: true }],
+              ...status.hosts.map(host => ({ value: host.id, label: host.label })),
+            ]} />
         </SettingRow> : <SettingRow label="Groq API key" description={status.keyConfigured ? "A key is saved in Fleet’s secret store." : "Add a key to use Whisper Large V3 Turbo."} vertical>
           <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); if (key.trim()) void change({ action: "key", key }); }}>
             <Input className="min-w-36 flex-1" type="password" aria-label="Groq API key" autoComplete="off" placeholder={status.keyConfigured ? "Enter a replacement key" : "Enter API key"} value={key} onChange={e => setKey(e.target.value)} />

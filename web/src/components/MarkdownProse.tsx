@@ -2,10 +2,11 @@ import { memo, useState } from "react";
 import { Streamdown, type StreamdownProps } from "streamdown/core";
 import { Check, Copy } from "lucide-react";
 import { displayCardRefs } from "../../../src/board/cardIds.ts";
+import { Button } from "./ui";
 
 export function CopyButton({ text, label = "Copy", compact = false }: { text: string; label?: string; compact?: boolean }) {
   const [copied, setCopied] = useState(false);
-  return <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1600); } catch {} }} title={copied ? "Copied" : label} aria-label={copied ? "Copied" : label} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer ${compact ? "p-1.5" : "px-2 py-1"}`}>{copied ? <Check className="h-3.5 w-3.5 text-[var(--ok)] fleet-pop-in" /> : <Copy className="h-3.5 w-3.5" />}{!compact && <span>{copied ? "Copied" : label}</span>}</button>;
+  return <Button variant="plain" onClick={async () => { try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1600); } catch {} }} title={copied ? "Copied" : label} aria-label={copied ? "Copied" : label} className={`fleet-press inline-flex items-center gap-1.5 rounded-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer ${compact ? "p-1.5" : "px-2 py-1"}`}>{copied ? <Check className="h-3.5 w-3.5 text-[var(--ok)] fleet-pop-in" /> : <Copy className="h-3.5 w-3.5" />}{!compact && <span>{copied ? "Copied" : label}</span>}</Button>;
 }
 
 const markdownComponents: StreamdownProps["components"] = {
