@@ -53,6 +53,13 @@ export function buildInviteUrl(applicationId: string): string {
   return `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(applicationId)}&permissions=${BOT_PERMISSIONS}&scope=bot`;
 }
 
+function withGatewayParams(rawUrl: string): string {
+  const url = new URL(rawUrl);
+  url.searchParams.set("v", "10");
+  url.searchParams.set("encoding", "json");
+  return url.toString();
+}
+
 export class DiscordGateway {
   private readonly token: string;
   private readonly apiBase: string;
@@ -130,21 +137,29 @@ export class DiscordGateway {
     this.setState("stopped", null);
   }
 
+  private clearSession() {
+    this.sessionId = null;
+    this.resumeGatewayUrl = null;
+    this.seq = null;
+  }
+
   private async resolveGatewayUrl(): Promise<string> {
-    if (this.resumeGatewayUrl) return `${this.resumeGatewayUrl.replace(/\/+$/u, "")}/?v=10&encoding=json`;
+    if (this.resumeGatewayUrl) return withGatewayParams(this.resumeGatewayUrl);
     if (this.overrideGatewayUrl) return this.overrideGatewayUrl;
     const data = await this.rest<{ url?: string }>("GET", "/gateway/bot");
     if (!data?.url) throw new Error("Discord /gateway/bot did not return a gateway URL.");
-    return `${data.url.replace(/\/+$/u, "")}/?v=10&encoding=json`;
+    return withGatewayParams(data.url);
   }
 
   private async connect(): Promise<void> {
     if (this.stopped) return;
     this.clearTimers();
     this.setState("connecting", null);
-    let url: string;
+    let socket: WebSocket;
     try {
-      url = await this.resolveGatewayUrl();
+      const url = await this.resolveGatewayUrl();
+      if (this.stopped) return;
+      socket = new WebSocket(url);
     } catch (err) {
       if (this.stopped) return;
       const msg = err instanceof Error ? err.message : String(err);
@@ -152,12 +167,11 @@ export class DiscordGateway {
         this.setState("error", "Discord rejected the bot token. Check your token in Settings > Discord.");
         return;
       }
+      this.clearSession();
       this.setState("error", msg);
       this.scheduleReconnect();
       return;
     }
-    if (this.stopped) return;
-    const socket = new WebSocket(url);
     this.ws = socket;
     socket.addEventListener("message", (event) => {
       if (this.ws !== socket || this.stopped) return;
@@ -176,10 +190,8 @@ export class DiscordGateway {
         this.setState("error", fatal);
         return;
       }
-      if (event.code === 4007 || event.code === 4009) {
-        this.sessionId = null;
-        this.resumeGatewayUrl = null;
-        this.seq = null;
+      if (event.code === 4007 || event.code === 4009 || this.reconnectAttempt > 0) {
+        this.clearSession();
       }
       this.setState("connecting", event.reason || `Gateway closed (${event.code})`);
       this.scheduleReconnect();
@@ -259,11 +271,7 @@ export class DiscordGateway {
         break;
       case 9: {
         const resumable = Boolean(payload.d);
-        if (!resumable) {
-          this.sessionId = null;
-          this.resumeGatewayUrl = null;
-          this.seq = null;
-        }
+        if (!resumable) this.clearSession();
         try { this.ws?.close(4000, "invalid session"); } catch {}
         break;
       }

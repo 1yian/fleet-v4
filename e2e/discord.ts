@@ -557,8 +557,10 @@ root = Card([
 
   const postedBeforeWeb = posted.length;
   await runtime.sendChatMessage("firstmate", "web ui only question", "followUp", undefined, "abcdef0123456789abcdef0123456789");
+  const noClientRes = await fleetApi("/api/chats/firstmate/messages", "POST", { text: "web ui only question" });
+  assert.equal(noClientRes.status, 200);
   await new Promise((r) => setTimeout(r, 250));
-  assert.equal(posted.length, postedBeforeWeb, "proactive_only must not mirror Web UI chat replies to Discord");
+  assert.equal(posted.length, postedBeforeWeb, "proactive_only must not mirror Web UI chat replies (with or without clientId) to Discord");
   assert(!posted.some((p) => p.content?.includes("Answered inside Fleet Web UI")), "Web UI reply must never appear in Discord under proactive_only");
 
   const browser = await chromium.launch({ executablePath: findChromeBinary(), headless: true });

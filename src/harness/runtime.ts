@@ -1470,12 +1470,13 @@ export class FleetRuntime {
     if (this.stopped) throw new Error("Fleet is restarting. Retry after reconnecting.");
     const text = attachedText(rawText, attachments ?? []); if (!text) throw new Error("Empty message.");
     this.cards.presence.update({ action: "back" });
-    if (text === "/compact") return this.compactMate(mateId, clientId); if (text === "/dream") return this.dreamMate(mateId, clientId);
+    const resolvedClientId = clientId ?? crypto.randomUUID().replaceAll("-", "");
+    if (text === "/compact") return this.compactMate(mateId, resolvedClientId); if (text === "/dream") return this.dreamMate(mateId, resolvedClientId);
     const inbox = this.captainInboxes.get(mateId), id = `captain-${crypto.randomUUID()}`;
     if (inbox?.wakeId) whenBusy = "followUp";
     const promptText = opts?.promptPrefix ? `${opts.promptPrefix}\n\n${text}` : text;
     if (opts?.promptPrefix && !inbox) this.promptPrefixes.set(id, opts.promptPrefix);
-    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, clientId, ts: this.nextChatTs(mateId), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
+    const msg = this.appendChatMessage(mateId, { id, mateId, role: "user", text, attachments, clientId: resolvedClientId, ts: this.nextChatTs(mateId), awaitingReply: id, delivery: inbox ? whenBusy : undefined });
     if (!inbox) { this.archiveChat(mateId, "user", text); return this.mateTurns.run(() => this.runMateTurn(mateId, msg)); }
     try { await inbox.submit(id, promptText, whenBusy); } catch (e) { if (this.stopped) return msg; this.updateDelivery(mateId, id, "failed"); throw e; }
     return msg;
