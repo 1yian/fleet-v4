@@ -9,6 +9,7 @@ import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
 import type { CardSnapshot, DecisionCard } from "../types.ts";
 import { cardNumber, truncateText } from "../utils.ts";
 import { Action } from "./action.tsx";
+import { CardMedia } from "./media.tsx";
 import { OpenUiView } from "./openui-view.tsx";
 
 export function InboxCardPage(props: {
@@ -283,7 +284,7 @@ export function InboxCardPage(props: {
           </Text>
         </Box>
         <Box flexDirection="row" flexWrap="wrap" gap={1}>
-          <Text fg={theme.textMuted} flexGrow={1}>{card.project ?? "fleet"}   needs your decision</Text>
+          <Text fg={theme.textMuted} flexGrow={1} flexShrink={0}>{card.project ?? "fleet"}   needs your decision</Text>
           <Action theme={theme} label="Reply" onClick={() => setQuickReplyOpen(true)} />
           <Action theme={theme} active={annotateMode} label={annotateMode ? "Done" : "Annotate"} onClick={() => setAnnotateMode(!annotateMode)} />
           <Action theme={theme} label="Snooze" onClick={() => props.onSnooze(card)} />
@@ -358,6 +359,7 @@ export function InboxCardPage(props: {
             cards={props.cards}
             onJumpCard={props.onJumpCard}
           />
+          <CardMedia theme={theme} files={card.attachments.filter(file => !source.includes(file.url))} />
         </Box>
       </ScrollBox>
 

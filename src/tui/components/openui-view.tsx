@@ -8,6 +8,7 @@ import { cardNumber, cardStatusLabel, openExternalUrl } from "../utils.ts";
 import { cardKey, displayCardRefs } from "../../board/cardIds.ts";
 import type { VisualAnnotation } from "../../board/types.ts";
 import type { AnnotatableBlock, OpenUiControl, ParsedOpenUi, PinnedNote } from "../openui-parse.ts";
+import { Media } from "./media.tsx";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
 
@@ -375,43 +376,21 @@ export function OpenUiView(props: OpenUiViewProps) {
       return <InlineCard theme={theme} card={props.cards.get(id)} label={ctrl.label} open={() => props.onJumpCard(id)} />;
     }
 
-    const kindLabel = ctrl.mediaKind === "video" ? "Video" : ctrl.mediaKind === "image" ? "Image" : "Secret";
-    const accent = ctrl.mediaKind === "secret" ? theme.warning : isFocused ? theme.primary : theme.textMuted;
-    const row = (
-      <Box
-        border={["left"]}
-        borderColor={isFocused ? theme.primary : accent}
-        customBorderChars={SplitBorderChars}
-        backgroundColor={isFocused ? theme.backgroundMenu : theme.backgroundElement}
-        paddingLeft={2}
-        paddingRight={2}
-        flexDirection="row"
-        justifyContent="space-between"
-        gap={2}
-        onMouseUp={() => {
-          if (annotateMode && blockIdx !== undefined) {
-            props.onSelectBlock?.(blockIdx, true);
-            return;
-          }
-          props.onFocusControl?.(idx);
-          props.onOpenWeb?.();
-        }}
-      >
-        <Box flexDirection="row" gap={2} flexGrow={1} minWidth={0}>
-          <Text fg={accent} attributes={TextAttributes.BOLD} flexShrink={0}>
-            {kindLabel}
-          </Text>
-          <Text fg={theme.text} wrapMode="none" truncate flexGrow={1}>
-            {ctrl.label}
-          </Text>
-        </Box>
-        <Text fg={isFocused ? theme.primary : theme.textMuted} flexShrink={0}>
-          {annotateMode ? "Pin note" : "Open in web ↗"}
-        </Text>
+    if ((ctrl.mediaKind === "image" || ctrl.mediaKind === "video") && blockIdx !== undefined) {
+      return wrapAnnotatable(blockIdx, key,
+        <Media theme={theme} kind={ctrl.mediaKind} label={ctrl.label} src={ctrl.detail ?? ""} annotating={annotateMode} />,
+      );
+    }
+
+    return (
+      <Box border={["left"]} borderColor={isFocused ? theme.primary : theme.warning}
+        customBorderChars={SplitBorderChars} paddingX={2} flexDirection="row" gap={2}
+        onMouseUp={() => { if (!annotateMode) props.onOpenWeb?.(); }}>
+        <Text fg={theme.warning} flexShrink={0}>Secret</Text>
+        <Text fg={theme.text} flexGrow={1} wrapMode="none" truncate>{ctrl.label}</Text>
+        <Text fg={theme.textMuted} flexShrink={0}>Open in web ↗</Text>
       </Box>
     );
-
-    return blockIdx !== undefined ? wrapAnnotatable(blockIdx, key, row) : <Box key={key}>{row}</Box>;
   };
 
   const renderNode = (raw: unknown, key: string, parentBg: string): React.ReactNode => {
@@ -440,12 +419,13 @@ export function OpenUiView(props: OpenUiViewProps) {
 
       case "Row": {
         const children = Array.isArray(p["children"]) ? p["children"] : [];
+        const stacked = children.some(c => isElement(c) && ["Image", "Video", "CardEmbed"].includes(c.typeName));
         const hasSpacer = children.some((c) => isElement(c) && c.typeName === "Spacer");
         const filtered = children.filter((c) => !(isElement(c) && c.typeName === "Spacer"));
         return (
           <Box
             key={key}
-            flexDirection="row"
+            flexDirection={stacked ? "column" : "row"}
             flexWrap={p["wrap"] ? "wrap" : "no-wrap"}
             justifyContent={hasSpacer ? "space-between" : "flex-start"}
             gap={1}

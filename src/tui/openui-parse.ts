@@ -31,7 +31,6 @@ export interface ParsedOpenUi {
   readonly blocks: readonly AnnotatableBlock[];
   readonly defaults: Record<string, unknown>;
   readonly fallbackText: string;
-  readonly hasMedia: boolean;
 }
 
 export function looksLikeOpenUi(text: string | undefined): boolean {
@@ -78,13 +77,12 @@ export function parseOpenUiBody(body: string | undefined, state: Record<string, 
     const root = evaluatedRoot(parsed, state);
 
     if (!root) {
-      return { root: null, controls: [], blocks: [], defaults: declaredState, fallbackText: displayCardRefs(trimmed), hasMedia: false };
+      return { root: null, controls: [], blocks: [], defaults: declaredState, fallbackText: displayCardRefs(trimmed) };
     }
 
     const controls: OpenUiControl[] = [];
     const blocks: AnnotatableBlock[] = [];
     const defaults: Record<string, unknown> = { ...declaredState };
-    let hasMedia = false;
 
     const firstHeadingText = (node: unknown): string => {
       if (!node || typeof node !== "object") return "";
@@ -232,7 +230,6 @@ export function parseOpenUiBody(body: string | undefined, state: Record<string, 
       }
 
       if (el.typeName === "Video") {
-        hasMedia = true;
         const caption = typeof props["caption"] === "string" ? props["caption"] : String(props["src"] ?? "Video");
         controls.push({
           kind: "handoff",
@@ -245,7 +242,6 @@ export function parseOpenUiBody(body: string | undefined, state: Record<string, 
       }
 
       if (el.typeName === "Image") {
-        hasMedia = true;
         const label = typeof props["alt"] === "string" && props["alt"] ? props["alt"] : String(props["src"] ?? "Image");
         controls.push({
           kind: "handoff",
@@ -258,7 +254,6 @@ export function parseOpenUiBody(body: string | undefined, state: Record<string, 
       }
 
       if (el.typeName === "SecretInput" || el.typeName === "SecretLink") {
-        hasMedia = true;
         const label = typeof props["label"] === "string" ? props["label"] : String(props["name"] ?? "Secret");
         controls.push({
           kind: "handoff",
@@ -286,9 +281,9 @@ export function parseOpenUiBody(body: string | undefined, state: Record<string, 
     };
 
     visit(root);
-    return { root, controls, blocks, defaults, fallbackText: displayCardRefs(trimmed), hasMedia };
+    return { root, controls, blocks, defaults, fallbackText: displayCardRefs(trimmed) };
   } catch {
-    return { root: null, controls: [], blocks: [], defaults: {}, fallbackText: displayCardRefs(trimmed), hasMedia: false };
+    return { root: null, controls: [], blocks: [], defaults: {}, fallbackText: displayCardRefs(trimmed) };
   }
 }
 

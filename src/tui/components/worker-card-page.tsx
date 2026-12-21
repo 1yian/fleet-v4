@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import type { CardDetailResponse, CardDiffResponse, FleetClient } from "../client.ts";
 import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars, ThinRuleChars } from "../theme.ts";
+import { Action } from "./action.tsx";
+import { CardMedia } from "./media.tsx";
 import type { CardSnapshot } from "../types.ts";
 import { cardNumber, cardStatusLabel, formatTime, isDecision, truncateText } from "../utils.ts";
 
@@ -141,28 +143,8 @@ export function WorkerCardPage(props: {
             </Text>
           </Box>
           <Box flexDirection="row" gap={1} flexShrink={0}>
-            {isDecision(card) ? (
-              <Box
-                backgroundColor={theme.primary}
-                paddingLeft={1}
-                paddingRight={1}
-                onMouseUp={() => props.onOpenInboxCard(card.id)}
-              >
-                <Text fg={theme.primaryText} attributes={TextAttributes.BOLD}>
-                  Decide
-                </Text>
-              </Box>
-            ) : null}
-            <Box
-              backgroundColor={theme.backgroundElement}
-              paddingLeft={1}
-              paddingRight={1}
-              onMouseUp={() => props.onOpenWeb(card.id)}
-            >
-              <Text fg={theme.text}>
-                Open in web ↗
-              </Text>
-            </Box>
+            {isDecision(card) && <Action theme={theme} active label="Decide" onClick={() => props.onOpenInboxCard(card.id)} />}
+            <Action theme={theme} label="Open in web ↗" onClick={() => props.onOpenWeb(card.id)} />
           </Box>
         </Box>
 
@@ -172,24 +154,8 @@ export function WorkerCardPage(props: {
             {detail?.card.branchName ? `   ${detail.card.branchName}` : ""}
           </Text>
           <Box flexDirection="row" gap={1} flexShrink={0}>
-            <Box
-              backgroundColor={tab === "overview" ? theme.backgroundElement : "transparent"}
-              paddingLeft={1}
-              paddingRight={1}
-              onMouseUp={() => setTab("overview")}
-            >
-              <Text fg={tab === "overview" ? theme.text : theme.textMuted}>Overview</Text>
-            </Box>
-            <Box
-              backgroundColor={tab === "diff" ? theme.backgroundElement : "transparent"}
-              paddingLeft={1}
-              paddingRight={1}
-              onMouseUp={() => setTab("diff")}
-            >
-              <Text fg={tab === "diff" ? theme.text : theme.textMuted}>
-                Diff
-              </Text>
-            </Box>
+            <Action theme={theme} active={tab === "overview"} label="Overview" onClick={() => setTab("overview")} />
+            <Action theme={theme} active={tab === "diff"} label="Diff" onClick={() => setTab("diff")} />
           </Box>
         </Box>
       </Box>
@@ -278,6 +244,8 @@ export function WorkerCardPage(props: {
                 />
               </Box>
             ) : null}
+
+            {detail && <CardMedia theme={theme} files={detail.card.attachments} />}
 
             {visibleEntries.length > 0 ? (
               <Box flexDirection="column" gap={1} marginTop={1}>

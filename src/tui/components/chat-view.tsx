@@ -6,6 +6,8 @@ import type { FleetTheme } from "../theme.ts";
 import { SplitBorderChars } from "../theme.ts";
 import type { CardSnapshot, ChatMessage, LiveStreamState } from "../types.ts";
 import { cleanToolLabel, formatTime, isVisibleChatMessage } from "../utils.ts";
+import { displayText } from "../../attachments.ts";
+import { Media } from "./media.tsx";
 import { OpenUiView } from "./openui-view.tsx";
 import type { DialogOption } from "./dialog.tsx";
 import { PromptBox } from "./prompt.tsx";
@@ -62,6 +64,12 @@ export function ChatView(props: {
           ) : null}
 
           {visible.map((msg) => {
+            const attachments = msg.attachments ?? [];
+            const files = attachments.map(file => file.type.startsWith("image/") || file.type.startsWith("video/") ? (
+              <Media key={file.id} theme={theme} kind={file.type.startsWith("image/") ? "image" : "video"}
+                label={file.name} src={`/api/attachments/${encodeURIComponent(file.id)}`} />
+            ) : <Text key={file.id} fg={theme.textMuted}>{file.name}</Text>);
+            const text = displayText(msg.text ?? "", attachments).trim();
             if (msg.role === "user") {
               return (
                 <Box
@@ -81,16 +89,15 @@ export function ChatView(props: {
                     paddingRight={2}
                     flexDirection="column"
                   >
-                    <Text fg={theme.text} wrapMode="word">
-                      {(msg.text ?? "").trim()}
-                    </Text>
+                    {text && <Text fg={theme.text} wrapMode="word">{text}</Text>}
+                    {files}
                   </Box>
                 </Box>
               );
             }
 
             const tools = msg.tools ?? [];
-            const body = (msg.ui?.openui ?? msg.text ?? "").trim();
+            const body = (msg.ui?.openui ?? text).trim();
 
             return (
               <Box key={msg.id} flexDirection="column" paddingLeft={3} paddingRight={1} gap={0} flexShrink={0}>
@@ -130,6 +137,7 @@ export function ChatView(props: {
                   )
                 ) : null}
 
+                {files}
                 <Text fg={theme.textDim} marginTop={0}>
                   <Span fg={theme.primary}>▣</Span> First Mate{msg.ts ? `  ${formatTime(msg.ts)}` : ""}
                 </Text>
