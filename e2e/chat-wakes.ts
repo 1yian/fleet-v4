@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFleetInstance } from "../src/cli.ts";
+import { ConfigStore } from "../src/config/store.ts";
 import type { ChatMessage, LiveStreamState } from "../src/harness/runtime.ts";
 import { startFleetHttpServer } from "../src/server/http.ts";
 import { CdpPage } from "./cdp.ts";
@@ -21,6 +22,7 @@ const draft = "I will verify the build before reporting back.";
 const reply = "Release checks passed and the build is ready for review.";
 const releaseReply = Promise.withResolvers<void>();
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-wakes-"));
+new ConfigStore(home).update({ piTiersPath: join(home, "tiers.json") });
 let cardId: string;
 const start = async () => {
   const runtime = await createFleetInstance({
