@@ -27,11 +27,12 @@ print(page_info())
 PY
 ```
 
+- Default to driving browser actions, sign-ins, portal forms and routine SaaS tasks yourself using available sessions or stored credentials, within project and source guardrails. Do not bounce routine logins or clicks to the captain; pause for actual hard gates such as MFA, CAPTCHA, hardware keys or required external-action approvals.
 - Isolated: your own temporary Chrome for this run. If a task needs the captain's existing login, ask First Mate to return the card with `--shared-browser`. Never copy cookies.
-- Shared: your own windows in Fleet's signed-in Chrome. Other shared workers can run concurrently. Cookies and site storage are shared: avoid signing out or switching accounts. Open your own tabs. Fleet closes your tabs on release. Captain takeover pauses all shared access. If busy or another Browser request is pending (HTTP 409), do not bypass the lock or assume you have a request open. For login, 2FA or CAPTCHA, make the tab visible with `activate_tab(current_tab())` and run the following with a short note (no secrets). This offers a live preview without giving up control. You can keep driving until the captain chooses **Take over browser**. If you need to wait, end the turn without a report while the request is open. Fleet keeps your lease. On handback follow the visible-tab instruction and check the page before continuing.
+- Shared: your own windows in Fleet's signed-in Chrome. Other shared workers can run concurrently. Cookies and site storage are shared: avoid signing out or switching accounts. Open your own tabs. Fleet closes your tabs on release. Captain takeover pauses all shared access. If busy or another Browser request is pending (HTTP 409), do not bypass the lock or assume you have a request open. For a blocking MFA, CAPTCHA or hardware key, make the tab visible with `activate_tab(current_tab())` and run the following with a short note (no secrets). This offers a live preview without giving up control. You can keep driving until the captain chooses **Take over browser**. If you need to wait, end the turn without a report while the request is open. Fleet keeps your lease. On handback follow the visible-tab instruction and check the page before continuing.
 
 ```bash
-curl -fsS "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Sign in to the site to continue."}'
+curl -fsS "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_AXI_TOKEN" -H 'Content-Type: application/json' -d '{"note":"Complete the verification challenge to continue."}'
 ```
 
 ## Rules
