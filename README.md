@@ -26,6 +26,17 @@ A finished reply with activity has a collapsed **Thinking** row you can open. It
 
 Saved chat can load even when live updates have not connected yet. When live updates reconnect, Fleet refreshes the open conversation to pick up missed messages.
 
+## Session forking
+
+Fork First Mate's live session into a parallel 1-on-1 feature chat without losing conversation context or prompt-prefix caching. Click **Fork** in First Mate's header, choose **Fork current session** in the `Cmd+K` palette, or ask First Mate (`fleet fork create [--title "..."] [--project <id>] [--prompt "..."]`).
+
+- Interactive forks appear under **Home -> Forks** in the sidebar and are auto-named from the first message or recent topic when no title is given.
+- Each interactive fork continues its own OptChat history (`zoom`/`date`) cloned from First Mate at the fork point, blocks `yield()`, and restricts `fleet` to read-only inspection (`status`, `cards`, `card <id>`, `skill`).
+- Attach an optional project to provision an isolated worktree; without a project the fork is chat-only and file edits are blocked.
+- Use the fork actions menu (`...`) or `fleet fork promote <id> [--dispatch]` to promote a fork into a tracked card or hand it off to an autonomous worker.
+- Choose **Finish** (or `fleet fork finish <id> [--note "..."] [--wake]`) to archive the fork, remove a clean attached worktree, and post a quiet handback summary to First Mate's timeline. Check **Wake First Mate to act on this** (or pass `--wake`) to wake First Mate immediately.
+- For non-interactive background work, First Mate can pass `--fork` on `fleet card create --dispatch --fork` or `fleet card dispatch <id> --fork` to spawn an autonomous forked crewmate using normal worker tier routing. Forked crewmates stay on the board as ordinary cards and do not appear under **Home -> Forks**.
+
 ## Local code review
 
 Put `no-mistakes` and a supported review agent on the worker PATH on each machine. Check `no-mistakes doctor` for a passing gate validation and configure a Git author and committer identity. Fleet does not install credentials or change your model settings.
@@ -53,7 +64,7 @@ Fleet ships its skills in `prompts/skills`. Each skill directory has a `SKILL.md
 
 ## First Mate MCP servers and local extensions
 
-Fleet loads these optional files at startup from `$FLEET_HOME` (default `~/.fleet-v4`). Only First Mate receives the tools, server instructions and lifecycle hooks. Workers and Dreamer do not. Restart Fleet to apply changes.
+Fleet loads these optional files at startup from `$FLEET_HOME` (default `~/.fleet-v4`). Only First Mate receives the tools, server instructions and lifecycle hooks. Workers, forked sessions, and Dreamer do not. Restart Fleet to apply changes.
 
 `mcp.json` uses the `mcpServers` format. Use a stdio `command` with optional `args`, `env` and `cwd`, or a Streamable HTTP `url` with optional `headers`:
 
@@ -84,7 +95,7 @@ Answers to ordinary decisions are saved on the card and sent to First Mate. See 
 
 Workers run in isolated Git worktrees (local or over SSH on remote machines) with [dependency reuse](SPEC.md#worktree-provisioning), project startup scripts, and write-only secret injection with output redaction. See [Vault recovery](SPEC.md#vault-recovery) if project or global secrets are missing after a restart. Workers run builds, tests, browsers, `git`, `gh`, and review pipelines (such as `no-mistakes`) directly rather than through an OS sandbox or built-in merge/PR engine.
 
-First Mate dispatches directly with `fleet card create --project <id> --title "..." --body "..." --dispatch` or `fleet card dispatch <id> --project <id>`. Edit project policies in Settings > Projects. Each charter lives at `charters/projects/<id>.md` under Fleet home. On startup Fleet copies previous project-bound charters without overwriting edits, routes active cards and pending wakes to First Mate, and leaves historical logs intact.
+First Mate dispatches directly with `fleet card create --project <id> --title "..." --body "..." --dispatch` or `fleet card dispatch <id> --project <id>`. Pass `--fork` to inherit First Mate's live session prefix (see [Session forking](#session-forking)). Edit project policies in Settings > Projects. Each charter lives at `charters/projects/<id>.md` under Fleet home. On startup Fleet copies previous project-bound charters without overwriting edits, routes active cards and pending wakes to First Mate, and leaves historical logs intact.
 
 When work is verified and pushed/opened as a PR, the worker reports `ready-to-merge` directly to First Mate. A project charter can require explicit captain approval (for example `ask_always`); First Mate then asks via `fleet card ask <id>` and waits for the captain before approving. Otherwise First Mate can approve routine work within the charter. After review, First Mate runs `fleet card return <id> --approve --summary "..."` to record approval and resume that worker to recheck, merge and report the landed commit.
 
@@ -133,8 +144,8 @@ fleet trigger show t-12345678
 
 See [`SPEC.md`](SPEC.md) for the full Jarvis Core architecture spec.
 
-- **Harness & OptChat (`src/harness/`)**: `pi-durable` SQLite conversations with role-scoped Pi tools (`read`, `write`, `edit`, `bash`, `codemode`, `web_fetch`), real LLM-folded OptChat binary-tree memory (`zoom`/`date` for First Mate, unbounded read-only `captain_zoom`/`captain_date` with `captainMsgId` anchors for workers and Dreamer), and resumable worker runtime.
-- **AXI (`src/axi/`)**: Token-efficient TOON Agent eXperience Interfaces (`fleet` for Mates/operators, scoped `fleet-worker` for Workers, read-only `fleet-dreamer` for Proactive Dreamer) enforced server-side with per-role capability tokens.
+- **Harness & OptChat (`src/harness/`)**: `pi-durable` SQLite conversations with role-scoped Pi tools (`read`, `write`, `edit`, `bash`, `codemode`, `web_fetch`), real LLM-folded OptChat binary-tree memory (`zoom`/`date` for First Mate and interactive session forks, unbounded read-only `captain_zoom`/`captain_date` with `captainMsgId` anchors for workers and Dreamer), and resumable worker runtime.
+- **AXI (`src/axi/`)**: Token-efficient TOON Agent eXperience Interfaces (`fleet` for Mates/operators, read-only `fleet` inspection for interactive forks, scoped `fleet-worker` for Workers, read-only `fleet-dreamer` for Proactive Dreamer) enforced server-side with per-role capability tokens.
 - **Board (`src/board/`)**: SQLite WAL Card store with Initiatives, branch chaining (`branch_from`), dependency gates, silent captain deferral (`Not now`), and real-time SSE `EventBus`.
 - **Router & System One (`src/router/`, `src/decisions/`)**: Multi-account failover pool (Anthropic, OpenAI Codex, OpenCode, xAI, TypeSafe, Google Vertex) with sticky cache routing, Jev full-context wake screening (with OpenCode Google/OpenAI and routed LLM fallbacks), stale-held-card resurfacing, and repeat-decision bounce screening.
 - **Worktrees, SSH Placement & Secrets (`src/runner/`, `src/security/`)**: Local and SSH multi-machine worker placement with host-pinned worktree resume, host-side startup scripts with write-only secret injection, and multi-layer secret redaction (plain, base64, URL-encoded, common provider patterns).
