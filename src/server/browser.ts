@@ -1,5 +1,5 @@
 import { cardLabel } from "../board/cardIds.ts";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Card } from "../board/types.ts";
@@ -70,9 +70,12 @@ export class BrowserService {
       if (this.runtime.getLiveStream("firstmate").busy) this.mateDriving = true;
     });
     this.marker = join(runtime.configStore.fleetHome, "browser-control");
-    if (existsSync(this.marker)) this.session.update({ controller: "captain" });
     const pending = runtime.cards.list({ mate: "firstmate", state: "held", holder: "captain" }).find(c => c.cardUi?.browserHandoff);
     if (pending) this.session.update({ handoff: { cardId: pending.id, note: pending.body, workerId: runtime.cards.browserHandoffOwner(pending)?.id } });
+    if (existsSync(this.marker)) {
+      this.session.update({ controller: "captain" });
+      if (!pending && runtime.cards.get(readFileSync(this.marker, "utf8"))?.state === "canceled") this.releaseCanceled();
+    }
     for (const lease of runtime.cards.browserLeases()) this.leases.set(lease.cardId, lease);
     this.unsubscribe = runtime.bus.subscribe(({ data }) => {
       const card = data.card as Card | undefined;
@@ -132,6 +135,7 @@ export class BrowserService {
     const handoff = this.session.state.handoff;
     if (card.id === handoff?.cardId && (card.state !== "held" || card.holder !== "captain")) {
       this.session.update({ handoff: undefined });
+      if (card.state === "canceled" && this.session.state.controller === "captain") this.releaseCanceled();
       this.preview();
     }
     const driver = this.drivers.get(card.id);
@@ -266,12 +270,37 @@ export class BrowserService {
     return !this.switching && controller === "agent" && handoff?.cardId === cardId;
   }
 
+  private serialize<T>(run: () => Promise<T>) {
+    const task = this.queue.then(run);
+    this.queue = task.then(() => {}, () => {});
+    return task;
+  }
+
+  private releaseCanceled() {
+    void this.serialize(async () => {
+      if (this.stopped || this.session.state.controller !== "captain" || this.session.state.handoff) return;
+      await this.handBack("firstmate", true);
+    }).catch(err => this.runtime.bus.publish("browser.release_error", { reason: this.runtime.scrubber.scrubText(String(err)) }));
+  }
+
+  reclaim() {
+    return this.serialize(async () => {
+      if (this.stopped) throw Error("Fleet stopped");
+      if (this.session.state.controller !== "captain") return { status: "already_released", message: "No captain takeover is active." };
+      const result = await this.handBack("firstmate");
+      if (result.error) throw Error(result.error);
+      const message = result.workerId ? `Browser returned to card ${cardLabel(result.workerId)}.`
+        : result.visible ? `Use switch_tab(${JSON.stringify(result.visible)}, activate=True) and check the page before resuming.`
+        : "Shared Chrome returned to Fleet.";
+      return { status: "reclaimed", message };
+    });
+  }
   private async changeControl({ action, mobile, cardId }: z.infer<typeof control>) {
     const { controller, handoff } = this.session.state;
     if (action === "take") {
       if (cardId !== handoff?.cardId) return reply({ error: cardId === undefined ? "Use Take over browser on the browser card." : "This browser request has ended." }, 409);
       if (cardId !== undefined && controller === "captain") return reply(this.session.state);
-      writeFileSync(this.marker, "captain");
+      writeFileSync(this.marker, cardId ?? "captain");
       void this.mate.pause();
       for (const lease of this.leases.values()) void lease.proxy?.pause();
       if (handoff?.workerId) {
@@ -286,31 +315,37 @@ export class BrowserService {
     }
     if (controller !== "captain") return reply({ error: "Take control first" }, 409);
     if (action === "release" && handoff) return reply({ error: "Use Done (hand back) to finish the browser handoff." }, 409);
-    if (this.session.restartRequired) return reply({ error: this.session.restartRequired }, 409);
-    const settling = handoff?.workerId
+    const result = await this.handBack("captain");
+    return result.error ? reply(result, 409) : reply(this.session.state);
+  }
+
+  private async handBack(by: "captain" | "firstmate", canceled = false) {
+    if (this.session.restartRequired) return { error: this.session.restartRequired };
+    const { handoff } = this.session.state;
+    const settling = !canceled && (handoff?.workerId
       ? this.leases.get(handoff.workerId)?.proxy?.draining
-      : this.mate.active() || [...this.leases.values()].some(lease => lease.proxy?.draining);
+      : this.mate.active() || [...this.leases.values()].some(lease => lease.proxy?.draining));
     if (settling) {
-      return reply({ error: `${settlingMessage}. Dismiss any open dialog and try again.` }, 409);
+      return { error: `${settlingMessage}. Dismiss any open dialog and try again.` };
     }
     this.switching = true;
     try {
-      const visible = await this.session.handBack(id => {
+      const visible = await this.session.handBack(handoff || by === "captain" ? id => {
         const owner = this.owner(id);
         return !handoff?.workerId || !owner || owner.cardId === handoff.workerId;
-      });
+      } : undefined);
       rmSync(this.marker, { force: true });
       const pending = this.session.state.handoff;
-      if (pending) {
+      if (pending && visible) {
         const lease = pending.workerId && this.leases.get(pending.workerId);
         if (lease) {
           if (!lease.tabs.has(visible)) lease.grants.add(visible);
           this.follow(lease, visible);
         }
-        this.runtime.cards.handBackBrowser(pending.cardId, visible);
+        this.runtime.cards.handBackBrowser(pending.cardId, visible, by);
       }
       this.preview();
-      return reply(this.session.state);
+      return { visible, workerId: pending?.workerId };
     } finally {
       this.switching = false;
       if (!this.session.locked) {
@@ -351,8 +386,7 @@ export class BrowserService {
       else return reply({ error: "Not found" }, 404);
       return reply({ ok: true });
     };
-    const task = path === "connect" ? run() : this.queue.then(run);
-    if (path !== "connect") this.queue = task.then(() => {}, () => {});
+    const task = path === "connect" ? run() : this.serialize(run);
     return task.catch((err) => err instanceof z.ZodError ? reply({ error: "Invalid browser request" }, 400) : reply({ error: this.runtime.scrubber.scrubText(err instanceof Error ? err.message : "Browser unavailable") }, 502));
   }
 }

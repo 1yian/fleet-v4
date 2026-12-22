@@ -264,21 +264,23 @@ export class BrowserSession {
     await this.syncDisplay(true);
   }
 
-  async handBack(canReturn: (id: string) => boolean) {
-    const cdp = this.connection;
-    if (!cdp) throw Error("Reconnect Chrome before handing back.");
+  async handBack(canReturn?: (id: string) => boolean) {
     this.releasing = true;
     try {
+      const cdp = canReturn ? await this.ensure() : this.connection;
       await this.syncDisplay();
-      await this.host.restoreDisplay();
-      const visible = await Promise.race([
-        cdp.visibleTab(canReturn).catch(() => undefined), Bun.sleep(1500).then(() => undefined),
-      ]);
-      if (!visible || cdp !== this.connection || !this.state.tabs.some(tab => tab.id === visible)) {
-        throw Error("Could not verify the visible Chrome tab. Close any open dialog and try again.");
+      if (cdp) await this.host.restoreDisplay();
+      let visible: string | undefined;
+      if (cdp && canReturn) {
+        visible = await Promise.race([
+          cdp.visibleTab(canReturn).catch(() => undefined), Bun.sleep(1500).then(() => undefined),
+        ]);
+        if (!visible || cdp !== this.connection || !this.state.tabs.some(tab => tab.id === visible)) {
+          throw Error("Could not verify the visible Chrome tab. Close any open dialog and try again.");
+        }
+        if (!canReturn(visible)) throw Error("That tab belongs to another worker. Switch back to the requested window before handing back.");
       }
-      if (!canReturn(visible)) throw Error("That tab belongs to another worker. Switch back to the requested window before handing back.");
-      this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, handoffFocusUnverified: undefined, activeTabId: visible });
+      this.changeSurface({ controller: "agent", mobile: false, displayError: undefined, handoffFocusUnverified: undefined, activeTabId: visible ?? this.state.activeTabId });
       return visible;
     } finally {
       this.releasing = false;

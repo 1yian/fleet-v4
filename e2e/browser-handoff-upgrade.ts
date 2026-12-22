@@ -93,6 +93,21 @@ try {
       assert.deepEqual(await chat(), beforeRetry, `Retry changed the chat for ${representation}`);
       await page.reload();
       await assertTakeover();
+      if (representation === "retry repair") {
+        const reclaim = () => runtime.executeAxi(token, ["browser", "reclaim"]);
+        assert.match((await reclaim()).stdout, /status: already_released/);
+        const take = (cardId?: string) => fetch(new URL("/api/browser/control", server.url), {
+          method: "POST", headers: { "Content-Type": "application/json", Origin: server.url.origin }, body: JSON.stringify({ action: "take", cardId }),
+        });
+        assert.equal((await take(cardId)).status, 200);
+        const cancel = await runtime.executeAxi(token, ["card", "cancel", cardId, "--reason", "No longer needed"]);
+        assert.equal(cancel.exitCode, 0, cancel.stdout);
+        assert.match((await reclaim()).stdout, /status: already_released/);
+        assert.equal((await take()).status, 200);
+        assert.match((await reclaim()).stdout, /status: reclaimed/);
+        assert.equal((await request(note)).status, 201);
+        console.log("PASS: reclaim leaves previews open, cancel releases a takeover and standalone reclaim permits the next request");
+      }
       if (representation === "stateful") {
         await changeLegacyUi("Show old preview", "Hide old preview");
         runtime.cards.handBackBrowser(cardId, "fixture-tab");

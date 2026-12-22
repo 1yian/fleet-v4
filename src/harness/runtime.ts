@@ -582,7 +582,7 @@ export class FleetRuntime {
       });
     }
     beforeResume?.();
-    if (this.cards.browserLeases().length) void this.browser;
+    if (this.cards.browserLeases().length || existsSync(join(this.configStore.fleetHome, "browser-control"))) void this.browser;
     for (const card of running) {
       const pending = submissions.find(s => s.type === "input" && !s.requestId && String(s.conversationId) === card.conversationId);
       const job = this.recoverWorker(card, pending?.id).catch(error => this.schedulerError(error)).finally(() => this.backgroundTicks.delete(job));
@@ -668,6 +668,7 @@ export class FleetRuntime {
     return {
       trigger: (op, id, spec) => op === "add" ? { trigger: this.cards.triggers.add(spec) } : op === "ls" ? { triggers: this.cards.triggers.list() } : this.cards.triggers.manage(id, op),
       getPulse: () => this.cards.getPulse(),
+      reclaimBrowser: () => this.browser.reclaim(),
       listCards: (filter) => this.cards.list(filter),
       getCardDetail: (cardId) => {
         const card = this.cards.get(cardId); if (!card) return null;

@@ -55,21 +55,24 @@ const handoff = `curl -sS -w ' http=%{http_code}' "$FLEET_API_URL/api/browser/ha
 const report = `fleet-worker report --status done --summary verified`;
 const shell = (command: string) => fauxAssistantMessage([fauxToolCall("bash", { command, timeout: 180 })], { stopReason: "toolUse" });
 const resume = Promise.withResolvers<string>();
+const reclaimResume = Promise.withResolvers<string>();
 const browserWake = Promise.withResolvers<string>();
 const tasks = new Map<string, { command: string; next: string; result: ReturnType<typeof Promise.withResolvers<string>> }>();
 let remoteTab: string | undefined;
-const afterPopup = gate("after-popup");
+const afterPopup = gate("after-popup"), afterReclaim = gate("after-reclaim");
 const boot = () => createFleetInstance({ fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 100, wakeCoalesceMs: 10, minWakeGapMs: 10,
   beforeStart: inst => installFauxE2eProviders(inst.router.models, { scenario(text, round, { lastToolResult, systemText }) {
     if (text.startsWith("Fleet inbox for firstmate:") && text.includes("Browser request")) {
       if (remoteTab) browserWake.resolve(text);
       return fauxAssistantMessage([fauxToolCall("yield", {})], { stopReason: "toolUse" });
     }
-    if (text.includes("handed back the browser")) {
-      if (!systemText.includes("fleet-worker")) { resume.reject(Error("Incorrect handback to First Mate")); return; }
-      if (round === 0) return shell(cli(`${text.match(/switch_tab\("[A-F0-9]+", activate=True\)/u)?.[0]}\nprint(page_info())\nprint(js("document.cookie"))\nswitch_tab("${remoteTab}", activate=True)\ncdp("Runtime.evaluate", expression='void window.open("${target}/AfterHandback")', userGesture=True)`));
-      resume.resolve(lastToolResult);
-      return shell(`${afterPopup.command}; ${report}`);
+    if (text.includes("handed back the browser") || text.includes("First Mate reclaimed the browser")) {
+      const resumed = remoteTab ? resume : reclaimResume;
+      if (!systemText.includes("fleet-worker")) { resumed.reject(Error("Incorrect handback to First Mate")); return; }
+      const inspect = `${text.match(/switch_tab\("[A-F0-9]+", activate=True\)/u)?.[0]}\nprint(page_info())`;
+      if (round === 0) return shell(cli(remoteTab ? `${inspect}\nprint(js("document.cookie"))\nswitch_tab("${remoteTab}", activate=True)\ncdp("Runtime.evaluate", expression='void window.open("${target}/AfterHandback")', userGesture=True)` : inspect));
+      resumed.resolve(lastToolResult);
+      return shell(`${remoteTab ? afterPopup.command : afterReclaim.command}; ${report}`);
     }
     const task = [...tasks].find(([key]) => text === key || systemText.includes("fleet-worker") && text.includes(key))?.[1];
     if (!task) return;
@@ -270,6 +273,7 @@ try {
   });
   assert.equal(earlyDone.status, 409);
   assert.match(earlyDone.body, /commands are still settling/);
+  assert.match(await mate("Try reclaim with a command pending", "fleet browser reclaim"), /commands are still settling/);
   await page.getByLabel("Live browser").waitFor();
   await page.screenshot({ path: join(shots, "takeover-dialog.png"), timeout: 5000 });
   console.log("Early Done:", earlyDone.status, earlyDone.body);
@@ -319,6 +323,36 @@ try {
     await page.getByText("First Mate driving").waitFor();
   }
   console.log("PASS: chat close resumed running and waiting workers in the same conversation with their tabs");
+  const takeRequest = async () => {
+    const request = runtime.cards.listInbox("active").find(c => c.cardUi?.browserHandoff)!;
+    await page.getByRole("button", { name: /Inbox 1/ }).click();
+    await page.locator(`[data-inbox-row="${request.id}"]`).getByRole("button", { name: "Take over browser" }).click();
+    await page.getByText("You have control").waitFor();
+    return request;
+  };
+  const reclaimTitle = "Reclaim login";
+  await worker(reclaimTitle, cli(`new_tab("${target}/Reclaim")\nactivate_tab(current_tab())`), true, handoff);
+  await waitForHelp(reclaimTitle);
+  const waiting = card(reclaimTitle);
+  const takeover = await takeRequest();
+  const denied = await fetch(`${base}/api/browser/control`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${operator}` }, body: '{"action":"done"}' });
+  assert.equal(denied.status, 403);
+  assert.match(await worker("Worker cannot reclaim", "fleet-worker browser reclaim", true), /unknown command 'browser'/);
+  assert.equal(card(reclaimTitle).state, "waiting");
+  assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 409);
+  await page.getByLabel("Live browser").waitFor();
+  await page.screenshot({ path: join(shots, "captain-locked.png") });
+  const reclaimed = await mate("Resume the journal", "fleet browser reclaim");
+  assert.match(reclaimed, /status: reclaimed/);
+  assert.match(await deadline(reclaimResume.promise, "Worker did not resume after reclaim"), /\/Reclaim/);
+  assert.equal(card(reclaimTitle).conversationId, waiting.conversationId);
+  assert.equal(runtime.cards.get(takeover.id)?.state, "done");
+  await page.getByText(`Card #${waiting.id.slice(2)} driving`).waitFor();
+  assert.equal(await Bun.spawn([process.execPath, "e2e/screenshot.ts", `${base}/#browser`, join(shots, "worker-resumed.png"), "[data-ready] canvas.block"], { stdout: "inherit", stderr: "inherit" }).exited, 0);
+  afterReclaim.open();
+  await page.getByText("First Mate driving").waitFor();
+  assert.match(await mate("Already resumed", "fleet browser reclaim"), /status: already_released/);
+  console.log("PASS: First Mate alone reclaimed the takeover through AXI; the waiting worker resumed in its original tab and conversation");
   const pauseCancel = gate("before-worker-settlement");
   const canceledTitle = "Canceled login";
   await worker(canceledTitle, cli(`new_tab("${target}/CanceledLogin")`), true, `${handoff}; ${pauseCancel.command}`);
@@ -352,8 +386,11 @@ try {
   assert.notEqual(redispatch.exitCode, 0);
   assert.match(redispatch.stdout, /Finish or stop the browser handoff/);
   assert.equal(card(interrupted.title).sharedBrowser, true);
+  const stoppedRequest = await takeRequest();
   assert.equal((await fetch(`${base}/api/cards/${interrupted.id}/stop`, { method: "POST" })).status, 200);
+  assert.equal(runtime.cards.get(stoppedRequest.id)?.state, "canceled");
   await page.getByText("First Mate driving").waitFor();
+  assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 200);
   assert.deepEqual(card(interrupted.title).needs, [previous.id]);
   assert.equal(card(interrupted.title).state, "held");
   tasks.delete(interrupted.title);
@@ -534,6 +571,9 @@ ${report}`);
   assert.equal(instance(), originalInstance);
   await button("Take control").click();
   assert.equal((await clickDone()).status(), 409);
+  const blockedReclaim = await runtime.executeAxi(runtime.getOperatorToken(), ["browser", "reclaim"]);
+  assert.equal(blockedReclaim.exitCode, 1);
+  assert.match(blockedReclaim.stdout, /Restart browser/);
   await page.screenshot({ path: join(shots, "restart-required.png") });
   await button("Restart browser").click();
   await page.getByLabel("Live browser").waitFor();
@@ -543,6 +583,18 @@ ${report}`);
   await page.getByText("First Mate driving").waitFor();
   assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 200);
   console.log("PASS: real SSH interruption during an accepted CDP command blocked automation across Fleet reload until the captain restarted and verified a different Chrome instance");
+  await button("Take control").click();
+  await page.getByText("You have control").waitFor();
+  await page.goto("about:blank");
+  await server.stop(true);
+  await runtime.stop(); runtime.cards.close();
+  runtime = await boot();
+  server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
+  assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 409);
+  const stale = await runtime.executeAxi(runtime.getOperatorToken(), ["browser", "reclaim"]);
+  assert.equal(stale.exitCode, 0, stale.stdout);
+  assert.equal((await fetch(`${runtime.browser.env.BU_CDP_URL}/json/version`)).status, 200);
+  console.log("PASS: Fleet reclaimed a persisted standalone captain lock without opening a Browser page");
 } catch (error) {
   console.error((await page.locator("body").innerText()).slice(-800));
   console.error(runtime.cards.list().map(c => [c.title, c.state, runtime.cards.listEntries(c.id, false).at(-1)?.text]));
