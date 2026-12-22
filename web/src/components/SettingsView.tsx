@@ -7,6 +7,7 @@ import { DiscordSettings } from "./DiscordSettings.tsx";
 import { SourcesView } from "./SourcesView.tsx";
 import { VoiceSettings } from "./VoiceSettings.tsx";
 import { RoutingView } from "./RoutingView.tsx";
+import { ProjectModels } from "./ProjectModels.tsx";
 import { InstructionsSection } from "./WorkspaceViews.tsx";
 import { Badge, Button, Input, PageFrame, SegmentedControl, Select, SettingRow, SettingSection, StatusDot, Textarea, errorMessage } from "./ui";
 
@@ -212,6 +213,21 @@ function MemorySection({ charterRevision }: Props) {
 }
 
 function ModelsSafetySection({ data }: { data: BootstrapPayload }) {
+  const [scope, setScope] = useState("global");
+  const { repos } = data.config;
+  if (!repos.length) return <GlobalModels data={data} />;
+  const repo = repos.find(r => `project:${r.id}` === scope);
+  const options = repos.map(({ id, name }) => ({ value: `project:${id}`, label: repos.some(r => r.id !== id && r.name === name) || name === "Global" ? `${name} (${id})` : name }));
+  return <div className="space-y-6">
+    <div className="flex items-center justify-between gap-4">
+      <span className="shrink-0 text-sm font-medium">Model scope</span>
+      <Select aria-label="Model scope" className="w-64" value={repo ? scope : "global"} onValueChange={setScope} options={[{ value: "global", label: "Global" }, ...options]} />
+    </div>
+    {repo ? <ProjectModels key={repo.id} repo={repo} /> : <GlobalModels data={data} />}
+  </div>;
+}
+
+function GlobalModels({ data }: { data: BootstrapPayload }) {
   const [accounts, setAccounts] = useState<AccountStatus[] | null>();
   useEffect(() => {
     let active = true;

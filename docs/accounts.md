@@ -17,6 +17,14 @@ Passing `project` to `POST /api/accounts/login` binds a new OAuth account to tha
 
 Only browser-facing prompts (a verification URL and, for device flows, the provider's **user** code) are projected. The device grant, pasted code, exchanged credentials, upstream error bodies and raw auth events are not returned. A new sign-in cancels the previous in-memory prompt; leaving the panel cancels it, and unfinished prompts time out after 15 minutes. Fleet never proxies OAuth tokens to the browser.
 
+## Grok Build for a project
+
+In **Settings → Models**, switch **Model scope** from Global to a project. Choose **Connect Grok Build** and open the Cursor sign-in link with that project's account. Keep Settings open until connected. Pick a team model and variant for Quick, Standard, Deep or Visual. **Use global route** restores the usual chain for one tier. Disconnect removes only this project's private key and overrides. Reconnect refreshes an expiring key and keeps its selections; change or reset models no longer offered by the team.
+
+Grok Build uses the Cursor Agents SDK, separate from xAI Grok. Workers follow the project's normal placement rules, including any machine pin. The Fleet server needs Cursor connectivity for sign-in and the model catalog. Worker machines need Bun and access to Cursor and Fleet. Remote machines also need npm registry access on first use for the pinned SDK.
+
+Fleet stores each project's expiring key separately, not in Pi or the SDK login store. Before passing a key to the SDK process on stdin, Fleet checks the worker session, project, active card, placement and team selection. The SDK runs tools in the card worktree with the worker machine user's permissions and stores local checkpoints on that machine. Stopping a worker cancels its run. Resuming under the same account, conversation, machine and worktree reopens that agent. Chat, reviews, background tasks, other projects and the global retry pool cannot select this account.
+
 ## Proof and live checklist
 
 Earlier Chrome verification used a temporary loopback Fleet server and a scripted OAuth upstream. It recorded HTTP statuses for account edits and login start/poll/cancel, and confirmed from a second origin that the list was readable without the device code while login POST and poll returned 403 without a CORS grant. See the captured [account list](../e2e/screenshots/accounts.png) and [device step](../e2e/screenshots/accounts-device.png).

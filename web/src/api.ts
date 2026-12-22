@@ -17,6 +17,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const enc = encodeURIComponent;
+const projectModels = (project: string) => `/api/models/projects/${enc(project)}`;
 const send = <T>(method: string, path: string, body?: unknown) =>
   req<T>(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
@@ -58,6 +59,12 @@ export const api = {
   setDiscordToken: (token: string) => send<import("../../src/discord/types.ts").DiscordStatus>("POST", "/api/discord/token", { token }),
   reconnectDiscord: () => send<import("../../src/discord/types.ts").DiscordStatus>("POST", "/api/discord/reconnect", {}),
   routing: () => req<RoutingStatus>("/api/models"),
+  grokSettings: (project: string) => req<Awaited<ReturnType<typeof import("../../src/router/grokBuild.ts").grokSettings>>>(projectModels(project), { cache: "no-store" }),
+  saveGrokRoute: (project: string, tier: string, key: string | null) => send("PUT", `${projectModels(project)}/${enc(tier)}`, { key }),
+  grokConnect: (project: string) => send<{ id: string }>("POST", "/api/accounts/login", { provider: "grok-build", project }),
+  grokChallenge: (id: string) => req<{ state: string; url?: string; error?: string }>(`/api/accounts/login/${enc(id)}`, { cache: "no-store" }),
+  grokCancel: (id: string) => send("DELETE", `/api/accounts/login/${enc(id)}`),
+  grokDisconnect: (project: string) => send("DELETE", projectModels(project)),
   saveRoute: (tier: string, route: { chain?: string[] | null; useTypeSafe?: boolean }) => send("PUT", `/api/models/${enc(tier)}`, route),
   bootstrap: () => req<BootstrapPayload>("/api/bootstrap"),
   accounts: () => req<{ accounts: AccountStatus[] }>("/api/accounts"),

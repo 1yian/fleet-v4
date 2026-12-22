@@ -17,7 +17,7 @@ import { voiceService } from "../server/voice.ts";
 import { DiscordBridge, type DiscordBridgeOptions } from "../discord/bridge.ts";
 import { runAxi, type ActionReply, type AskCardAxiArgs, type AttachCardAxiArgs, type AxiBackend, type AxiPrincipal, type AxiResult, type AxiSetupInput, type CreateCardAxiArgs, type CreateForkAxiArgs, type DispatchCardAxiArgs, type FinishForkAxiArgs, type PromoteForkAxiArgs, type UpdateCardAxiArgs } from "../axi/engine.ts";
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
-import { skillsFor } from "../axi/skills.ts";
+import { skillPrompt, skillsFor } from "../axi/skills.ts";
 import { cardLabel, displayCardRefs, referencedCards } from "../board/cardIds.ts";
 import { browserDoneRequired, MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
@@ -31,7 +31,9 @@ import { allowsWorker, DeploySchema, HostConfigSchema, RepoConfigSchema, type Ho
 import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, InitiativeGrouping, type DreamingService } from "../memory/dreaming.ts";
-import type { ModelRouter } from "../router/modelRouter.ts";
+import { workerTierCriteria, type WorkerTierId, type ModelRouter } from "../router/modelRouter.ts";
+import { GROK_BUILD, grokCatalog, grokModelId, grokRoute } from "../router/grokBuild.ts";
+import { withGrokBuild, type GrokBinding } from "./grokBuild.ts";
 import {
   bootstrapRemoteHost, createLocalWorkerExecutionEnv, createRemoteWorkerExecutionEnv, discoverGitReposOnHost,
   inspectRepoOnHost, probeHost, provisionWorker, remoteAttachmentRefs, remoteCleanupScript, runHostCheck, runOnHost, shellQuote,
@@ -535,14 +537,14 @@ export class FleetRuntime {
     this.roleToolNames = { mate: toolNamesOf(this.firstMateExtensions), worker: toolNamesOf(this.workerExtensions), dreamer: toolNamesOf(this.dreamerExtensions).filter((n) => n !== "write" && n !== "edit") };
 
     this.harness = await Harness.open(storage, {
-      models: this.router.harnessModels(session => {
+      models: withGrokBuild(this.router.harnessModels(session => {
         for (const [convId, binding] of this.cardSessions) {
           if (binding.session !== session) continue;
           const card = this.cards.get(binding.cardId);
           if (card?.conversationId === convId && card.project === binding.project && this.configStore.getRepo(binding.project)) return binding.project;
         }
         return undefined;
-      }), registry,
+      }), (session, model) => this.bindGrok(session, model)), registry,
       env: async ({ conversationId, cwd }, context) => {
         const convKey = String(conversationId);
         await this.waitForBinding(convKey, context.abortSignal);
@@ -2940,6 +2942,61 @@ export class FleetRuntime {
     }
   }
 
+  private bindGrok(session: string, model: string): GrokBinding {
+    const matched = [...this.cardSessions].find(([, binding]) => binding.session === session);
+    const tier = model.split("/")[0] as WorkerTierId;
+    if (!matched || !Object.hasOwn(workerTierCriteria, tier)) throw Error("Not a project worker session");
+    const [conv, { cardId, project }] = matched, meta = this.conversationMeta.get(conv), token = this.convAxiToken.get(conv);
+    const principal = token && this.axiTokens.get(token);
+    if (meta?.role !== "worker" || meta.repoId !== project || meta.cardId !== cardId || !token || !principal || principal.role !== "worker" || principal.cardId !== cardId || principal.convId !== conv) throw Error("Not a bound project worker");
+    const host = this.workerHost(meta), placement = this.liveReviewKey(project, host.id);
+    const current = () => {
+      const card = this.cards.get(cardId), repo = this.configStore.getRepo(project);
+      if (this.stopped || this.convAxiToken.get(conv) !== token || this.cardSessions.get(conv) !== matched[1] ||
+        card?.project !== project || card.state !== "running" || card.epoch !== principal.epoch || card.conversationId !== conv ||
+        !card.worktreePath || card.worktreePath !== meta.worktreePath || host.id !== card.host || !repo ||
+        !placement || this.liveReviewKey(project, host.id) !== placement) throw Error("Project worker or machine changed");
+      const account = this.router.accounts.grokBuild(repo), choice = account?.routes[tier];
+      if (!account?.key || !(account.expires > Date.now()) || !choice || grokModelId(tier, choice) !== model) throw Error("Reconnect or select a team model in Settings > Models for this project");
+      return { account, choice, cwd: card.worktreePath };
+    };
+    const { account, choice, cwd } = current();
+    const prior = this.cards.listEntries(cardId).findLast(e => e.by === "system:grok-build" && e.meta?.conv === conv && e.meta.account === account.id && e.meta.host === host.id && e.meta.cwd === cwd)?.meta?.agentId;
+    return {
+      host, scrub: this.scrub, env: this.resolveConversationBashContext(conv).env,
+      authorize: async () => {
+        if (current().account.id !== account.id) throw Error("Grok Build account changed");
+        const allowed = (await grokCatalog(account)).find(item => item.key === choice.key);
+        if (!allowed || current().account.id !== account.id) throw Error("Grok Build account or model changed");
+        const anchor = meta.dispatchCaptainMsgId;
+        const intent = anchor == null ? "" : `Dispatch anchor #${anchor}: ${this.scrub(this.optchat.zoom("firstmate", anchor, 1))}`;
+        const instructions = [workerInstructions(PROMPT("worker.md"), meta), skillPrompt(meta.skills ?? []), meta.charter,
+          "Use the local SDK tools and shell. Instead of captain_zoom and captain_date, use the supplied dispatch anchor and fleet-worker card --full.", intent].filter(Boolean).join("\n\n");
+        return { apiKey: account.key, model: allowed.model, agentId: typeof prior === "string" ? prior : undefined, cwd, instructions };
+      },
+      remember: agentId => {
+        current();
+        if (prior !== agentId) this.cards.addEntry(cardId, { by: "system:grok-build", kind: "status", internal: true, text: "Started local Grok Build agent", meta: { conv, account: account.id, host: host.id, cwd, agentId } });
+      },
+      progress: tool => {
+        if (tool?.status === "completed" || tool?.status === "error") {
+          const active = this.inFlightWorkerTools.get(cardId);
+          active?.delete(tool.id);
+          if (!active?.size) this.inFlightWorkerTools.delete(cardId);
+        } else {
+          if (current().account.id !== account.id) throw Error("Grok Build account changed");
+          this.workerLeaseRenewers.get(cardId)?.(WORKER_ACTIVE_LEASE_MS);
+          if (!tool) return;
+          const active = this.inFlightWorkerTools.get(cardId) ?? new Set<string>();
+          active.add(tool.id);
+          this.inFlightWorkerTools.set(cardId, active);
+        }
+        const tools = this.activeTurnTools.get(conv), startedAt = tools?.get(tool.id)?.startedAt ?? Date.now();
+        tools?.set(tool.id, { id: tool.id, name: tool.name, summary: tool.name, input: "", output: "", startedAt, status: tool.status === "completed" ? "done" : tool.status });
+      },
+    };
+  }
+
   private async bindCardSession(card: Card, convId: string) {
     if (!card.project) return;
     const id = Number(convId) as ConversationId;
@@ -3407,7 +3464,7 @@ export class FleetRuntime {
       const provision = await provisionWorker(host, worktreePath, skillsFor("worker"), this.localBrowserError), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
       const forkMeta = card.forkMeta ?? null;
       const routing = { project: repo.id, stickyKey: `card:${card.id}` };
-      const sel = await this.router.resolve(tierDec.value, routing);
+      const sel = grokRoute(this.router.accounts, canonical, tierDec.value) ?? await this.router.resolve(tierDec.value, routing);
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
       let route = sel, modelLabel = `${sel.provider}/${sel.modelId}`;
@@ -3428,7 +3485,7 @@ export class FleetRuntime {
         thinkingLevel: sel.thinkingLevel,
         cwd: worktreePath,
         extensions: this.forkExtensionsFor("worker", preserveForkPrefix),
-        ...(forkMeta ? { compaction: { enabled: true, backgroundTokens: 64_000, keepRecentTokens: 20_000, reserveTokens: 24_000 } } : {}),
+        ...(sel.provider === GROK_BUILD ? { compaction: { enabled: false } } : forkMeta ? { compaction: { enabled: true, backgroundTokens: 64_000, keepRecentTokens: 20_000, reserveTokens: 24_000 } } : {}),
       };
       const log = missingConversation ? await runOnHost(host, `git log --oneline -50 ${shellQuote(repo.baseBranch + "..HEAD")} --`, { cwd: worktreePath }) : null;
       if (!conv) { conv = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent }, BACKGROUND_CONTEXT); this.cards.updateExecution(card.id, { conversationId: String(conv.id) }); }
