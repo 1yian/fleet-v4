@@ -42,7 +42,7 @@ const runtime = await createFleetInstance({ fleetHome: home, peerDiscovery: () =
         return fauxAssistantMessage('root = Col([Markdown("Status follow-up")])');
       }
       if (text === "Show the conditional") return fauxAssistantMessage('$show = true\nroot = $show ? Title("Conditional ready") : Title("Conditional waiting")');
-      if (text === "Show the release review") return fauxAssistantMessage(`root = Col([Markdown("Here is the live release review."), CardEmbed(${JSON.stringify(cardId)})])`);
+      if (text === "Show the release review") return fauxAssistantMessage(`root = Col([Text("Here is the "live" release review."), CardEmbed(${JSON.stringify(cardId)})])`);
       if (text.startsWith("Use this reviewer count") || text.startsWith("Captain message from card ")) {
         if (text.includes("Confirm zone")) return fauxAssistantMessage(markdownOpenUi("Zone confirmed."));
         if (text.includes("Explain this zone")) return fauxAssistantMessage(markdownOpenUi("Zone feedback noted."));
@@ -104,9 +104,19 @@ try {
   await Bun.write(join(runtime.configStore.attachmentsDir, "review", "sample.webm"), Bun.file(join(import.meta.dirname, "fixtures", "sample-clip.webm")));
   runtime.getChatHistory("firstmate").push({ id: "legacy-plain", mateId: "firstmate", role: "assistant", ts: Date.now() - 1000, text: "Historical **Markdown** message." });
   runtime.getChatHistory("firstmate").push({ id: "legacy-visual", mateId: "firstmate", role: "assistant", ts: Date.now() - 500, text: "", ui: { openui: 'root = Col([Title("Historical review")])' } });
+  const quoted = String.raw`root = Col([Markdown("**Listen for the difference.**\n\n*"Hi, this is Sarah..."* live vs *\"Hi, you've reached Sarah...\"* voicemail.")])`;
+  runtime.getChatHistory("firstmate").push({ id: "legacy-quotes", mateId: "firstmate", role: "assistant", ts: Date.now(), text: markdownOpenUi(quoted) });
   await page.goto(url);
   await page.locator("[data-ready]").waitFor();
   await page.locator(".fleet-prose strong").getByText("Markdown", { exact: true }).waitFor();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 980 });
+    const greeting = page.locator(".fleet-prose em").getByText('"Hi, this is Sarah..."', { exact: true });
+    await greeting.scrollIntoViewIfNeeded();
+    assert.equal(await greeting.locator("..").innerText(), '"Hi, this is Sarah..." live vs "Hi, you\'ve reached Sarah..." voicemail.');
+    assert.equal(await page.getByText("root = Col", { exact: false }).count(), 0);
+    if (shots) await page.screenshot({ path: join(shots, `quotes-${width}.png`), animations: "disabled" });
+  }
   const reviewTools = page.getByRole("button", { name: "Expand", exact: true }).or(page.getByRole("switch", { name: "Annotate" }));
   await page.getByText("Historical review", { exact: true }).waitFor();
   assert.equal(await reviewTools.count(), 0, "Stored chat visuals have no Expand or Annotate controls");
@@ -149,6 +159,7 @@ try {
   const imageRequest = (path: string) => page.waitForRequest((request) => request.resourceType() === "image" && request.url() === `${url}/api/attachments/${path}`);
   const requests = Promise.all([imageRequest("review/icon.png"), imageRequest(uploadId), imageRequest("review/icon.png?probe")]);
   await send("Show the release review");
+  await page.getByText('Here is the "live" release review.', { exact: true }).waitFor();
   const releases = page.getByRole("article", { name: "Release decision" });
   await releases.nth(1).waitFor();
   const releaseCard = releases.last();
