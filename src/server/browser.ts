@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Card } from "../board/types.ts";
 import { BrowserSession, Command, Input, type BrowserFrame, type BrowserState } from "../browser/session.ts";
 import type { TargetInfo } from "../browser/cdp.ts";
+import { ChromeHost, type ProjectBrowser } from "../browser/host.ts";
 import { settlingMessage } from "../browser/proxy.ts";
 import { startWorkerBrowser } from "../browser/worker.ts";
 import type { FleetRuntime } from "../harness/runtime.ts";
@@ -13,13 +14,13 @@ const control = z.object({ action: z.enum(["take", "release", "done"]), mobile: 
 const handoff = z.object({ note: z.string().trim().min(1).max(500) });
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-function stream(session: BrowserSession, cardId: string | null) {
+function stream(service: BrowserService, cardId: string | null) {
   const encoder = new TextEncoder();
   let cleanup: () => void;
   let state: BrowserState | undefined, frame: BrowserFrame | undefined;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      const unwatch = session.watch((next, image) => {
+      const unwatch = service.watch((next, image) => {
         const canPreview = cardId === null || (next.controller === "agent" && next.handoff?.cardId === cardId);
         if (image) { if (canPreview) frame = image; }
         else { state = next; if (!canPreview || frame?.surface !== next.surface) frame = undefined; }
@@ -44,6 +45,7 @@ function stream(session: BrowserSession, cardId: string | null) {
 type Worker = Extract<ReturnType<FleetRuntime["browserPrincipal"]>, { role: "worker" }>;
 type Driver = { epoch: number; host: ReturnType<typeof startWorkerBrowser> };
 type Lease = ReturnType<FleetRuntime["cards"]["browserLeases"]>[number] & {
+  session: BrowserSession;
   proxy?: ReturnType<BrowserSession["proxy"]>;
   cleanup?: Promise<void>;
   retry?: ReturnType<typeof setTimeout>;
@@ -54,7 +56,9 @@ export class BrowserService {
   private readonly drivers = new Map<string, Driver>();
   private readonly stopping = new Set<Promise<unknown>>();
   private mateDriving = false;
-  private readonly session: BrowserSession;
+  private readonly primary: BrowserSession;
+  private session: BrowserSession;
+  private readonly viewers = new Set<() => void>();
   private readonly mate: ReturnType<BrowserSession["proxy"]>;
   get env() { return this.mate.env; }
   private readonly marker: string;
@@ -64,24 +68,54 @@ export class BrowserService {
   private stopped = false;
 
   constructor(private readonly runtime: FleetRuntime) {
-    this.session = new BrowserSession(join(runtime.configStore.fleetHome, "browser-command"), (id, opener) => this.tabsChanged(id, opener));
-    this.mate = this.session.proxy(() => {
+    this.primary = this.session = this.createSession(new ChromeHost());
+    this.mate = this.primary.proxy(() => {
       if (this.leases.size) return this.busy();
       if (this.runtime.getLiveStream("firstmate").busy) this.mateDriving = true;
     });
     this.marker = join(runtime.configStore.fleetHome, "browser-control");
+    for (const lease of runtime.cards.browserLeases()) this.leases.set(lease.cardId, { ...lease, session: this.sessionFor(lease.profile) });
     const pending = runtime.cards.list({ mate: "firstmate", state: "held", holder: "captain" }).find(c => c.cardUi?.browserHandoff);
-    if (pending) this.session.update({ handoff: { cardId: pending.id, note: pending.body, workerId: runtime.cards.browserHandoffOwner(pending)?.id } });
-    if (existsSync(this.marker)) {
+    const controlId = existsSync(this.marker) ? readFileSync(this.marker, "utf8") : undefined;
+    const workerId = pending && runtime.cards.browserHandoffOwner(pending)?.id;
+    const owner = workerId ?? (controlId && (runtime.cards.get(controlId)?.cardUi?.browserWorkerId ?? controlId));
+    this.session = (owner ? this.leases.get(owner) : this.leases.values().next().value)?.session ?? this.primary;
+    if (pending) this.session.update({ handoff: { cardId: pending.id, note: pending.body, workerId } });
+    if (controlId) {
       this.session.update({ controller: "captain" });
-      if (!pending && runtime.cards.get(readFileSync(this.marker, "utf8"))?.state === "canceled") this.releaseCanceled();
+      if (!pending && runtime.cards.get(controlId)?.state === "canceled") this.releaseCanceled();
     }
-    for (const lease of runtime.cards.browserLeases()) this.leases.set(lease.cardId, lease);
     this.unsubscribe = runtime.bus.subscribe(({ data }) => {
       const card = data.card as Card | undefined;
       if (card) this.observe(card);
     });
     for (const id of this.leases.keys()) this.observe(runtime.cards.get(id)!);
+  }
+
+  private createSession(host: ChromeHost) {
+    const marker = join(this.runtime.configStore.fleetHome, host.project ? `browser-command-${host.unit}` : "browser-command");
+    const session: BrowserSession = new BrowserSession(host, marker, (id, opener) => this.tabsChanged(session, id, opener));
+    return session;
+  }
+
+  private sessionFor(profile?: ProjectBrowser) {
+    if (!profile) return this.primary;
+    const host = new ChromeHost(profile);
+    for (const { session } of this.leases.values()) if (session.host.service === host.service) return session;
+    return this.createSession(host);
+  }
+
+  private show(session: BrowserSession) {
+    if (this.session === session) return;
+    this.session = session;
+    for (const bind of this.viewers) bind();
+  }
+
+  watch(notify: Parameters<BrowserSession["watch"]>[0]) {
+    let unwatch = this.session.watch(notify);
+    const bind = () => { unwatch(); unwatch = this.session.watch(notify); };
+    this.viewers.add(bind);
+    return () => { this.viewers.delete(bind); unwatch(); };
   }
 
   finishMateTurn() { this.mateDriving = false; }
@@ -90,30 +124,30 @@ export class BrowserService {
 
   private owns(lease: Lease, id: string) { return lease.tabs.has(id) || lease.grants.has(id); }
 
-  private owner(id?: string) {
-    if (id) for (const lease of this.leases.values()) if (this.owns(lease, id)) return lease;
+  private owner(session: BrowserSession, id?: string) {
+    for (const lease of this.leases.values()) if (lease.session === session && (!id || this.owns(lease, id))) return lease;
   }
 
   private leaseTab(lease: Lease) {
-    const tabs = this.session.state.tabs;
+    const tabs = lease.session.state.tabs;
     return tabs.find(t => t.id === lease.active && this.owns(lease, t.id)) ?? tabs.findLast(t => this.owns(lease, t.id));
   }
 
-  private preview(preferred?: Lease) {
-    const { tabs, activeTabId, handoff } = this.session.state;
-    const lease = handoff?.workerId ? this.leases.get(handoff.workerId) : preferred ?? this.owner(activeTabId) ?? this.leases.values().next().value;
+  private preview(session = this.session, preferred?: Lease) {
+    const { tabs, activeTabId, handoff } = session.state;
+    const lease = handoff?.workerId ? this.leases.get(handoff.workerId) : preferred ?? this.owner(session, activeTabId) ?? this.owner(session);
     if (!lease) {
-      this.session.select(tabs.find(t => t.id === activeTabId)?.id ?? tabs.at(-1)?.id);
+      session.select(tabs.find(t => t.id === activeTabId)?.id ?? tabs.at(-1)?.id);
       return;
     }
-    this.session.select(this.leaseTab(lease)?.id, cardLabel(lease.cardId));
+    session.select(this.leaseTab(lease)?.id, cardLabel(lease.cardId));
   }
 
-  private tabsChanged(id?: string, opener?: string) {
-    if (id && !this.leases.size) return this.session.select(id);
-    const parent = this.owner(opener);
+  private tabsChanged(session: BrowserSession, id?: string, opener?: string) {
+    if (id && !this.owner(session)) return session.select(id);
+    const parent = opener && this.owner(session, opener);
     if (id && parent && !this.switching) return this.track(parent, id);
-    this.preview(this.owner(id));
+    this.preview(session, id ? this.owner(session, id) : undefined);
   }
 
   private follow(lease: Lease, id: string) {
@@ -121,7 +155,7 @@ export class BrowserService {
       lease.active = id;
       this.runtime.cards.saveBrowserTabs(lease.cardId, lease);
     }
-    this.preview(lease);
+    this.preview(lease.session, lease);
   }
 
   private track(lease: Lease, id: string) {
@@ -165,7 +199,7 @@ export class BrowserService {
   }
 
   private release(lease: Lease) {
-    if (this.stopped || lease.cleanup || this.switching || this.session.locked || this.retained(this.runtime.cards.get(lease.cardId)!)) return;
+    if (this.stopped || lease.cleanup || this.switching || this.session.locked || lease.session.locked || this.retained(this.runtime.cards.get(lease.cardId)!)) return;
     clearTimeout(lease.retry);
     lease.cleanup = this.closeTabs(lease).catch(() => {
       if (!this.stopped) lease.retry = setTimeout(() => this.release(lease), 5_000);
@@ -173,21 +207,27 @@ export class BrowserService {
   }
 
   private async closeTabs(lease: Lease) {
+    const { session } = lease;
+    const blocked = () => this.stopped || this.session.locked || session.locked;
     await lease.proxy?.draining;
-    if (this.stopped || this.session.locked) return;
+    if (blocked()) return;
     if (lease.tabs.size) {
-      const cdp = await this.session.ensure();
+      const cdp = await session.ensure();
       const { targetInfos } = await cdp.send<{ targetInfos: TargetInfo[] }>("Target.getTargets");
       for (const { targetId } of targetInfos) {
-        if (this.stopped || this.session.locked) return;
+        if (blocked()) return;
         if (lease.tabs.has(targetId)) await cdp.send("Target.closeTarget", { targetId });
       }
     }
-    if (this.stopped || this.session.locked) return;
+    if (blocked()) return;
     this.runtime.cards.saveBrowserTabs(lease.cardId);
     this.leases.delete(lease.cardId);
     if (!this.leases.size && !this.switching) this.mate.resume();
-    this.preview();
+    this.preview(session);
+    if (!this.owner(session)) {
+      if (session === this.session) this.show(this.leases.values().next().value?.session ?? this.primary);
+      if (session !== this.primary) await session.stop();
+    }
   }
 
   async stop() {
@@ -196,7 +236,8 @@ export class BrowserService {
     for (const id of this.drivers.keys()) this.detach(id);
     void this.mate.stop();
     for (const lease of this.leases.values()) clearTimeout(lease.retry);
-    await Promise.all([this.session.stop(), ...this.stopping]);
+    const sessions = new Set([this.primary, ...Array.from(this.leases.values(), lease => lease.session)]);
+    await Promise.all([...Array.from(sessions, session => session.stop()), ...this.stopping]);
   }
 
   private async connect(worker: Worker): Promise<Response> {
@@ -204,7 +245,14 @@ export class BrowserService {
     const { card, cardId, epoch } = worker;
     let driver = this.drivers.get(cardId);
     const existing = this.leases.get(cardId);
+    let profile: ProjectBrowser | undefined;
     if (card.sharedBrowser) {
+      const { id, sshTarget, fleetHome } = worker.host;
+      const repo = card.project && this.runtime.configStore.getRepo(card.project);
+      if (!repo || (repo.pinMachine && repo.hostId !== id)) return reply({ error: "Browser project placement changed" }, 409);
+      const primary = worker.host.tags.includes("primary") || sshTarget === this.primary.host.name;
+      if (sshTarget && (repo.pinMachine || !primary)) profile = { hostId: id, project: repo.id, sshTarget, fleetHome };
+      if (existing && JSON.stringify(existing.profile) !== JSON.stringify(profile)) return reply({ error: "Browser project placement changed" }, 409);
       if (this.session.restartRequired) return reply({ error: this.session.restartRequired }, 409);
       if (this.switching || this.session.locked) return reply({ error: "Captain is currently controlling the browser" }, 409);
       if (existing?.cleanup || existing?.proxy?.draining) return reply({ error: settlingMessage }, 409);
@@ -215,12 +263,13 @@ export class BrowserService {
     try {
       if (!driver) {
         if (card.sharedBrowser) {
-          const lease: Lease = existing ?? { cardId, tabs: new Set(), grants: new Set(), active: undefined };
+          const lease: Lease = existing ?? { cardId, tabs: new Set(), grants: new Set(), active: undefined, profile, session: this.sessionFor(profile) };
           this.leases.set(cardId, lease);
-          if (this.leases.size === 1) this.preview(lease);
+          if (this.leases.size === 1) this.show(lease.session);
+          this.preview(lease.session, lease);
           void this.mate.pause();
           this.runtime.cards.saveBrowserTabs(cardId, lease);
-          proxy = lease.proxy = this.session.proxy(() => this.drivers.get(cardId) === driver ? undefined : "Browser lease ended", {
+          proxy = lease.proxy = lease.session.proxy(() => this.drivers.get(cardId) === driver ? undefined : "Browser lease ended", {
             owns: id => this.owns(lease, id),
             created: id => this.track(lease, id),
             follow: id => this.follow(lease, id),
@@ -259,7 +308,11 @@ export class BrowserService {
     }
     if (this.session.state.controller === "captain") return reply({ error: "Captain is currently controlling the browser" }, 409);
     const card = this.runtime.cards.requestBrowserHandoff(note, worker?.cardId);
-    if (worker) this.preview(this.leases.get(worker.cardId));
+    if (worker) {
+      const lease = this.leases.get(worker.cardId)!;
+      this.show(lease.session);
+      this.preview(lease.session, lease);
+    }
     this.session.update({ handoff: { cardId: card.id, note, workerId: worker?.cardId } });
     this.runtime.surfaceBrowserHandoff(card.id);
     return reply(this.session.state.handoff, 201);
@@ -300,14 +353,14 @@ export class BrowserService {
     if (action === "take") {
       if (cardId !== handoff?.cardId) return reply({ error: cardId === undefined ? "Use Take over browser on the browser card." : "This browser request has ended." }, 409);
       if (cardId !== undefined && controller === "captain") return reply(this.session.state);
-      writeFileSync(this.marker, cardId ?? "captain");
+      writeFileSync(this.marker, cardId ?? (this.session.host.project && this.owner(this.session)?.cardId) ?? "captain");
       void this.mate.pause();
       for (const lease of this.leases.values()) void lease.proxy?.pause();
       if (handoff?.workerId) {
         const worker = this.runtime.cards.get(handoff.workerId);
         if (worker?.state === "running" && worker.needs.includes(handoff.cardId)) this.runtime.cards.queue(worker.id, { resetAttempts: true });
         const lease = this.leases.get(handoff.workerId);
-        await this.session.take(mobile, { targetId: lease && this.leaseTab(lease)?.id });
+        await this.session.take(mobile, { targetId: lease && (this.leaseTab(lease)?.id ?? lease.active) });
       } else {
         await this.session.take(mobile);
       }
@@ -331,7 +384,7 @@ export class BrowserService {
     this.switching = true;
     try {
       const visible = await this.session.handBack(handoff || by === "captain" ? id => {
-        const owner = this.owner(id);
+        const owner = this.owner(this.session, id);
         return !handoff?.workerId || !owner || owner.cardId === handoff.workerId;
       } : undefined);
       rmSync(this.marker, { force: true });
@@ -360,7 +413,7 @@ export class BrowserService {
 
   async handle(req: Request, path: string): Promise<Response> {
     if (req.method === "GET" && path === "state") return reply(this.session.state);
-    if (req.method === "GET" && path === "stream") return stream(this.session, new URL(req.url).searchParams.get("cardId"));
+    if (req.method === "GET" && path === "stream") return stream(this, new URL(req.url).searchParams.get("cardId"));
     if (req.method !== "POST") return reply({ error: "Not found" }, 404);
     const body: unknown = await req.json().catch(() => undefined);
     const run = async () => {

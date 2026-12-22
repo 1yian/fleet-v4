@@ -1,4 +1,5 @@
 import { cardLabel, displayCardRefs } from "./cardIds.ts";
+import type { ProjectBrowser } from "../browser/host.ts";
 import type { RepeatQuestion, RepeatTarget } from "../decisions/repeat.ts";
 import { sameSecretRequest } from "../ui/openIntelligentUi.tsx";
 import { retiredSelector, TriggerStore } from "./triggers.ts";
@@ -1016,14 +1017,14 @@ export class CardStore {
   browserLeases() {
     const rows = this.db.query("SELECT id, browser_tabs_json FROM cards WHERE browser_tabs_json IS NOT NULL").all() as { id: string; browser_tabs_json: string }[];
     return rows.map(row => {
-      const saved = JSON.parse(row.browser_tabs_json) as string[] | { tabs: string[]; grants: string[]; active?: string };
-      const { tabs, grants, active } = Array.isArray(saved) ? { tabs: saved, grants: [], active: saved.at(-1) } : saved;
-      return { cardId: row.id, tabs: new Set(tabs), grants: new Set<string>(grants), active };
+      const saved = JSON.parse(row.browser_tabs_json) as string[] | { tabs: string[]; grants: string[]; active?: string; profile?: ProjectBrowser };
+      const { tabs, grants, active, profile } = Array.isArray(saved) ? { tabs: saved, grants: [], active: saved.at(-1) } : saved;
+      return { cardId: row.id, tabs: new Set(tabs), grants: new Set<string>(grants), active, profile };
     });
   }
 
-  saveBrowserTabs(id: string, lease?: { tabs: Set<string>; grants: Set<string>; active?: string }) {
-    const saved = lease && { tabs: [...lease.tabs], grants: [...lease.grants], active: lease.active };
+  saveBrowserTabs(id: string, lease?: { tabs: Set<string>; grants: Set<string>; active?: string; profile?: ProjectBrowser }) {
+    const saved = lease && { tabs: [...lease.tabs], grants: [...lease.grants], active: lease.active, profile: lease.profile };
     this.db.query("UPDATE cards SET browser_tabs_json = ? WHERE id = ?").run(saved ? JSON.stringify(saved) : null, id);
   }
 

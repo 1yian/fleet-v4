@@ -1,25 +1,47 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolveRemotePathExpr, shellQuote } from "../runner/hosts.ts";
 import type { BrowserInput } from "./session.ts";
 
 const helper = readFileSync(new URL("./display.py", import.meta.url), "utf8");
+const provision = readFileSync(new URL("./project.py", import.meta.url), "utf8");
+export type ProjectBrowser = { hostId: string; project: string; sshTarget: string; fleetHome: string };
 export type DisplayFrame = { width: number; height: number; jpeg: string };
 
 const loopback = "127.0.0.1";
 
 export class ChromeHost {
-  readonly name = process.env.FLEET_BROWSER_HOST || "p620";
-  private readonly port = Number(process.env.FLEET_BROWSER_PORT ?? 19223);
-  readonly service = `${this.name}:fleet-chrome-${this.port}`;
+  readonly name: string;
+  readonly unit: string;
+  private readonly port: number;
   private tunnel?: Bun.Subprocess;
+
+  constructor(readonly project?: ProjectBrowser) {
+    this.name = project?.sshTarget ?? (process.env.FLEET_BROWSER_HOST || "p620");
+    this.port = project ? 0 : Number(process.env.FLEET_BROWSER_PORT ?? 19223);
+    this.unit = project ? `fleet-chrome-${createHash("sha256").update(JSON.stringify(project)).digest("hex").slice(0, 32)}` : `fleet-chrome-${this.port}`;
+  }
+
+  get service() { return `${this.name}:${this.unit}`; }
+
+  private async projectEndpoint(restart: boolean, project: ProjectBrowser) {
+    const command = `exec python3 -c ${shellQuote(provision)} ${this.unit} ${shellQuote(project.fleetHome)} ${restart}`;
+    const proc = Bun.spawn(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", this.name, `/bin/sh -lc ${shellQuote(command)}`], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 22_000 });
+    this.tunnel = proc;
+    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    const match = /^(\d+) (\/devtools\/browser\/[\w-]+)$/u.exec(stdout.trim());
+    if (code || !match || this.tunnel !== proc) throw Error(`Could not start Chrome on ${this.name}. ${stderr.trim().slice(-300)}`);
+    return { port: Number(match[1]), instance: match[2] };
+  }
 
   async connect(restart: boolean) {
     this.close();
-    const port = this.port;
+    const endpoint = this.project && await this.projectEndpoint(restart, this.project);
+    const port = endpoint?.port ?? this.port;
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error("Invalid Chrome port");
     const profile = resolveRemotePathExpr(process.env.FLEET_BROWSER_PROFILE || "~/.fleet-v4/browser/profile");
-    const unit = `fleet-chrome-${port}`;
-    const script = `set -eu
+    const unit = this.unit;
+    const script = endpoint ? "printf ready; exec cat >/dev/null" : `set -eu
 profile=${profile}
 unit=${unit}
 probe() { curl --noproxy '*' -fs --max-time 2 http://127.0.0.1:${port}/json/version >/dev/null; }
@@ -44,14 +66,15 @@ exec cat >/dev/null`;
     const timeout = setTimeout(() => proc.kill(), 22_000);
     try {
       const { value } = await proc.stdout.getReader().read();
-      if (value && new TextDecoder().decode(value) === "ready") return `http://${loopback}:${localPort}`;
+      if (value && new TextDecoder().decode(value) === "ready") return { base: `http://${loopback}:${localPort}`, instance: endpoint?.instance };
       proc.kill();
       throw Error(`Could not start Chrome on ${this.name}. ${(await new Response(proc.stderr).text()).trim().slice(0, 200)}`);
     } finally { clearTimeout(timeout); }
   }
 
   private displayProcess(mode: "mobile" | "desktop" | "restore") {
-    const command = `exec uv run --quiet --no-project --with mss==10.2.0 --with pillow==13.0.0 --with python-xlib==0.33 python -u -c ${shellQuote(helper)} fleet-chrome-${this.port} ${mode}`;
+    const run = `exec uv run --quiet --no-project --with mss==10.2.0 --with pillow==13.0.0 --with python-xlib==0.33 python -u -c ${shellQuote(helper)} ${this.unit} ${mode}`;
+    const command = this.project ? `/bin/sh -lc ${shellQuote(run)}` : run;
     return Bun.spawn(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "--", this.name, command], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   }
 
