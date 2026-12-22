@@ -2741,6 +2741,7 @@ export class FleetRuntime {
   private lastTick = 0;
   private lastDrain = 0;
   private lastDrainError?: string;
+  private recoveryNotified = false;
   private schedulerError(error: unknown) {
     if (storageFull(error)) {
       this.fullUntil = Date.now() + 30_000;
@@ -2767,9 +2768,11 @@ export class FleetRuntime {
       if (this.stopped || this.draining) return;
       try {
         this.drainWorkers();
-        const first = !this.lastDrain;
         this.lastDrain = Date.now();
-        if (first) notifyRecovery(this.configStore.fleetHome, this.cards);
+        if (!this.recoveryNotified) {
+          notifyRecovery(this.configStore.fleetHome, this.cards);
+          this.recoveryNotified = true;
+        }
       } catch (error) { this.schedulerError(error); }
       try {
         this.cards.wakeStuckQueue(card => {
@@ -2865,17 +2868,19 @@ export class FleetRuntime {
       return live?.state === "running" && live.epoch === card.epoch && live.conversationId === conversationId;
     };
     const fail = (reason: string) => {
-      if (current()) this.cards.hold(card.id, card.mate, { by: "system:recovery", reason: `Worker recovery stopped: ${this.scrub(reason)}. Check the worktree before returning this card.` });
+      const hold = current();
       if (conversationId) this.revokeConvAxiToken(conversationId);
       gate.abort();
+      if (hold) this.cards.hold(card.id, card.mate, { by: "system:recovery", reason: `Worker recovery stopped: ${this.scrub(reason)}. Check the worktree before returning this card.` });
     };
     const deadline = setTimeout(() => {
       try { fail("no response within 60s"); } catch (error) { this.schedulerError(error); }
     }, 60_000);
-    let restored = false, aborting = false;
+    let restored = false, abortPending = false;
     const abort = async () => {
-      aborting = true;
+      abortPending = true;
       await this.abortWorkerConversation(conversationId);
+      abortPending = false;
     };
     try {
       const target = this.executionTarget(card);
@@ -2897,7 +2902,7 @@ export class FleetRuntime {
           }
           return;
         }
-        if (!current()) return;
+        if (!current()) { await abort(); return; }
         const settled = await this.settleRename(card.id, target);
         if (!settled?.branchName || settled.worktreePath !== worktreePath) throw Error("worktree or branch changed");
         const { host, key } = target, branch = settled.branchName;
@@ -2926,11 +2931,11 @@ export class FleetRuntime {
       }
     } catch (error) {
       fail(String(error));
-      if (!aborting && !this.stopped) await abort();
+      if (!abortPending && !this.stopped) await abort();
     } finally {
       clearTimeout(deadline);
       gate.abort();
-      this.recovering.delete(card.id);
+      if (!abortPending) this.recovering.delete(card.id);
       this.scheduleWorkers();
     }
   }
