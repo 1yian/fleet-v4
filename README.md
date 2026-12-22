@@ -56,6 +56,10 @@ bun run src/cli.ts status
 bun run src/cli.ts lock --slots 2 -- <heavy command>
 ```
 
+### External drafts
+
+First Mate and workers use `fleet humanize < draft.txt` or `fleet humanize 'draft'` for messages to people other than the captain. The [private English and Chinese rewriter](ops/humanizer/README.md) prints just the rewrite. Check it against the original for facts, wording and tone. This is prompt guidance, not a send hook. It never sends a message or replaces approval.
+
 ### Card IDs
 
 Fleet displays numeric card IDs as `#42`. Card CLI arguments and command palette searches accept `#42`, `42`, or the legacy `c-42`. In a shell, quote the hash form (`fleet card get '#42'`) or use the bare number (`fleet card get 42`). In chat and card briefs, write `card #42` for a Fleet card and `PR #42` or `issue #42` for a GitHub reference.

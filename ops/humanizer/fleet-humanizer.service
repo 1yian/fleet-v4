@@ -1,0 +1,11 @@
+[Unit]
+Description=Fleet Humanizer (CPU, Tailscale only)
+
+[Service]
+WorkingDirectory=%h/.local/share/fleet-humanizer
+ExecStart=:/bin/sh -ec 'ip=$(/usr/bin/tailscale ip -4); test -n "$ip"; exec ./llama-server -m humanizer-12b-Q8_0.gguf --host "$ip" --port 8193 -ngl 0 -t 24 -tb 32 -c 8192 -np 1 --no-context-shift --no-ui --no-slots'
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

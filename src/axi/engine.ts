@@ -6,6 +6,7 @@ import {
   type Card, type Entry, type FleetPulse, type SessionFork, type WorkerReport,
 } from "../board/types.ts";
 import { validateOpenUi } from "../ui/openIntelligentUi.tsx";
+import { humanize } from "./humanize.ts";
 import { FLEET_AXI_VERSION } from "./shims.ts";
 import { readSkill, skillsFor } from "./skills.ts";
 
@@ -544,7 +545,7 @@ async function runMateForkAxi(backend: AxiBackend, bin: string, rest: readonly s
 }
 
 async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mate" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, forks, projects and machines\ncommands:\n  card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | browser reclaim | trigger | discord <status|channels|history|react> | models | accounts | status | skill [name [file]] | setup <action>`;
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} [command] [flags]\ndescription: Operate Fleet cards, forks, projects and machines\ncommands:\n  card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | browser reclaim | trigger | discord <status|channels|history|react> | humanize [draft] | models | accounts | status | skill [name [file]] | setup <action>`;
   if (!cmd) return handleOverview(backend, bin, "mate", "Operate Fleet cards, projects and machines", [`Run \`${bin} card list\` or \`${bin} card <id>\` to inspect cards`, `Run \`${bin} fork create [--project <id>]\` to open an interactive session fork`, `Run \`${bin} card create --title "..." --ask\` to create a visual Plan Card`, `Run \`${bin} card dispatch <id> --project <id> --body "..."\` to start a worker`, `Run \`${bin} status\` to inspect machines, projects, and issues`]);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
@@ -592,7 +593,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
     const reply = await backend.runSetup(principal, { action, id: f.id as string | undefined, project: f.project as string | undefined, name: f.name as string | undefined, source: f.source as string | undefined, sshTarget: f["ssh-target"] as string | undefined, hostId: f["host-id"] as string | undefined, pinMachine: f["pin-machine"] as boolean | undefined, baseBranch: f["base-branch"] as string | undefined, cowPaths: f["cow-paths"] as string[] | undefined, deploy: f.deploy as string | undefined, startupScript: f["startup-script"] as string | undefined, charter: f.charter as string | undefined, searchPath: f["search-path"] as string | undefined, maxConcurrentWorkers: f["max-concurrent-workers"] as number | undefined });
     return reply.status === "failed" ? cmdErr(reply.message) : ok({ ...reply, action });
   }
-  return usageErr(`unknown command '${cmd}' (valid: card, fork, browser, trigger, discord, models, accounts, status, skill, setup)`, topHelp);
+  return usageErr(`unknown command '${cmd}' (valid: card, fork, browser, trigger, discord, humanize, models, accounts, status, skill, setup)`, topHelp);
 }
 
 async function runForkAxi(principal: Extract<AxiPrincipal, { readonly role: "fork" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
@@ -611,6 +612,13 @@ async function runForkAxi(principal: Extract<AxiPrincipal, { readonly role: "for
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
+  if (args[0] === "humanize" && (principal.role === "mate" || principal.role === "worker")) {
+    const p = parseCmd(args.slice(1), "fleet humanize [draft]", "Rewrite one quoted or piped external draft without sending. Check every fact before use.", {});
+    if (!p.ok) return p.res;
+    if (p.pos.length !== 1 || !p.pos[0]?.trim()) return usageErr("Pass one nonempty draft or pipe it on stdin.", p.help);
+    try { return ok(await humanize(p.pos[0])); }
+    catch (error) { return cmdErr((error as Error).message); }
+  }
   if (args[0] === "skill" && principal.role !== "dreamer") {
     const help = "usage: fleet skill [name [file]]";
     if (args.length > 3) return usageErr("too many arguments", help);

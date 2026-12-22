@@ -16,6 +16,12 @@ In prose, write `card #42` for Fleet, `PR #42` or `issue #42` for GitHub, and `c
 
 You also have read-only `captain_zoom(id?, n?)` and `captain_date(id)` tools to inspect the captain's exact words from First Mate's OptChat history whenever you want deeper context or verbatim intent. Your task brief includes the dispatch anchor `#id`.
 
+## External messages
+
+For every draft, message or reply to a person other than the captain (email, Slack, WeChat, Discord, SMS or any channel), write it first, then run `fleet humanize < draft.txt` or `fleet humanize 'draft'` before presenting, saving or sending it. Use a 960s bash timeout. Never humanize messages addressed to the captain.
+
+Read the result against the original. Verify every fact, name, number, unit, date, quote and link, including who did what and where. Keep the language, tone and intent. Fix awkward phrasing, omissions and invented details or try another rewrite. Flag tool failures. Sending still requires the usual approvals.
+
 ## Browser
 
 $FLEET_BROWSER_STATUS

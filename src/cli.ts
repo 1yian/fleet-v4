@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
-import { FLEET_AXI_VERSION } from "./axi/shims.ts";
+import { FLEET_AXI_VERSION, HUMANIZE_TIMEOUT_SECONDS } from "./axi/shims.ts";
 import { resolveFleetHome } from "./config/home.ts";
 import type * as lifecycle from "./lifecycle.ts";
 
@@ -9,18 +9,20 @@ export const createFleetInstance: typeof lifecycle.createFleetInstance = async (
 export const serveFleet: typeof lifecycle.serveFleet = async (...args) => (await import("./lifecycle.ts")).serveFleet(...args);
 
 async function forwardAxiToDaemon(args: readonly string[]): Promise<number> {
+  const humanize = args[0] === "humanize", errors = humanize ? process.stderr : process.stdout;
+  if (humanize && args.length === 1 && !process.stdin.isTTY) args = [...args, "--", await Bun.stdin.text()];
   const fleetHome = resolveFleetHome();
   let apiUrl = process.env["FLEET_API_URL"] ?? "";
   if (!apiUrl) { const pidFile = join(fleetHome, "fleet.pid"); if (existsSync(pidFile)) try { const d = JSON.parse(readFileSync(pidFile, "utf8")) as { host?: string; port?: number }; if (d.port) apiUrl = `http://${!d.host || d.host === "0.0.0.0" ? "127.0.0.1" : d.host}:${d.port}`; } catch {} }
   apiUrl ||= "http://127.0.0.1:4100";
   const tokenPath = join(fleetHome, "secrets", "axi.token"), token = process.env["FLEET_AXI_TOKEN"] ?? (existsSync(tokenPath) ? readFileSync(tokenPath, "utf8").trim() : "");
   try {
-    const res = await fetch(`${apiUrl}/api/axi`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "X-Fleet-Cwd": process.cwd() }, body: JSON.stringify({ args }), signal: AbortSignal.timeout(120_000) });
-    process.stdout.write(await res.text()); return res.status === 200 ? 0 : res.status === 400 ? 2 : 1;
-  } catch { process.stdout.write(`error: Fleet daemon unreachable at ${apiUrl}\nhelp: Start Fleet with \`fleet daemon start\` or \`fleet up\`\n`); return 1; }
+    const res = await fetch(`${apiUrl}/api/axi`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "X-Fleet-Cwd": process.cwd() }, body: JSON.stringify({ args }), timeout: false, signal: AbortSignal.timeout(humanize ? HUMANIZE_TIMEOUT_SECONDS * 1000 : 120_000) });
+    (res.ok ? process.stdout : errors).write(await res.text()); return res.status === 200 ? 0 : res.status === 400 ? 2 : 1;
+  } catch { errors.write(`error: Fleet daemon unreachable at ${apiUrl}\nhelp: Start Fleet with \`fleet daemon start\` or \`fleet up\`\n`); return 1; }
 }
 
-const AXI_COMMANDS = new Set(["trigger", "discord", "models", "card", "fork", "browser", "setup", "status"]);
+const AXI_COMMANDS = new Set(["trigger", "discord", "humanize", "models", "card", "fork", "browser", "setup", "status"]);
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -34,7 +36,7 @@ async function main(): Promise<void> {
     return;
   }
   if (cmd === "tui") return (await import("./tui/index.ts")).runTui(args.slice(1));
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | tui | review-acp install | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | browser reclaim | trigger | discord | models | status | setup"); return; }
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") { console.log("Fleet - Local & Multi-Machine Parallel Agent Factory & First Mate\n\nLifecycle: fleet up | tui | review-acp install | daemon install|status|start|stop|restart|logs|uninstall | doctor | host list|discover|add|probe|bootstrap | lock --slots N -- <cmd...>\nAXI: fleet card <create|update|dispatch|ask|return|attach|close|cancel|list|get|needs|initiative> | fork <create|list|finish|promote> | browser reclaim | trigger | discord | humanize [draft] | models | status | setup"); return; }
   if (cmd === "lock") {
     const slots = args.indexOf("--slots"), maxSlots = Math.max(1, Number(slots >= 0 ? args[slots + 1] : 2) || 2), dashIdx = args.indexOf("--"), cmdParts = dashIdx >= 0 ? args.slice(dashIdx + 1) : args.slice(1);
     if (!cmdParts.length) { console.error("Usage: fleet lock --slots N -- <command>"); process.exit(1); }
