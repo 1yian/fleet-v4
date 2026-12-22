@@ -135,6 +135,8 @@ export class CardStore {
     addCol("cards", "initiative_source", "TEXT NOT NULL DEFAULT 'auto'", "UPDATE cards SET initiative_source = 'manual' WHERE initiative_id IS NOT NULL");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_initiative_peers ON cards(mate, created_at DESC, updated_at DESC, id DESC) WHERE initiative_id IS NULL AND initiative_source != 'manual'");
     addCol("cards", "running_since", "INTEGER");
+    addCol("cards", "queued_since", "INTEGER", `UPDATE cards SET queued_since = COALESCE((SELECT MAX(created_at) FROM events WHERE card_id = cards.id AND type = 'card.queued'), created_at) WHERE state IN ('queued', 'running')`);
+    addCol("cards", "queue_notified", "INTEGER");
     addCol("cards", "kind_source", "TEXT");
     addCol("cards", "worker_status", "TEXT");
     addCol("cards", "shared_browser", "INTEGER NOT NULL DEFAULT 0");
@@ -209,7 +211,8 @@ export class CardStore {
   close() { this.db.close(); }
   private nextId() { const c = `c-${++this.counter}`; return this.db.query("SELECT 1 FROM cards WHERE id = ?").get(c) ? `c-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}` : c; }
 
-  private patchCard(id: string, cols: Record<string, string | number | null>): Card | null {
+  private patchCard(id: string, cols: Record<string, string | number | null>, placementRetry = false): Card | null {
+    if (cols.state === "queued" && !placementRetry) { cols.queued_since = Date.now(); cols.queue_notified = null; }
     if (cols.state === "done" || cols.state === "held" || cols.state === "canceled" || cols.state === "watching") cols.shared_browser = 0;
     const entries = Object.entries(cols);
     this.db.query(`UPDATE cards SET ${[...entries.map(([k]) => `${k} = ?`), "updated_at = MAX(?, updated_at + 1)"].join(", ")} WHERE id = ?`).run(...entries.map(([, v]) => v), Date.now(), id);
@@ -257,6 +260,7 @@ export class CardStore {
     if (ev.type === "card.done" || ev.type === "card.canceled" || ev.type === "card.entry") return true;
     if (ev.type === "card.held" || ev.type === "card.unsnoozed") return c.state === "held" && c.holder === mate;
     if (ev.type === "worker.no_progress") return c.state === "running";
+    if (ev.type === "worker.queued") return c.state === "queued" && !!this.db.query("SELECT 1 FROM cards WHERE id = ? AND queued_since <= ? AND queue_notified IS NOT NULL").get(c.id, ev.created_at);
     return c.state !== "done" && c.state !== "canceled";
   }
 
@@ -432,6 +436,7 @@ export class CardStore {
       const title = input.title.trim() || "Untitled card", searchDescription = (input.searchDescription ?? input.body.slice(0, 140)).trim().slice(0, 140);
       this.db.query(`INSERT INTO cards (merge_approval, shared_browser, id, initiative_id, initiative_source, branch_from, mate, title, search_description, body, state, holder, project, host, needs_json, conversation_id, worktree_path, branch_name, card_ui_json, attachments_json, worker_status, captain_msg_id, repeat_targets_json, fork_meta_json, created_by, kind_source, created_at, updated_at) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`)
         .run(input.sharedBrowser ? 1 : 0, id, input.initiativeId ?? null, input.initiativeSource ?? (input.initiativeId ? "manual" : "auto"), input.branchFrom ?? null, input.mate, title, searchDescription, input.body, state, holder, input.project ?? null, input.host ?? null, JSON.stringify(needs), input.conversationId ?? null, input.worktreePath ?? null, input.branchName ?? null, input.cardUi || (state === "held" && holder === "captain") ? uiJson(input.cardUi ?? undefined) : null, JSON.stringify(input.attachments ?? []), input.captainMsgId ?? null, input.repeatTargets ? JSON.stringify(input.repeatTargets) : null, input.forkMeta ? JSON.stringify(input.forkMeta) : null, by, input.kindSource ?? null, now, now);
+      if (state === "queued" || state === "running") this.db.query("UPDATE cards SET queued_since = ? WHERE id = ?").run(now, id);
       const card = this.get(id)!;
       this.emit("card.created", card.id, { card, holder: card.holder }, state === "held" && holder !== "captain" && by !== holder ? { mate: holder, note: `${cardLabel(card.id)} ${card.title} - needs your attention (${by}).`, terminal: true } : undefined);
       return card;
@@ -792,11 +797,21 @@ export class CardStore {
     })();
   }
 
-  queue(id: string, opts?: { readonly resetAttempts?: boolean; readonly holder?: string }): Card | null {
+  wakeStuckQueue(reason: (card: Card) => string) {
+    const now = Date.now();
+    const rows = this.db.query(`SELECT id, queued_since FROM cards c WHERE state = 'queued' AND queued_since <= ? AND queue_notified IS NULL AND ${NEEDS_MET}`).all(now - 60_000) as { id: string; queued_since: number }[];
+    for (const { id, queued_since } of rows) this.db.transaction(() => {
+      if (!this.db.query(`UPDATE cards AS c SET queue_notified = ? WHERE id = ? AND state = 'queued' AND queued_since = ? AND queue_notified IS NULL AND ${NEEDS_MET}`).run(now, id, queued_since).changes) return;
+      const card = this.get(id)!, seconds = Math.floor((now - queued_since) / 1000);
+      this.enqueueSystemWake(card.mate, "worker.queued", `${cardLabel(id)} queued for ${seconds}s after scheduling retry. ${reason(card)}`, { cardId: id, queuedSince: queued_since }, { terminal: true });
+    })();
+  }
+
+  queue(id: string, opts?: { readonly resetAttempts?: boolean; readonly holder?: string; readonly placementRetry?: boolean }): Card | null {
     const current = this.get(id);
     if (!current) return null;
     const state = this.unmetNeeds(current.needs).length ? "waiting" : "queued";
-    const card = this.patchCard(id, { state, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(opts?.resetAttempts ? { attempts: 0 } : {}), ...(opts?.holder ? { holder: opts.holder } : {}) });
+    const card = this.patchCard(id, { state, worker_status: null, claim_by: null, lease_until: null, snooze_until: null, ...(opts?.resetAttempts ? { attempts: 0 } : {}), ...(opts?.holder ? { holder: opts.holder } : {}) }, opts?.placementRetry);
     if (card) this.emit(state === "queued" ? "card.queued" : "card.updated", id, { card });
     return card;
   }

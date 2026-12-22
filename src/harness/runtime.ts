@@ -2700,6 +2700,14 @@ export class FleetRuntime {
       if (this.stopped || this.draining) return;
       try { this.drainWorkers(); this.lastDrain = Date.now(); }
       catch (error) { this.schedulerError(error); }
+      try {
+        this.cards.wakeStuckQueue(card => {
+          const repo = card.project && this.configStore.getRepo(card.project), host = card.host ?? (repo && repo.pinMachine ? repo.hostId : null);
+          const { remaining, slots } = this.workerCapacity();
+          const reason = this.recovering.has(card.id) ? "worker recovery pending" : this.placementRetries.has(card.id) ? "placement retry pending" : remaining <= 0 || (host && slots.get(host) === 0) ? "no free capacity" : "no eligible machine accepted the card";
+          return `Host: ${host ?? "unassigned"}; ${reason}.${this.lastDrainError ? ` Last scheduler error: ${this.lastDrainError}` : ""}`;
+        });
+      } catch (error) { this.schedulerError(error); }
     });
   }
 
@@ -3194,7 +3202,7 @@ export class FleetRuntime {
             if (this.cards.listEntries(card.id).at(-1)?.text !== text) this.cards.addEntry(card.id, { by: "system:placement", kind: "status", text });
           }
           this.placementRetries.set(card.id, Date.now() + 15_000);
-          this.cards.queue(card.id);
+          this.cards.queue(card.id, { placementRetry: true });
         }
         return;
       }
@@ -3203,7 +3211,7 @@ export class FleetRuntime {
       const repo = this.configStore.executionRepo(canonical, host.id);
       const moved = !!card.branchName && (!card.worktreePath || (!host.sshTarget && !existsSync(card.worktreePath)));
       checkpointTarget = target; this.activeTargets.set(card.id, target);
-      const requeue = () => { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); } };
+      const requeue = () => { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id, { placementRetry: true }); } };
       if (this.targetStale(checkpointTarget)) { requeue(); return; }
       const managed = this.configStore.isManagedRepo(canonical);
       if (home.sshTarget && managed) await protectManagedCheckout(home, canonical.path);
@@ -3217,7 +3225,7 @@ export class FleetRuntime {
         if (!refresh.ok) this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `Base checkout not updated: ${this.scrub(refresh.reason)}` });
         const parentCard = card.branchFrom ? this.cards.get(card.branchFrom) : undefined, parentBound = card.branchFrom ? this.activeTargets.get(card.branchFrom) ?? (parentCard ? this.executionTarget(parentCard) : null) : null;
         const parent = card.branchFrom ? await this.settleRename(card.branchFrom, parentBound).catch(() => undefined) : null;
-        if (parent === undefined) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id); return; }
+        if (parent === undefined) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id, { placementRetry: true }); return; }
         if (card.branchFrom && !parent?.branchName) throw Error("Parent branch is unavailable.");
         if (parentBound && this.targetStale(parentBound)) { requeue(); return; }
         const managedParent = parent?.host && (parent.host !== home.id || parent.host !== host.id);
