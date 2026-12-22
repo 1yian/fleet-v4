@@ -111,6 +111,15 @@ async function verifyFluidPlacement() {
           const path = /^- (\S+\/corrected-upload\.txt) \(/mu.exec(user)?.[1] ?? "";
           return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${handoffUrl}/worker && test "$(cat ${shellQuote(path)})" = "corrected file bytes" && fleet-worker report --status done --summary "Used the staged correction"` })], { stopReason: "toolUse" });
         }
+        if (user.includes("Only run on the peer")) {
+          const path = "nested/result.txt";
+          if (!tools) return fauxAssistantMessage([fauxToolCall("write", { path, content: "original" })], { stopReason: "toolUse" });
+          if (tools === 1) return fauxAssistantMessage([fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] })], { stopReason: "toolUse" });
+          if (tools === 2) return fauxAssistantMessage([fauxToolCall("bash", { command: 'ln -s "../.fleet-skills/$(basename "$PWD")/principles" link' })], { stopReason: "toolUse" });
+          if (tools === 3) return fauxAssistantMessage([fauxToolCall("write", { path: "link/missing/overwrite", content: "blocked" })], { stopReason: "toolUse" });
+          if (tools === 4 && ctx.lastToolResult.includes("skills are read-only")) return fauxAssistantMessage([fauxToolCall("bash", { command: 'test -f link/SKILL.md && test ! -e link/missing && test "$(cat nested/result.txt)" = edited && no-mistakes axi run --intent fixture && fleet-worker report --status done --summary "Remote path checks passed"' })], { stopReason: "toolUse" });
+          return fauxAssistantMessage("Finished remote path checks.");
+        }
         if (user.includes("Continue using this worktree") && tools === 0)
           return fauxAssistantMessage([fauxToolCall("bash", { command: 'test -f done.txt && fleet-worker report --status done --summary "Resumed pinned work"' })], { stopReason: "toolUse" });
         if (user.includes("Hold tool across offline restart") && tools === 0)
@@ -234,6 +243,7 @@ async function verifyFluidPlacement() {
     nextPlacement = local.id;
     const strict = await runPlaced("Only run on the peer");
     assert(strict.host === "peer" && strict.state === "held" && strict.worktreePath?.startsWith(remote + "/"), "Pinned work must use the specified peer despite local availability");
+    assert(runtime.cards.listEntries(strict.id).some(e => e.text === "Remote path checks passed"), "SSH worktree must support nested writes and edits but not writes through symlinks into skills");
     runtime.cards.cancelCard(strict.id, "done", "captain");
     await pin(local.id, false);
     console.log("PASS: Strict machine placement waits for an offline target and runs only on the pinned SSH peer.");

@@ -454,6 +454,7 @@ export class FleetRuntime {
       snapshots: this.promptSnapshots,
       callbacks: {
         getMeta: (id) => this.conversationMeta.get(id), getMateSnapshot: (mateId) => this.mateSnapshot(mateId), getEcosystemSnapshot: () => this.diagnostics.renderEcosystemSnapshot(), consumeRefreshSection,
+        worktreeHost: (meta) => meta.role === "worker" ? this.workerHost(meta) : this.forkHost(meta),
         getCodemodeDefaultTimeoutMs: (id) => this.resolveCodemodeDefaultTimeoutMs(id),
         getCompactInstructions: (convId) => {
           const m = this.conversationMeta.get(convId);
