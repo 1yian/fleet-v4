@@ -110,6 +110,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
       const args = (req.headers.get("content-type") ?? "").includes("application/json")
         ? await readJson<{ args?: string[] }>(req).then((b) => (Array.isArray(b.args) ? b.args.map(String) : []))
         : new URLSearchParams(await req.text()).getAll("a");
+      if (args[0] === "humanize") server.timeout(req, 0);
       const res = await runtime.executeAxi(token, args, req.headers.get("x-fleet-cwd") ?? undefined);
       return new Response(res.stdout, { status: res.exitCode === 0 ? 200 : res.exitCode === 2 ? 400 : 422, headers: { "Content-Type": "text/plain; charset=utf-8", ...CORS } });
     }],

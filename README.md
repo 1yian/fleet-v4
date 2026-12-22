@@ -31,7 +31,7 @@ Saved chat can load even when live updates have not connected yet. When live upd
 Fork First Mate's live session into a parallel 1-on-1 feature chat without losing conversation context or prompt-prefix caching. Click **Fork** in First Mate's header, choose **Fork current session** in the `Cmd+K` palette, or ask First Mate (`fleet fork create [--title "..."] [--project <id>] [--prompt "..."]`).
 
 - Interactive forks appear under **Home -> Forks** in the sidebar and are auto-named from the first message or recent topic when no title is given.
-- Each interactive fork continues its own OptChat history (`zoom`/`date`) cloned from First Mate at the fork point, blocks `yield()`, and restricts `fleet` to read-only inspection (`status`, `cards`, `card <id>`, `skill`).
+- Each interactive fork continues its own OptChat history (`zoom`/`date`) cloned from First Mate at the fork point, blocks `yield()`, and restricts `fleet` to read-only inspection (`status`, `cards`, `card <id>`, `skill`) and `humanize`.
 - Attach an optional project to provision an isolated worktree; without a project the fork is chat-only and file edits are blocked.
 - Use the fork actions menu (`...`) or `fleet fork promote <id> [--dispatch]` to promote a fork into a tracked card or hand it off to an autonomous worker.
 - Choose **Finish** (or `fleet fork finish <id> [--note "..."] [--wake]`) to archive the fork, remove a clean attached worktree, and post a quiet handback summary to First Mate's timeline. Check **Wake First Mate to act on this** (or pass `--wake`) to wake First Mate immediately.
@@ -55,6 +55,10 @@ bun run src/cli.ts doctor
 bun run src/cli.ts status
 bun run src/cli.ts lock --slots 2 -- <heavy command>
 ```
+
+### External drafts
+
+First Mate, interactive session forks and workers use `fleet humanize < draft.txt` or `fleet humanize 'draft'` for messages to people other than the captain. The [private English and Chinese rewriter](ops/humanizer/README.md) prints just the rewrite. Check it against the original for facts, wording and tone. This is prompt guidance, not a send hook. It never sends a message or replaces approval.
 
 ### Card IDs
 

@@ -16,6 +16,7 @@ const scripts = [
   "e2e/card-ids.ts",
   "e2e/account-sign-in.ts",
   "e2e/grok-build.ts",
+  "e2e/humanize.ts",
   "e2e/sources.ts",
   "e2e/pi-model-catalog.ts",
   "e2e/mate-extensions.ts",

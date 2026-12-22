@@ -4,7 +4,7 @@ import { join, posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { ExecutionError, FileError, LineScanner, err, ok, type BinaryReader, type ExecutionEnv, type FileInfo, type Result, type ShellExecOptions, type ShellExecResult } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { BROWSER_SHIM, FLEET_WORKER_SHIM, roleShimsDir } from "../axi/shims.ts";
+import { BROWSER_SHIM, FLEET_WORKER_SHIM, WORKER_HUMANIZE_SHIM, roleShimsDir } from "../axi/shims.ts";
 import type { Skill } from "../axi/skills.ts";
 import type { HostConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
@@ -193,10 +193,13 @@ async function inspectHost(host: HostConfig): Promise<HostProbeResult> {
   };
 }
 
+function installWorkerShim(name: string, script: string) {
+  return `file=$(mktemp "$dir/${name}.XXXXXXXX"); printf %s ${shellQuote(script)} > "$file"; chmod +x "$file"; mv -f "$file" "$dir/${name}"`;
+}
+
 export async function bootstrapRemoteHost(host: HostConfig): Promise<HostProbeResult> {
   if (!host.sshTarget) return probeHost(host);
-  const b64 = Buffer.from(FLEET_WORKER_SHIM, "utf8").toString("base64");
-  const cmd = `set -eu; FH=${resolveRemotePathExpr(host.fleetHome)}; mkdir -p "$FH/shims/worker" "$FH/repos" "$FH/workspaces"; printf %s ${shellQuote(b64)} | base64 -d > "$FH/shims/worker/fleet-worker"; chmod +x "$FH/shims/worker/fleet-worker"`;
+  const cmd = `set -eu; FH=${resolveRemotePathExpr(host.fleetHome)}; dir="$FH/shims/worker"; mkdir -p "$dir" "$FH/repos" "$FH/workspaces"; ${installWorkerShim("fleet-worker", FLEET_WORKER_SHIM)}; ${installWorkerShim("fleet", WORKER_HUMANIZE_SHIM)}`;
   const res = await runOnHost(host, cmd, { timeoutMs: 25_000 });
   const probe = await inspectHost(host);
   return res.ok ? probe : { ...probe, shimsInstalled: false, error: (res.stderr || res.stdout || "Bootstrap failed").trim().slice(0, 300) };
@@ -340,7 +343,7 @@ async function provisionSkills(host: HostConfig, worktreePath: string, skills: r
 
 export async function provisionWorker(host: HostConfig, worktreePath: string, skills: readonly Skill[], localBrowserError?: string) {
   if (!host.sshTarget) return { skills, browserError: localBrowserError };
-  const install = `set -eu; dir=${resolveRemotePathExpr(host.fleetHome)}/shims/worker; mkdir -p "$dir"; file=$(mktemp "$dir/browser-use.XXXXXXXX"); printf %s ${shellQuote(BROWSER_SHIM)} > "$file"; chmod +x "$file"; mv -f "$file" "$dir/browser-use"; test -x "$dir/browser-use"; command -v python3 >/dev/null`;
+  const install = `set -eu; dir=${resolveRemotePathExpr(host.fleetHome)}/shims/worker; mkdir -p "$dir"; ${installWorkerShim("fleet", WORKER_HUMANIZE_SHIM)}; ${installWorkerShim("browser-use", BROWSER_SHIM)}; test -x "$dir/browser-use"; command -v python3 >/dev/null`;
   const [staged, browser] = await Promise.all([
     provisionSkills(host, worktreePath, skills).catch(() => [...skills]),
     runOnHost(host, install, { timeoutMs: 30_000 }),
