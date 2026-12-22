@@ -57,7 +57,8 @@ if (process.argv[2] === "--server") {
   try {
     const port = await ready(), url = `http://127.0.0.1:${port}`, chatUrl = `${url}/api/chats/firstmate`, postUrl = `${chatUrl}/messages`;
     const history = async () => ((await (await fetch(chatUrl)).json()) as { messages: ChatMessage[] }).messages.filter((msg) => msg.role === "user" && msg.text === text);
-    const browser = await chromium.launch({ channel: "chrome" });
+    const launchChrome = () => chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" });
+    const browser = await launchChrome();
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       await page.goto(url);
@@ -85,7 +86,7 @@ if (process.argv[2] === "--server") {
     } finally { await browser.close(); }
 
     if (shots) await screenshot(url, join(shots, "chat-ready.png"), 'textarea[aria-label="Message First Mate"]');
-    for (const [engine, launch] of [["chrome", () => chromium.launch({ channel: "chrome" })], ...(shots ? [["webkit", () => webkit.launch({ executablePath: process.env["FLEET_E2E_WEBKIT"] })]] as const : [])] as const) {
+    for (const [engine, launch] of [["chrome", launchChrome], ...(shots ? [["webkit", () => webkit.launch({ executablePath: process.env["FLEET_E2E_WEBKIT"] })]] as const : [])] as const) {
       const browser = await launch();
       try {
         for (const [layout, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {

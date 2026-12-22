@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { ChromeConnection, type CdpEvent, type TargetInfo } from "./cdp.ts";
-import { ChromeHost, type DisplayFrame } from "./host.ts";
+import type { ChromeHost, DisplayFrame } from "./host.ts";
 import { startProxy } from "./proxy.ts";
 import type { TargetScope } from "./targets.ts";
 
@@ -34,12 +34,13 @@ export interface BrowserState {
 }
 
 export class BrowserSession {
-  private readonly host = new ChromeHost();
+  readonly state: BrowserState;
   private readonly viewers = new Set<(state: BrowserState, frame?: BrowserFrame) => void>();
   private pending = 0;
   private recovery?: string;
 
-  constructor(private readonly marker: string, private readonly tabsChanged: (created?: string, opener?: string) => void) {
+  constructor(readonly host: ChromeHost, private readonly marker: string, private readonly tabsChanged: (created?: string, opener?: string) => void) {
+    this.state = { status: "stopped", host: host.name, tabs: [], controller: "agent", mobile: false, surface: crypto.randomUUID() };
     if (existsSync(marker)) {
       this.recovery = readFileSync(marker, "utf8");
       this.update({ status: "error", error: this.restartRequired });
@@ -70,7 +71,6 @@ export class BrowserSession {
       return { cdp, begin: () => this.begin(cdp) };
     }, () => this.restartRequired ?? (this.locked ? "Captain is currently controlling the browser" : busy()), scope?.follow ?? (id => this.select(id)), scope);
   }
-  readonly state: BrowserState = { status: "stopped", host: this.host.name, tabs: [], controller: "agent", mobile: false, surface: crypto.randomUUID() };
   private connection?: ChromeConnection;
   private connecting?: Promise<ChromeConnection>;
   private retry?: ReturnType<typeof setTimeout>;
@@ -221,10 +221,11 @@ export class BrowserSession {
 
   private async connect(restart: boolean) {
     if (this.recovery !== undefined && !this.recovery.startsWith(`${this.host.service}/devtools/browser/`)) throw Error("Reconnect the original Chrome host to restart the browser.");
-    const base = await this.host.connect(restart);
+    const { base, instance } = await this.host.connect(restart);
     const res = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(5000) });
     const { webSocketDebuggerUrl } = await res.json() as { webSocketDebuggerUrl: string };
     if (this.stopped) throw Error("Fleet stopped");
+    if (instance && new URL(webSocketDebuggerUrl).pathname !== instance) throw Error("Project Chrome instance changed");
     const cdp = new ChromeConnection(base, webSocketDebuggerUrl, (evt) => this.event(cdp, evt), () => { if (this.connection === cdp) this.disconnect(); });
     this.connection = cdp;
     await cdp.open();

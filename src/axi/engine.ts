@@ -284,7 +284,7 @@ async function runDreamerAxi(principal: Extract<AxiPrincipal, { readonly role: "
   return usageErr(`unknown command '${cmd}' (valid: cards, card, status, alert)`, topHelp);
 }
 
-const sharedBrowserFlag = ["boolean", "Let this dispatch lease Fleet's signed-in Chrome instead of isolated Chrome"] as const;
+const sharedBrowserFlag = ["boolean", "Lease persistent Chrome with handoff for this dispatch (separate profile per pinned SSH project)"] as const;
 const fromChatFlag = ["boolean", "Reclaim a card held by the captain in Inbox when the captain answered in chat instead"] as const;
 const CARD_VISUAL_FLAGS: FlagMap = {
   summary: ["string", "Plain text summary, wrapped in OpenUI if no program is given"],
