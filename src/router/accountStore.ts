@@ -3,8 +3,10 @@ import { join } from "node:path";
 import lockfile from "proper-lockfile";
 import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
 import type { ModelRouter } from "./modelRouter.ts";
+import type { HostConfig } from "../config/schema.ts";
+import { DRIVE, GROK_BUILD, grokLogin, type GrokAccount } from "./grokBuild.ts";
 
-interface Entry { scoped?: { project: string; credential: Credential }; credential?: Credential; name?: string; preferred?: boolean; paused?: boolean; detached?: boolean; }
+interface Entry { scoped?: { project: string; credential: Credential } | { project: typeof DRIVE; grokBuild: GrokAccount }; credential?: Credential; name?: string; preferred?: boolean; paused?: boolean; detached?: boolean; }
 function readMap<T>(path: string): Record<string, T> {
   if (!existsSync(path)) return {};
   try { const obj = JSON.parse(readFileSync(path, "utf8")); if (obj && typeof obj === "object" && !Array.isArray(obj)) return Object.assign(Object.create(null), obj); } catch {}
@@ -24,9 +26,16 @@ export class AccountStore implements CredentialStore {
     const tmp = `${this.path}.${crypto.randomUUID()}`;
     writeFileSync(tmp, JSON.stringify(entries), { mode: 0o600, flag: "wx" }); renameSync(tmp, this.path);
   }
+  grokBuild() {
+    const { scoped } = this.entries()[GROK_BUILD] ?? {};
+    return scoped?.project === DRIVE && "grokBuild" in scoped ? scoped.grokBuild : undefined;
+  }
+  saveGrokBuild(grokBuild: GrokAccount) {
+    this.save({ ...this.entries(), [GROK_BUILD]: { scoped: { project: DRIVE, grokBuild } } });
+  }
   ids(project?: string) {
     const entries = this.entries();
-    return [...new Set([...Object.keys(this.links()), ...Object.keys(entries)])].filter(id => entries[id]?.scoped?.project === project);
+    return [...new Set([...Object.keys(this.links()), ...Object.keys(entries)])].filter(id => id !== GROK_BUILD && entries[id]?.scoped?.project === project);
   }
   projects = () => new Set(Object.values(this.entries()).flatMap(e => e.scoped ? [e.scoped.project] : []));
   forProject(project: string): CredentialStore {
@@ -46,8 +55,8 @@ export class AccountStore implements CredentialStore {
   read(id: string) { return this.readFor(id); }
   private async readFor(id: string, project?: string) {
     const e = this.entries()[id];
-    if (e?.detached || e?.scoped?.project !== project) return undefined;
-    return e?.scoped ? e.scoped.credential : e?.credential ?? this.links()[id];
+    if (id === GROK_BUILD || e?.detached || e?.scoped?.project !== project) return undefined;
+    return e?.scoped && "credential" in e.scoped ? e.scoped.credential : e?.credential ?? this.links()[id];
   }
   list() { return this.listFor(); }
   private async listFor(project?: string) {
@@ -97,11 +106,12 @@ export class AccountSignIn {
   view = (id: string) => (this.current?.view.id === id ? this.current.view : null);
   cancel(id: string) { if (this.view(id)) { this.current?.controller.abort(); this.current = undefined; } }
   submit(id: string, value: string) { if (this.view(id)?.state !== "code" || !this.current?.answer) throw new Error("No pending prompt"); this.current.view.state = "verifying"; this.current.answer(value); this.current.answer = undefined; }
-  start(base: string, existing?: string, project?: string) {
+  start(base: string, existing?: string, project?: string, host?: HostConfig) {
     const scope = existing ? this.router.accounts.meta(existing).project : project;
     if (project !== undefined && project !== scope) throw new Error("Account project mismatch");
-    if (!bases.some((b) => b === base) || (existing && accountBase(existing) !== base)) throw new Error("Invalid provider");
-    const oauth = this.router.models.getProvider(base)?.auth.oauth; if (!oauth) throw new Error("Provider unavailable");
+    const grok = base === GROK_BUILD && scope === DRIVE && !existing && host;
+    if (!grok && (!bases.some((b) => b === base) || (existing && accountBase(existing) !== base))) throw new Error("Invalid provider");
+    const oauth = this.router.models.getProvider(base)?.auth.oauth; if (!grok && !oauth) throw new Error("Provider unavailable");
     if (this.current && !["done", "failed"].includes(this.current.view.state)) return null;
     const controller = new AbortController(), id = crypto.randomUUID(), flow: NonNullable<typeof this.current> = { view: { id, state: "starting" }, controller };
     const code = new Promise<string>((resolve) => { flow.answer = resolve; });
@@ -111,7 +121,20 @@ export class AccountSignIn {
       flow.answer?.("");
     }, { once: true });
     const timeout = setTimeout(() => controller.abort(), 15 * 60_000); timeout.unref();
-    void oauth.login({
+    if (grok) {
+      const previous = this.router.accounts.grokBuild();
+      void grokLogin(grok, controller.signal, url => { flow.view = { id, state: "authorize", url }; }).then(account => {
+        controller.signal.throwIfAborted();
+        const current = this.router.accounts.grokBuild();
+        if (previous?.id !== current?.id) throw Error("Account changed");
+        this.router.accounts.saveGrokBuild({ ...account, routes: current?.routes ?? {} });
+        flow.view = { id, state: "done" };
+      }).catch(() => {
+        if (!controller.signal.aborted) flow.view = { id, state: "failed", error: "Grok Build sign-in failed. Try again with your DriveCentric account." };
+      }).finally(() => clearTimeout(timeout));
+      return { id };
+    }
+    void oauth!.login({
       signal: controller.signal,
       prompt: async (p) => {
         if (p.type === "select") { const method = base === "anthropic" ? "copy_code" : "device_code"; if (p.options.some((o) => o.id === method)) return method; }
