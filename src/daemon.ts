@@ -1,5 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
+import { releaseReserve, storageFull } from "./system/storage.ts";
 import { dirname, join, resolve } from "node:path";
 
 const DAEMON_LABEL = "dev.fleet.v4", SYSTEMD_SERVICE = "fleet-v4.service";
@@ -15,7 +16,7 @@ const must = (cmd: string[], label: string) => { const r = run(cmd); if (!r.ok) 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const isPidAlive = (pid: number) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; } };
 
-function readInstanceLock(fh: string): InstanceLockInfo | null {
+export function readInstanceLock(fh: string): InstanceLockInfo | null {
   const p = lockPath(fh);
   if (!existsSync(p)) return null;
   try {
@@ -30,9 +31,12 @@ export function acquireInstanceLock(fh: string, info: { readonly host: string; r
   for (let i = 0; i < 3; i++) {
     try {
       const fd = openSync(p, "wx", 0o600);
-      try { writeSync(fd, `${JSON.stringify({ pid: process.pid, ...info, startedAt: Date.now() })}\n`); } finally { closeSync(fd); }
+      try { writeSync(fd, `${JSON.stringify({ pid: process.pid, ...info, startedAt: Date.now() })}\n`); }
+      catch (error) { unlinkSync(p); throw error; }
+      finally { closeSync(fd); }
       return () => { if (readInstanceLock(fh)?.pid === process.pid) try { unlinkSync(p); } catch {} };
     } catch (err) {
+      if (storageFull(err) && releaseReserve(fh)) continue;
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       const ex = readInstanceLock(fh);
       if (ex && isPidAlive(ex.pid)) throw new Error(`Fleet is already running for ${fh} (pid ${ex.pid}, http://${ex.host}:${ex.port}). Stop it first or run 'fleet daemon restart'.`);
@@ -66,11 +70,11 @@ function parseUnitHostPort(unitPath: string): { host: string | null; port: numbe
 }
 
 export const serviceUrl = (host: string, port: number) => { const target = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host; return `http://${target.includes(":") ? `[${target}]` : target}:${port}`; };
-const probeHealth = async (host: string, port: number, timeoutMs = 1500) => { try { return (await fetch(`${serviceUrl(host, port)}/api/health`, { signal: AbortSignal.timeout(timeoutMs) })).ok; } catch { return false; } };
+const probeHealth = async (host: string, port: number, timeoutMs = 1500) => { try { return (await fetch(`${serviceUrl(host, port)}/api/ready`, { signal: AbortSignal.timeout(timeoutMs) })).ok; } catch { return false; } };
 const waitUntil = async (ms: number, step: number, check: () => Promise<boolean> | boolean) => { const end = Date.now() + ms; while (Date.now() < end) { if (await check()) return true; await sleep(step); } return false; };
 const lockGone = (fh: string) => () => { const l = readInstanceLock(fh); return !l || !isPidAlive(l.pid); };
 
-function readServiceManager(platform: NodeJS.Platform): { loaded: boolean; pid: number | null } {
+export function readServiceManager(platform: NodeJS.Platform): { loaded: boolean; pid: number | null } {
   if (platform === "darwin") {
     const p = run(["launchctl", "print", `${domain()}/${DAEMON_LABEL}`]);
     return { loaded: p.ok, pid: Number(p.stdout.match(/\bpid = (\d+)/)?.[1]) || null };

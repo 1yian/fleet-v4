@@ -49,6 +49,10 @@ const scripts = [
   "e2e/usage-limit-fallback.ts",
   "e2e/mate-latency-guardrails.ts",
   "e2e/session-forking.ts",
+  "e2e/scheduler-recovery.ts",
+  "e2e/queue-wake.ts",
+  "e2e/storage-pressure.ts",
+  "e2e/readiness-monitor.ts",
   "e2e/discord.ts",
 ];
 const args = process.argv.slice(2), live = args.includes("--live") || process.env["FLEET_E2E_LIVE"] === "1";

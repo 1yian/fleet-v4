@@ -111,6 +111,15 @@ async function verifyFluidPlacement() {
           const path = /^- (\S+\/corrected-upload\.txt) \(/mu.exec(user)?.[1] ?? "";
           return fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${handoffUrl}/worker && test "$(cat ${shellQuote(path)})" = "corrected file bytes" && fleet-worker report --status done --summary "Used the staged correction"` })], { stopReason: "toolUse" });
         }
+        if (user.includes("Only run on the peer")) {
+          const path = "nested/result.txt";
+          if (!tools) return fauxAssistantMessage([fauxToolCall("write", { path, content: "original" })], { stopReason: "toolUse" });
+          if (tools === 1) return fauxAssistantMessage([fauxToolCall("edit", { path, edits: [{ oldText: "original", newText: "edited" }] })], { stopReason: "toolUse" });
+          if (tools === 2) return fauxAssistantMessage([fauxToolCall("bash", { command: 'ln -s "../.fleet-skills/$(basename "$PWD")/principles" link' })], { stopReason: "toolUse" });
+          if (tools === 3) return fauxAssistantMessage([fauxToolCall("write", { path: "link/missing/overwrite", content: "blocked" })], { stopReason: "toolUse" });
+          if (tools === 4 && ctx.lastToolResult.includes("skills are read-only")) return fauxAssistantMessage([fauxToolCall("bash", { command: 'test -f link/SKILL.md && test ! -e link/missing && test "$(cat nested/result.txt)" = edited && no-mistakes axi run --intent fixture && fleet-worker report --status done --summary "Remote path checks passed"' })], { stopReason: "toolUse" });
+          return fauxAssistantMessage("Finished remote path checks.");
+        }
         if (user.includes("Continue using this worktree") && tools === 0)
           return fauxAssistantMessage([fauxToolCall("bash", { command: 'test -f done.txt && fleet-worker report --status done --summary "Resumed pinned work"' })], { stopReason: "toolUse" });
         if (user.includes("Hold tool across offline restart") && tools === 0)
@@ -234,9 +243,16 @@ async function verifyFluidPlacement() {
     nextPlacement = local.id;
     const strict = await runPlaced("Only run on the peer");
     assert(strict.host === "peer" && strict.state === "held" && strict.worktreePath?.startsWith(remote + "/"), "Pinned work must use the specified peer despite local availability");
+    assert(runtime.cards.listEntries(strict.id).some(e => e.text === "Remote path checks passed"), "SSH worktree must support nested writes and edits but not writes through symlinks into skills");
     runtime.cards.cancelCard(strict.id, "done", "captain");
     await pin(local.id, false);
-    console.log("PASS: Strict machine placement waits for an offline target and runs only on the pinned SSH peer.");
+    const readDisk = runtime.availableDiskBytes;
+    runtime.availableDiskBytes = () => 9 * 1024 ** 3;
+    const overflow = await runPlaced("Avoid a full local machine");
+    assert(overflow.host === "peer" && overflow.state === "held", "Disk pressure must route unpinned work away from local");
+    runtime.cards.cancelCard(overflow.id, "done", "captain");
+    runtime.availableDiskBytes = readDisk;
+    console.log("PASS: Strict machine placement waits for an offline target, uses its pinned SSH peer and routes around a full local machine.");
     const blocker = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Busy local", body: "Busy local", host: local.id, state: "running" });
     nextPlacement = "peer";
     const child = await runPlaced("Child work", { branchFrom: parent.id });
@@ -244,7 +260,7 @@ async function verifyFluidPlacement() {
     const gatePath = fixture.git(child.worktreePath!, "remote", "get-url", "--push", "no-mistakes");
     const childHead = fixture.git(child.worktreePath!, "rev-parse", "HEAD");
     assert(gatePath.startsWith(join(remote, "review-fixture") + "/") && childHead !== parentHead && fixture.git(gatePath, "rev-parse", child.branchName!) === childHead && fixture.git(gatePath, "show", `${childHead}:done.txt`) === child.branchName, "Remote worker did not send its committed implementation to review on its own machine");
-    assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === `${strict.worktreePath}\n${child.worktreePath}`, "Review did not run in both SSH worktrees");
+    assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === `${strict.worktreePath}\n${overflow.worktreePath}\n${child.worktreePath}`, "Review did not run in all three SSH worktrees");
     fixture.git(child.worktreePath!, "update-ref", "refs/remotes/no-mistakes/keep", childHead); fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt", "--no-tags");
     fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
     renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));
@@ -354,7 +370,11 @@ async function verifyFluidPlacement() {
       },
     });
     gateHits = 0;
+    const queued = Promise.withResolvers<void>();
+    const unsubscribe = restarted.bus.subscribe(e => { if (e.type === "card.queued" && e.data.cardId === child.id) queued.resolve(); });
     await restarted.start(undefined, "manual");
+    await queued.promise;
+    unsubscribe();
     assert(restarted.getChatHistory("firstmate")[0]?.text === oldMessage.text, "A leftover legacy path must not displace the durable transcript");
     await Bun.sleep(150);
     const offlineRestarted = restarted.cards.get(child.id)!;
@@ -1134,15 +1154,16 @@ async function run(webBuilt: boolean) {
       await page.clickText(`${quickCard} button`, "Reset to default");
       await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick reset to default");
 
+      const longLabel = "Overnight-batch-crew-work-with-a-very-long-account-label".padEnd(64, "-");
+      const codexName = (await runtime.router.getAccountStatuses()).find((acc) => acc.id === "openai-codex")?.name ?? "openai-codex";
+      runtime.router.accounts.patch("openai-codex", { name: longLabel });
+      runtime.bus.publish("account.renamed", { id: "openai-codex" });
+
       await page.clickText(`${backgroundCard} button`, "Edit");
       await page.clickSelector(`${backgroundCard} button[aria-label="Move step 2 earlier"]`);
       await page.clickText(`${backgroundCard} button`, "Save chain");
       await page.waitFor(`document.querySelector('${backgroundCard}')?.textContent?.includes('fleet.yaml')`, "Background reorder saved");
 
-      const longLabel = "Overnight-batch-crew-work-with-a-very-long-account-label".padEnd(64, "-");
-      const codexName = (await runtime.router.getAccountStatuses()).find((acc) => acc.id === "openai-codex")?.name ?? "openai-codex";
-      runtime.router.accounts.patch("openai-codex", { name: longLabel });
-      runtime.bus.publish("account.renamed", { id: "openai-codex" });
       await page.setViewport(390, 844, SHOTS ? 2 : 1);
       await page.clickText(`${quickCard} button`, "Edit");
       await page.selectOption(`${quickCard} [role="combobox"][aria-label="Account 1"]`, `${longLabel} (openai-codex)`);

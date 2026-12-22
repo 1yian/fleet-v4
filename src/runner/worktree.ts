@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
 import { dirname, join, posix, resolve } from "node:path";
 import type { Card } from "../board/types.ts";
 import type { HostConfig, RepoConfig } from "../config/schema.ts";
@@ -276,6 +276,18 @@ export async function provisionWorktree(opts: {
   const startup = await runStartupScript(worktreePath, repo, opts.secretStore, opts.scrubber, 120_000, host);
   if (startup.ok) refill?.();
   return { worktreePath, branchName, cowCloned, startupOk: startup.ok, startupLog: startup.scrubbedOutput, startupDurationMs: startup.durationMs };
+}
+
+export async function reclaimCleanWorktree(host: HostConfig, checkout: string, root: string, card: Card, unused: () => boolean) {
+  const { worktreePath: path, branchName: branch } = card;
+  if (host.sshTarget || !path || !branch || !card.project || card.host !== host.id || !/^c-\d+$/u.test(card.id)) return false;
+  if (path !== join(root, slug(card.project), card.id) || await realpath(path) !== join(await realpath(root), slug(card.project), card.id)) return false;
+  const list = await gitHost(host, checkout, ["worktree", "list", "--porcelain", "-z"]);
+  const record = list.stdout.split("\0\0").find(row => row.startsWith(`worktree ${path}\0`));
+  if (!list.ok || !record?.split("\0").includes(`branch refs/heads/${branch}`) || record.includes("\0locked")) return false;
+  const status = await gitHost(host, path, ["status", "--porcelain", "--ignored", "--untracked-files=all", "--ignore-submodules=none"]);
+  if (!status.ok || status.stdout || !unused()) return false;
+  return (await gitHost(host, checkout, ["worktree", "remove", "--", path])).ok;
 }
 
 export async function cleanupWorktree(repoPath: string, worktreePath: string, host?: HostConfig): Promise<void> {

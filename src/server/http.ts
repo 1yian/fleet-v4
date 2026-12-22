@@ -178,6 +178,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["GET", /^\/api\/events$/u, ({ url }) => sseStream(runtime, url.searchParams.get("cardId"))],
     ["GET", /^\/api\/health$/u, () => json({ ok: true })],
+    ["GET", /^\/api\/ready$/u, () => { const status = runtime.readiness(); return json(status, status.ok ? 200 : 503); }],
     ["GET", /^\/api\/service-check$/u, async () => json(await runtime.checkLocalService())],
     ["GET", /^\/api\/bootstrap$/u, () => {
       const config = runtime.configStore.get(), now = Date.now();
@@ -189,8 +190,8 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         sourceSecrets: runtime.secretStore.listSourceMeta(config.sources.flatMap((s) => s.secrets)), voiceRevision: voice.revision(),
       });
     }],
-    ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.diagnostics.current(url.searchParams.get("probe") === "true") })],
-    ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); return json({ ok: diagnostics.overallStatus !== "degraded", accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
+    ["GET", /^\/api\/diagnostics$/u, async ({ url }) => json({ diagnostics: await runtime.diagnostics.current(url.searchParams.get("probe") === "true"), scheduler: runtime.readiness() })],
+    ["GET", /^\/api\/doctor$/u, async () => { const diagnostics = await runtime.runDiagnostics({ probeRemoteHosts: true }); const scheduler = runtime.readiness(); return json({ ok: scheduler.ok && diagnostics.overallStatus !== "degraded", scheduler, accounts: await runtime.router.getAccountStatuses(), jev: runtime.decisions.getStats(), scrubber: runtime.scrubber.getStats(), diagnostics }); }],
     ["GET", /^\/api\/hosts$/u, () => json({ hosts: runtime.configStore.get().hosts, probes: runtime.diagnostics.getCachedHostProbes(), discoveredPeers: runtime.discoverPeers() })],
     ["GET", /^\/api\/hosts\/discover$/u, () => json({ peers: runtime.discoverPeers() })],
     ["POST", /^\/api\/hosts$/u, async ({ req }) => {

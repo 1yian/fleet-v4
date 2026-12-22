@@ -1,13 +1,14 @@
 import { cardLabel } from "../board/cardIds.ts";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { parseCodemodeSource } from "@earendil-works/pi-codemode/source";
-import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type Submission } from "@earendil-works/pi-durable";
+import { CompactionTask, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, section, ToolTask, type AfterToolsDecision, type Conversation, type Extension, type PromptInput, type Submission } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { skillPrompt, type Skill } from "../axi/skills.ts";
-import type { SourceConfig } from "../config/schema.ts";
+import type { HostConfig, SourceConfig } from "../config/schema.ts";
+import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { ModelRouter } from "../router/modelRouter.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { OptChatManager } from "./optchat.ts";
@@ -108,6 +109,8 @@ export interface ConversationMeta {
 
 export interface FleetHarnessCallbacks {
   readonly getMeta: (id: string) => ConversationMeta | undefined;
+  readonly worktreeHost: (meta: ConversationMeta) => HostConfig;
+  readonly waitForBinding: (id: string, signal?: AbortSignal) => Promise<void>;
   readonly getEcosystemSnapshot: () => string;
   readonly getMateSnapshot?: (mateId: string) => string;
   readonly consumeRefreshSection?: (id: string, key: "ecosystem" | "history") => boolean;
@@ -137,8 +140,30 @@ export function applyDefaultCodemodeTimeout(source: string, defaultTimeoutMs: nu
 const textOut = (text: string, isError?: boolean) => ({ output: [{ type: "text" as const, text }], ...(isError ? { isError: true } : {}) });
 const scrubContent = (s: SecretScrubber, c: unknown): unknown => typeof c === "string" ? s.scrubText(c) : Array.isArray(c) ? c.map((x) => (x && typeof x === "object" && (x as { type?: unknown }).type === "text" && typeof (x as { text?: unknown }).text === "string" ? { ...x, text: s.scrubText((x as { text: string }).text) } : x)) : c;
 const isInside = (target: string, root: string) => { const rel = relative(resolve(root), resolve(target)); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
-const resolvedWritePath = (p: string): string => (existsSync(p) ? realpathSync(p) : join(resolvedWritePath(dirname(p)), basename(p)));
-const readAgentsFile = (p: string, s: SecretScrubber) => { if (!existsSync(p)) return undefined; try { const t = s.scrubText(readFileSync(p, "utf8")).trim(); return t ? t.slice(0, 8_000) : undefined; } catch { return undefined; } };
+async function resolvedWritePath(path: string): Promise<string> {
+  try { await lstat(path); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || path === dirname(path)) throw error;
+    return join(await resolvedWritePath(dirname(path)), basename(path));
+  }
+  return realpath(path);
+}
+
+async function checkWrite(host: HostConfig, root: string, path: string, skills: readonly Skill[], signal?: AbortSignal) {
+  const roots = host.sshTarget ? [root, "/tmp"] : [root, "/tmp", tmpdir()];
+  const blocked = `Blocked: only edit files inside ${root}.`;
+  if (!roots.some(dir => isInside(path, dir))) return blocked;
+  const paths = [path, ...roots, ...skills.map(s => s.dir)];
+  let resolved: string[];
+  if (host.sshTarget) {
+    const script = "import json,os,sys;print(json.dumps([os.path.realpath(p) for p in sys.argv[1:]]))";
+    const result = await runOnHost(host, `python3 -c ${shellQuote(script)} ${paths.map(shellQuote).join(" ")}`, { timeoutMs: 10_000, signal });
+    if (!result.ok) return `Blocked: cannot verify write path on ${host.id}.`;
+    resolved = JSON.parse(result.stdout);
+  } else resolved = await Promise.all(paths.map(resolvedWritePath));
+  const target = resolved[0]!;
+  if (resolved.slice(roots.length + 1).some(dir => isInside(target, dir))) return "Blocked: skills are read-only.";
+  return resolved.slice(1, roots.length + 1).some(dir => isInside(target, dir)) ? undefined : blocked;
+}
 const unwrapSection = (key: string, value: string | undefined) => {
   if (value === undefined) return undefined;
   const prefix = `<${key}>\n`, suffix = `\n</${key}>`;
@@ -178,7 +203,7 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
   const snapshots = opts.snapshots ?? new Map<string, Map<string, string>>();
   const preserveSection = (
     key: string,
-    render: (i: { conversationId: unknown; shown: Readonly<Record<string, string>> }) => string | undefined,
+    render: (i: PromptInput) => string | undefined | Promise<string | undefined>,
     sectionOpts?: { readonly tag?: boolean },
   ) => section(key, (i) => {
     if (metaOf(i)?.fork?.preservePrefix && "preamble" in i.shown) {
@@ -193,12 +218,13 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
     sections: [
       preserveSection("openui", (i) => metaOf(i)?.role === "mate" ? mateOpenUiPrompt : undefined, { tag: false }),
       preserveSection("preamble", () => PI_PREAMBLE, { tag: false }),
-      preserveSection("tools", (i) => ROLE_TOOLS[metaOf(i)?.role ?? "mate"]),
+      preserveSection("tools", (i) => { const m = metaOf(i); return m && ROLE_TOOLS[m.role]; }),
       preserveSection("rules", (i) => (metaOf(i)?.role === "dreamer" ? READONLY_RULES : FULL_RULES)),
       preserveSection("cwd", (i) => (metaOf(i)?.worktreePath ?? homedir()).replaceAll("\\", "/")),
       preserveSection("role", (i) => {
         const m = metaOf(i);
-        if (!m || m.role === "mate") return opts.matePrompt;
+        if (!m) return undefined;
+        if (m.role === "mate") return opts.matePrompt;
         if (m.role === "dreamer") return opts.dreamerPrompt;
         if (m.role === "fork") return opts.forkPrompt.replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "");
         return workerInstructions(opts.workerPrompt, m);
@@ -214,10 +240,12 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         return scrubber.scrubText(["Linked secrets are available as $ENV_VAR in bash.", ...items].join("\n"));
       }),
       preserveSection("skills", (i) => skillPrompt(metaOf(i)?.skills ?? [])),
-      preserveSection("agents", (i) => {
+      preserveSection("agents", async (i) => {
         const m = metaOf(i); if (!m || m.role === "dreamer") return undefined;
         const globalPath = join(homedir(), ".pi", "agent", "AGENTS.md"), repoPath = m.worktreePath ? join(m.worktreePath, "AGENTS.md") : "";
-        const g = readAgentsFile(globalPath, scrubber), r = repoPath && resolve(repoPath) !== resolve(globalPath) ? readAgentsFile(repoPath, scrubber) : undefined;
+        const global = await readFile(globalPath, "utf8").catch(() => "");
+        const repo = repoPath && i.env ? await i.env.readTextFile(repoPath, BACKGROUND_CONTEXT).catch(() => undefined) : undefined;
+        const g = scrubber.scrubText(global).trim().slice(0, 8_000), r = repo?.ok && scrubber.scrubText(repo.value).trim().slice(0, 8_000);
         return [g && `Global instructions (${globalPath}):\n${g}`, r && `Repository instructions (${repoPath}):\n${r}`].filter(Boolean).join("\n\n") || undefined;
       }),
       preserveSection("ecosystem", (i) => {
@@ -240,9 +268,12 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
         callbacks.onCompacted,
       ),
       hook(ToolTask, {
-        beforeTool: (call, api) => {
-          const k = String(api.conversationId), meta = callbacks.getMeta(k);
-          if (meta?.role === "worker" && callbacks.isDraining?.()) return { block: "Fleet is restarting cleanly; deferred until restart completes." };
+        beforeTool: async (call, api, context) => {
+          const k = String(api.conversationId);
+          await callbacks.waitForBinding(k, context.abortSignal);
+          const meta = callbacks.getMeta(k);
+          if (!meta) return { block: "Blocked: conversation is not bound." };
+          if (meta.role === "worker" && callbacks.isDraining?.()) return { block: "Fleet is restarting cleanly; deferred until restart completes." };
           if (meta?.role === "dreamer" && (call.name === "write" || call.name === "edit")) return { block: "Blocked: read-only session cannot edit or write files." };
           if (meta?.fork && call.name === "yield") return { block: "Blocked: yield() is only for First Mate background wakes. Respond directly to the captain or call fleet-worker report." };
           if (meta?.fork && !ALLOWED_FORK_TOOLS.has(call.name)) {
@@ -252,9 +283,11 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
             return { block: "Blocked: choose a project worktree to edit files." };
           }
           if ((meta?.role === "worker" || meta?.role === "fork") && meta.worktreePath && typeof call.arguments["path"] === "string") {
-            const raw = call.arguments["path"].replace(/^@/, ""), abs = resolve(meta.worktreePath, raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw === "~" ? homedir() : raw);
-            if ((call.name === "write" || call.name === "edit") && meta.skills?.length && meta.skills.some((s) => isInside(resolvedWritePath(abs), s.dir))) return { block: "Blocked: skills are read-only." };
-            if ((call.name === "write" || call.name === "edit") && !isInside(abs, meta.worktreePath) && !isInside(abs, tmpdir()) && !isInside(abs, "/tmp")) return { block: `Blocked: only edit files inside ${meta.worktreePath}.` };
+            const raw = call.arguments["path"].replace(/^@/, "").replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/gu, " "), abs = resolve(meta.worktreePath, raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw === "~" ? homedir() : raw);
+            if (call.name === "write" || call.name === "edit") {
+              const block = await checkWrite(callbacks.worktreeHost(meta), meta.worktreePath, abs, meta.skills ?? [], context.abortSignal);
+              if (block) return { block };
+            }
             if (call.name === "read" && secretDirs.some((d) => isInside(abs, d))) return { block: "Blocked: cannot read secret files." };
           }
           if (call.name === "codemode" && !call.parent && typeof call.arguments["code"] === "string") {

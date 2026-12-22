@@ -333,7 +333,7 @@ async function provisionSkills(host: HostConfig, worktreePath: string, skills: r
   const root = remoteSkillsRoot(worktreePath);
   const tar = Bun.spawn(["tar", "-cf", "-", ...skills.flatMap((s) => ["-C", join(s.dir, ".."), posix.basename(s.dir)])], { stdout: "pipe", stderr: "ignore" });
   const extract = `set -eu; rm -rf ${shellQuote(root)}; mkdir -p ${shellQuote(root)}; tar -xf - -C ${shellQuote(root)}`;
-  const ssh = Bun.spawn(sshCommand(host, `/bin/sh -c ${shellQuote(extract)}`), { stdin: tar.stdout, stdout: "ignore", stderr: "ignore", timeout: 30_000 });
+  const ssh = Bun.spawn(sshCommand(host, `/bin/sh -c ${shellQuote(extract)}`), { env: process.env, stdin: tar.stdout, stdout: "ignore", stderr: "ignore", timeout: 30_000 });
   const [c1, c2] = await Promise.all([tar.exited, ssh.exited]);
   return c1 || c2 ? [...skills] : skills.map((s) => ({ ...s, dir: posix.join(root, s.name) }));
 }
