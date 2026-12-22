@@ -6,7 +6,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, type Conversation, type ConversationView, type EntryId, type EntryRecord, type LiveState } from "@earendil-works/pi-durable";
 import { type CardStore, DEFAULT_WAKE_GAP_MS, type WakeBatch } from "../board/store.ts";
 import type { HostConfig } from "../config/schema.ts";
-import { isUsageLimitError } from "../router/modelRouter.ts";
+import { modelFallback } from "../router/modelRouter.ts";
 import { runOnHost, shellQuote } from "../runner/hosts.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import type { ChatMessage, ChatToolTrace, LiveStreamState } from "./runtime.ts";
@@ -229,12 +229,12 @@ export class MateTurns {
 
 export const workerNudge = "End this turn with a fleet-worker report: ready-to-merge when verified and ready for your mate to land, merged once landed on mate approval, done for non-merge work, or blocked/needs-decision if you cannot proceed. Otherwise keep working in this conversation.";
 
-export function workerSettlement(turn: { status: string; reason?: string; detail?: unknown }, continuations: number, transientRetries = 0): { action: "stop" | "fail"; message: string } | { action: "continue"; message: string; delayMs: number; fallback?: true } {
+export function workerSettlement(turn: { status: string; reason?: string; detail?: unknown }, continuations: number, transientRetries = 0): { action: "stop" | "fail"; message: string } | { action: "continue"; message: string; delayMs: number; fallback?: ReturnType<typeof modelFallback> } {
   const detail = typeof turn.detail === "string" ? turn.detail : JSON.stringify(turn.detail), message = turn.status === "done" ? "Worker replied without a handoff report" : `Worker turn ended ${turn.status} (${turn.reason ?? "unknown reason"}${detail ? `: ${detail}` : ""})`;
   const modelFailure = turn.status === "unanswered" && (turn.reason === "model_error" || turn.reason === "run_failed");
-  const fallback = modelFailure && isUsageLimitError(detail);
-  const progress = turn.status === "done" || (turn.status === "unanswered" && turn.reason === "turn_limit"), transient = modelFailure && /\b(?:408|429|5\d\d|overloaded|unavailable|econnreset|etimedout|timeout)\b|rate.?limit|timed out|connection reset|fetch failed|temporar(?:y|ily)/i.test(detail ?? "");
-  if (fallback) return transientRetries >= 3 ? { action: "fail", message } : { action: "continue", message, delayMs: 0, fallback: true };
+  const fallback = modelFailure && modelFallback(detail);
+  const progress = turn.status === "done" || (turn.status === "unanswered" && turn.reason === "turn_limit"), transient = modelFailure && /\b(?:408|429|5\d\d|unavailable|econnreset|etimedout|timeout)\b|rate.?limit|timed out|connection reset|fetch failed|temporar(?:y|ily)/i.test(detail ?? "");
+  if (fallback) return transientRetries >= 3 ? { action: "fail", message } : { action: "continue", message, delayMs: 0, fallback };
   if ((!progress && !transient) || (transient && transientRetries >= 3)) return { action: "fail", message };
   if (turn.status === "done" && continuations >= 3) return { action: "stop", message: `${message}; continuation budget exhausted. Review the worker's progress.` };
   return { action: "continue", message, delayMs: transient ? 1000 * 2 ** transientRetries : 0 };

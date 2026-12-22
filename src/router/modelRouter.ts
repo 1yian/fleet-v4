@@ -51,7 +51,12 @@ export const workerTierCriteria = Object.fromEntries(
     .flatMap(([id, meta]) => (meta.group === "crew" && "description" in meta ? [[id, meta.description]] : [])),
 ) as Readonly<Record<WorkerTierId, string>>;
 const USAGE_LIMIT_PATTERN = /usage[ _]limit|usage_not_included|insufficient_quota|quota (?:has been |is )?(?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|(?:allowance|credits?|balance) (?:has been |is |are )?(?:exhausted|depleted|used up)|out of (?:credits|budget)/iu;
-export const isUsageLimitError = (text: string | undefined) => !!text && USAGE_LIMIT_PATTERN.test(text);
+const OVERLOAD_COOLDOWN_MS = 15_000;
+export function modelFallback(text?: string) {
+  if (!text) return;
+  if (USAGE_LIMIT_PATTERN.test(text)) return { reason: "usage limit reached", cooldownMs: usageLimitCooldownMs(text) };
+  if (/\b(?:503|529|overload(?:ed)?(?:[_ -]error)?|service unavailable)\b/iu.test(text)) return { reason: "provider overloaded", cooldownMs: OVERLOAD_COOLDOWN_MS };
+}
 const usageLimitCooldownMs = (text: string) => { const mins = /try again in ~?(\d+) ?min/iu.exec(text)?.[1]; return mins ? Math.max(1, Number(mins)) * 60_000 : 3_600_000; };
 const chainsEqual = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 const modelName = (id: string) => id.split(/[-_]/u).reduce<string[]>((words, part) => (/^\d+$/u.test(part) && /\d$/u.test(words.at(-1) ?? "") ? [...words.slice(0, -1), `${words.at(-1)}.${part}`] : [...words, /^gpt$/iu.test(part) ? "GPT" : part.charAt(0).toUpperCase() + part.slice(1)]), []).join(" ");
@@ -273,11 +278,16 @@ export class ModelRouter {
     const onResp = (id: string, status: number, headers: Record<string, string>, requestKey?: string) => {
       const used = headers["x-codex-primary-used-percent"];
       if (used && Number.isFinite(+used) && +used >= 0 && +used <= 100) this.remaining.set(id, 100 - Number(used));
+      if (status === 503 || status === 529) this.coolForFallback(id, OVERLOAD_COOLDOWN_MS);
       if (status === 429 || status === 402) { const sec = Number(headers["retry-after"]); this.markCooldown(id, sec > 0 && Number.isFinite(sec) ? Math.min(sec, 86400) * 1000 : undefined); }
       if (status === 401) { if (requestKey) this.rejected.set(id, { source: "request", digest: tokenDigest(requestKey) }); else this.markCooldown(id); }
     };
     const onResult = <S extends { result(): Promise<{ stopReason: string; errorMessage?: string }> }>(id: string, stream: S) => {
-      void stream.result().then((msg) => { if (msg.stopReason === "error" && isUsageLimitError(msg.errorMessage)) this.markCooldown(id, usageLimitCooldownMs(msg.errorMessage!)); }, () => {});
+      void stream.result().then((msg) => {
+        if (msg.stopReason !== "error") return;
+        const fallback = modelFallback(msg.errorMessage);
+        if (fallback) this.coolForFallback(id, fallback.cooldownMs);
+      }, () => {});
       return stream;
     };
     const oauth = base.auth.oauth;
@@ -299,6 +309,9 @@ export class ModelRouter {
   }
 
   didSignIn(id: string) { this.allowances.delete(id); this.rejected.delete(id); this.cooldowns.delete(id); this.remaining.delete(id); this.syncProviders(); }
+  coolForFallback(id: string, durationMs: number) {
+    this.cooldowns.set(id, Math.max(this.cooldowns.get(id) ?? 0, Date.now() + durationMs));
+  }
   markCooldown(providerId: string, durationMs = 120_000) { this.cooldowns.set(providerId, Date.now() + durationMs); }
 
   recordUsage(providerId: string, stats: { readonly inputTokens?: number; readonly outputTokens?: number; readonly cacheReadTokens?: number; readonly costUsd?: number }, tier?: string) {
