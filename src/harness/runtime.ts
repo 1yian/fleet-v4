@@ -25,7 +25,7 @@ import {
   type VisualAnnotation, type Card, type CardAttachment, type CardForkMeta, type CardPlanSnapshot, type CardUiPayload, type DeployWatch, type Entry, type EventBus, type SessionFork, type WorkerReport,
 } from "../board/types.ts";
 import { deployCheck, inspectDeploy, runDeployChecks, usesBundledDeployLog, verifyDeploy, watchDeployLog } from "../runner/deploy.ts";
-import { isOpenUiProgram, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
+import { chatOpenUi, markdownOpenUi, openUiDeclaredState, openUiPlanText, openUiSecrets, openUiText, sameSecretRequest, validateOpenUi } from "../ui/openIntelligentUi.tsx";
 import { decisionVisual, type RepeatQuestion, type RepeatTarget } from "../decisions/repeat.ts";
 import { allowsWorker, DeploySchema, HostConfigSchema, RepoConfigSchema, type HostConfig, type RepoConfig } from "../config/schema.ts";
 import type { ConfigStore } from "../config/store.ts";
@@ -212,7 +212,7 @@ export class FleetRuntime {
 
   private scrub = (s: string) => this.scrubber.scrubText(s);
   private scrubParts = (parts: string[]) => this.scrubber.scrubParts(parts);
-  private asOpenUi = (text: string) => { const clean = this.scrub(text); return clean.trim() && !isOpenUiProgram(clean) ? markdownOpenUi(clean) : clean; };
+  private asOpenUi = (text: string) => { const clean = this.scrub(text); return clean.trim() ? chatOpenUi(clean) ?? markdownOpenUi(clean) : clean; };
   private homeHost = (repo: RepoConfig) => this.configStore.getHost(repo.cloneHostId ?? repo.hostId);
   private deployHost(repo: RepoConfig): HostConfig | undefined {
     const id = repo.cloneHostId ?? repo.hostId;
@@ -1873,7 +1873,7 @@ export class FleetRuntime {
         if (acknowledgeCard && cardReply && role === "assistant") {
           const liveCard = this.cards.get(cardReply.id);
           if (liveCard) {
-            const rawAnswer = modelText.trim() ? (isOpenUiProgram(modelText) ? openUiText(modelText, {}, false) : modelText) : "";
+            const rawAnswer = modelText.trim() ? openUiText(cleanText, {}, false) : "";
             const answerText = this.scrub(rawAnswer.trim());
             if (liveCard.state === "held") {
               if (answerText) {

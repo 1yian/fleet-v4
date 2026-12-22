@@ -1,4 +1,4 @@
-import { isOpenUiProgram, openUiText } from "../ui/openIntelligentUi.tsx";
+import { chatOpenUi, openUiText } from "../ui/openIntelligentUi.tsx";
 import type { ChatMessage } from "./runtime.ts";
 
 const scopedState = (state: Record<string, unknown> | undefined, key: string | number) =>
@@ -9,7 +9,10 @@ export function chatCopyText(m: ChatMessage, withState = true): string {
   const parts = m.turnContent
     ? m.turnContent.flatMap((block, i) => block.type === "text" ? [{ text: block.text, state: scopedState(state, block.partId ?? i) }] : block.type === "visual" ? [{ text: block.payload.openui ?? block.fallbackText, state: scopedState(state, block.partId) }] : [])
     : [{ text: m.text, state: state ?? {} }];
-  return parts.map(({ text, state: partState }) => m.role === "assistant" && isOpenUiProgram(text) ? openUiText(text, partState) || text : text).join("\n\n");
+  return parts.map(({ text, state: partState }) => {
+    const code = m.role === "assistant" && chatOpenUi(text);
+    return code ? openUiText(code, partState) || text : text;
+  }).join("\n\n");
 }
 
 export const browserHandoffMessageId = (cardId: string) => `browser-${cardId}`;

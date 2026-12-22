@@ -15,7 +15,7 @@ import { CardDialog } from "./CardDialog.tsx";
 import { BrowserCard, pendingBrowserHandoff } from "./BrowserCard.tsx";
 import type { Card, CardSnapshot, ChatMessage, ChatToolTrace, ChatTurnBlock, DiagnosticsReport, LiveStreamState } from "../types.ts";
 import { OpenUiSurface, type OpenUiReply } from "./OpenUiSurface.tsx";
-import { FleetOpenUiHost, isOpenUiProgram, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
+import { chatOpenUi, FleetOpenUiHost, looksLikeOpenUi } from "../../../src/ui/openIntelligentUi.tsx";
 import { CardHeading, CardRefreshNotice, DecisionCardSurface } from "./DecisionCardSurface.tsx";
 import { CopyButton, MarkdownProse } from "./MarkdownProse.tsx";
 import { Button, Chevron, Collapsible, IconButton, ShimmerText, SidebarOpenButton, StatusDot, WorkingSignal } from "./ui";
@@ -186,10 +186,11 @@ const deferImages = (raw: string) => raw.replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1
 
 function TurnContent({ blocks = [], text, live, state, patch, onSend, worker }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; text?: string; live?: boolean; onSend?: SubmitChat; worker?: boolean }) {
   const render = (raw: string, key: string | number, streaming = false, visual = false) => {
-    if (worker || (!visual && !(streaming ? looksLikeOpenUi(raw) : isOpenUiProgram(raw)))) return <MarkdownProse key={key} text={raw} streaming={streaming} provisional={live} />;
+    const code = worker ? undefined : streaming ? (looksLikeOpenUi(raw) ? raw : undefined) : chatOpenUi(raw) ?? (visual ? raw : undefined);
+    if (!code) return <MarkdownProse key={key} text={raw} streaming={streaming} provisional={live} />;
     const prefix = key === "tail" ? "" : `${key}/`;
     const scoped = prefix ? Object.fromEntries(Object.entries(state ?? {}).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v])) : state;
-    return <OpenUiSurface key={key} response={live ? deferImages(raw) : raw} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
+    return <OpenUiSurface key={key} response={live ? deferImages(code) : code} isStreaming={streaming} inert={live} uiState={scoped} onReply={sendOpenUiReply(onSend)} onStateChange={(next) => patch?.(prefix ? Object.fromEntries(Object.entries(next).map(([k, v]) => [prefix + k, v])) : next)} />;
   };
   return <div className="space-y-3">
     {blocks.map((b, i) => b.type === "visual" ? b.payload.openui ? render(b.payload.openui, b.partId, false, true) : <MarkdownProse key={b.partId} text={b.fallbackText} provisional={live} />

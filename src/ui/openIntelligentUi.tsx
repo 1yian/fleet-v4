@@ -135,6 +135,24 @@ export const looksLikeOpenUi = (text: string) => /^\s*(?:root|\$\w+)\s*=/u.test(
 export const openUiDeclaredState = (code: string): Record<string, unknown> => parseOpenUi(code).stateDeclarations ?? {};
 export const markdownOpenUi = (text: string) => `root = Col([Markdown(${JSON.stringify(text)})])`;
 
+const repairChatQuotes = (code: string) => {
+  if (!/^\s*root\s*=\s*(?:Col\s*\(\s*\[|Markdown\s*\(|Text\s*\()/u.test(code)) return;
+  const repaired = code.replace(/(\b(?:Markdown|Text)\s*\(\s*")((?:\\.|[^\\])*?)("\s*\)(?=\s*(?:,|\]|$)))/gsu,
+    (_, start, body: string, end) => start + body.replace(/\\.|"/gsu, (part) => part === '"' ? '\\"' : part) + end);
+  if (repaired === code) return;
+  const structure = repaired.replace(/"(?:\\.|[^"\\])*"/gsu, "");
+  if (/^(?:root|Col|Markdown|Text|CardEmbed|[\s=()[\],\d])+$/u.test(structure) && isOpenUiProgram(repaired)) return repaired;
+};
+
+export function chatOpenUi(code: string): string | undefined {
+  if (!isOpenUiProgram(code)) return repairChatQuotes(code);
+  if (/^root = Col\(\[Markdown\("root\s*=/u.test(code)) {
+    const inner = openUiText(code);
+    if (markdownOpenUi(inner) === code && !isOpenUiProgram(inner)) return repairChatQuotes(inner) ?? code;
+  }
+  return code;
+}
+
 const SECRET_TYPES = ["SecretInput", "SecretLink"] as const;
 type SecretType = typeof SECRET_TYPES[number];
 const secretType = (value: unknown): value is SecretType => SECRET_TYPES.includes(value as SecretType);
