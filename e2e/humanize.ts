@@ -11,26 +11,31 @@ const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0 });
 try {
   const card = runtime.cards.create({ mate: "firstmate", title: "External drafts", body: "Draft only", state: "running", holder: "worker" });
   const worker = runtime.mintAxiToken({ role: "worker", cardId: card.id, mateId: card.mate, convId: "humanize", epoch: card.epoch });
-  const run = async (role: "mate" | "worker" | "cli", args: string[], stdin = "") => {
-    const cmd = role === "cli" ? [process.execPath, "src/cli.ts"] : [join(runtime.configStore.shimsDir, role, "fleet")];
+  const fork = runtime.mintAxiToken({ role: "fork", forkId: "fork-humanize", convId: "humanize-fork" });
+  const run = async (role: "mate" | "fork" | "worker" | "cli", args: string[], stdin = "") => {
+    const cmd = role === "cli" ? [process.execPath, "src/cli.ts"] : [join(runtime.configStore.shimsDir, role === "fork" ? "mate" : role, "fleet")];
+    const token = role === "worker" ? worker : role === "fork" ? fork : runtime.getOperatorToken();
     const proc = Bun.spawn([...cmd, ...args], {
-      env: { PATH: process.env.PATH, FLEET_HOME: home, FLEET_API_URL: `http://127.0.0.1:${server.port}`, FLEET_AXI_TOKEN: role === "worker" ? worker : runtime.getOperatorToken() },
+      env: { PATH: process.env.PATH, FLEET_HOME: home, FLEET_API_URL: `http://127.0.0.1:${server.port}`, FLEET_AXI_TOKEN: token },
       stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     return { stdout: stdout.trim(), stderr, code };
   };
-  const blank = await run("worker", ["humanize"], "  \n");
-  assert.equal(blank.code, 2);
-  assert.equal(blank.stdout, "");
-  assert.match(blank.stderr, /nonempty draft/);
+  for (const role of ["worker", "fork"] as const) {
+    const blank = await run(role, ["humanize"], "  \n");
+    assert.equal(blank.code, 2);
+    assert.equal(blank.stdout, "");
+    assert.match(blank.stderr, /nonempty draft/);
+  }
   assert.equal((await run("worker", ["models"])).code, 2);
-  for (const role of ["cli", "mate", "worker"] as const) {
+  assert.equal((await run("fork", ["models"])).code, 1);
+  for (const role of ["cli", "mate", "fork", "worker"] as const) {
     const result = await run(role, ["humanize", "--help"]);
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stdout, /usage: fleet humanize/);
   }
-  console.log("PASS: Fleet CLI, First Mate and worker support humanize. Invalid drafts produce no stdout.");
+  console.log("PASS: Fleet CLI, First Mate, interactive fork and worker support humanize. Invalid drafts produce no stdout.");
   if (process.argv.includes("--live")) {
     const oversize = await run("cli", ["humanize"], "draft ".repeat(10_000));
     assert.equal(oversize.code, 1);

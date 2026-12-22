@@ -58,7 +58,7 @@ bun run src/cli.ts lock --slots 2 -- <heavy command>
 
 ### External drafts
 
-First Mate and workers use `fleet humanize < draft.txt` or `fleet humanize 'draft'` for messages to people other than the captain. The [private English and Chinese rewriter](ops/humanizer/README.md) prints just the rewrite. Check it against the original for facts, wording and tone. This is prompt guidance, not a send hook. It never sends a message or replaces approval.
+First Mate, interactive session forks and workers use `fleet humanize < draft.txt` or `fleet humanize 'draft'` for messages to people other than the captain. The [private English and Chinese rewriter](ops/humanizer/README.md) prints just the rewrite. Check it against the original for facts, wording and tone. This is prompt guidance, not a send hook. It never sends a message or replaces approval.
 
 ### Card IDs
 

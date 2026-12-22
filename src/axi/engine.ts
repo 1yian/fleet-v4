@@ -597,7 +597,7 @@ async function runMateAxi(principal: Extract<AxiPrincipal, { readonly role: "mat
 }
 
 async function runForkAxi(principal: Extract<AxiPrincipal, { readonly role: "fork" }>, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} <status|card <id>|cards|skill> [flags]\ndescription: Read-only Fleet inspection inside an interactive session fork (${principal.forkId})`;
+  const bin = "fleet", [cmd, ...rest] = args, topHelp = `usage: ${bin} <status|card <id>|cards|skill|humanize> [flags]\ndescription: Read-only Fleet inspection and humanize inside an interactive session fork (${principal.forkId})`;
   if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") return ok(topHelp);
   if (cmd === "--version" || cmd === "-v" || cmd === "-V") return ok(FLEET_AXI_VERSION);
   if (cmd === "status") return handleStatus(backend, bin, rest);
@@ -608,11 +608,11 @@ async function runForkAxi(principal: Extract<AxiPrincipal, { readonly role: "for
     if (rest[0] && /^c-[a-z0-9]/u.test(cardKey(rest[0]))) return handleCardView(backend, bin, rest);
     return cmdErr("Interactive forks cannot mutate Fleet cards directly. Work directly in this session and let the captain finish or promote the fork.");
   }
-  return cmdErr(`Command '${cmd}' is restricted inside an interactive session fork. Only read-only inspection (status, cards, card <id>, skill) is available.`);
+  return cmdErr(`Command '${cmd}' is restricted inside an interactive session fork. Only read-only inspection (status, cards, card <id>, skill) and humanize are available.`);
 }
 
 export async function runAxi(principal: AxiPrincipal, backend: AxiBackend, args: readonly string[]): Promise<AxiResult> {
-  if (args[0] === "humanize" && (principal.role === "mate" || principal.role === "worker")) {
+  if (args[0] === "humanize" && principal.role !== "dreamer") {
     const p = parseCmd(args.slice(1), "fleet humanize [draft]", "Rewrite one quoted or piped external draft without sending. Check every fact before use.", {});
     if (!p.ok) return p.res;
     if (p.pos.length !== 1 || !p.pos[0]?.trim()) return usageErr("Pass one nonempty draft or pipe it on stdin.", p.help);
