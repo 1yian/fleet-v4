@@ -182,6 +182,7 @@ export class FleetRuntime {
   private dreamingBusy = false; private lastStaleSweepAt = Date.now(); private lastAttachmentCleanup = 0;
   private backgroundTicks = new Set<Promise<void>>();
   private nextPendingProjection = 0; private pollTimer: ReturnType<typeof setInterval> | null = null; private stopped = false; private draining = false;
+  private onRestartRequest?: () => void;
   private stopGrouping?: () => void; private placementLock: Promise<unknown> = Promise.resolve(); private readonly shutdown = new AbortController(); private startupSweep: Promise<void> = Promise.resolve(); private readonly restoredReview = new Map<string, string>(); private readonly activeTargets = new Map<string, ExecutionTarget>();
   private readonly convMapPath: string; private readonly hostId: string;
 
@@ -671,6 +672,7 @@ export class FleetRuntime {
       trigger: (op, id, spec) => op === "add" ? { trigger: this.cards.triggers.add(spec) } : op === "ls" ? { triggers: this.cards.triggers.list() } : this.cards.triggers.manage(id, op),
       getPulse: () => this.cards.getPulse(),
       reclaimBrowser: () => this.browser.reclaim(),
+      restartDaemon: () => this.requestGracefulRestart(),
       listCards: (filter) => this.cards.list(filter),
       getCardDetail: (cardId) => {
         const card = this.cards.get(cardId); if (!card) return null;
@@ -835,6 +837,16 @@ export class FleetRuntime {
         return "Notified First Mate via durable inbox.";
       },
     };
+  }
+
+  setRestartHandler(fn: () => void): void { this.onRestartRequest = fn; }
+
+  requestGracefulRestart(): ActionReply {
+    if (!this.onRestartRequest) return { status: "failed", message: "Fleet daemon restart is unavailable in this process." };
+    if (this.stopped || this.draining) return { status: "already_restarting", message: "Fleet restart is already scheduled. Finish your reply and wait for Fleet to reconnect." };
+    this.draining = true;
+    setTimeout(() => this.onRestartRequest?.(), 50);
+    return { status: "scheduled", message: "Scheduled graceful Fleet restart at quiet point. Finish your reply and tell the captain to refresh in 1-2 minutes; Fleet will restart cleanly once active turns and worker tools finish." };
   }
 
   async stopAtQuietPoint(timeoutMs = 600_000): Promise<void> {

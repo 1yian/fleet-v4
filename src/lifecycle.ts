@@ -55,6 +55,7 @@ export async function serveFleet(fleetHome: string, host: string, port: number, 
       if (waitForMate) await runtime?.stopAtQuietPoint(options.restartGraceMs); else await runtime?.stop();
       server?.stop(); runtime?.cards.close(); releaseLock(); process.exit(0);
     };
+    runtime.setRestartHandler(() => void shutdown(true));
     process.on("SIGINT", () => void shutdown(false)); process.on("SIGTERM", () => void shutdown(true)); process.on("exit", () => releaseLock());
     const instance = runtime;
     await instance.start(() => { server = startFleetHttpServer(instance, { host, port }); console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${fleetHome})`); });
