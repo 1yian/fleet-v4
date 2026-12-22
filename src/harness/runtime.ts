@@ -40,7 +40,8 @@ import {
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { DependencySlots } from "../runner/slots.ts";
-import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, transferBranch } from "../runner/worktree.ts";
+import { availableBytes, ensureReserve, GiB, pauseBytes, releaseReserve, storageFull, warnBytes } from "../system/storage.ts";
+import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, reclaimCleanWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
 import { parseSecretHttpUrl, type SecretStore } from "../security/secretStore.ts";
 import { cleanupAttachments, maxFileBytes, mimeTypeForFilename, resolveAttachments } from "../server/attachments.ts";
@@ -306,6 +307,7 @@ export class FleetRuntime {
     const managedPath = input.useDirectPath ? rawSource : this.configStore.managedRepoPath(id, host.id);
     const draft = RepoConfigSchema.parse({ id, name: input.name?.trim() || derivedName, source: rawSource, path: managedPath, hostId, pinMachine, cloneHostId: host.id, baseBranch: input.baseBranch?.trim() || insp?.baseBranch || "main", cowPaths: input.cowPaths?.length ? [...input.cowPaths] : insp?.suggestedCowPaths.length ? [...insp.suggestedCowPaths] : ["node_modules", ".venv", "target"], startupScript: input.startupScript ?? "" });
     if (input.useDirectPath) { const repo = this.configStore.upsertRepo(draft); await this.notifyConfig("repo", repo.id); return { repo, freshlyCloned: false, cloneOrigin: rawSource }; }
+    if (!host.sshTarget && this.sampleDisk()) throw Error("Low disk space: local clones are paused until 20 GiB is free.");
     const cloned = await ensureManagedClone({ repo: draft, host, managedPath });
     if (!cloned.ok) throw new Error(`Could not clone ${rawSource} into Fleet on ${host.id}: ${cloned.error}`);
     await prepareProjectReview(host, cloned.managedPath);
@@ -422,6 +424,8 @@ export class FleetRuntime {
   }
 
   async start(beforeResume?: () => void, claims: "automatic" | "manual" = "automatic"): Promise<void> {
+    this.diskLevel = this.cards.diskState();
+    this.sampleDisk();
     this.chatLog.migrateFirstMate();
     for (const card of this.cards.list({ mate: "firstmate", state: "held", holder: "captain" })) {
       if (card.cardUi?.browserHandoff) this.surfaceBrowserHandoff(card.id);
@@ -1056,7 +1060,10 @@ export class FleetRuntime {
   private async provisionForkWorktree(fork: Pick<SessionFork, "id" | "title">, canonical: RepoConfig) {
     const home = this.homeHost(canonical);
     const preferred = canonical.hostId ? this.configStore.get().hosts.find((h) => h.id === canonical.hostId && h.enabled) : undefined;
-    const host = preferred ?? (home.enabled ? home : this.configStore.getLocalHost());
+    const paused = this.sampleDisk();
+    const chosen = preferred ?? (home.enabled ? home : this.configStore.getLocalHost());
+    const host = paused && !chosen.sshTarget ? this.configStore.get().hosts.find(h => h.enabled && h.sshTarget && allowsWorker(canonical, h.id)) : chosen;
+    if (!host) throw Error("Low disk space: local fork worktrees are paused until 20 GiB is free.");
     const repo = this.configStore.executionRepo(canonical, host.id);
     const managed = this.configStore.isManagedRepo(canonical);
     if (home.sshTarget && managed) await protectManagedCheckout(home, canonical.path);
@@ -2517,7 +2524,7 @@ export class FleetRuntime {
   reapExpiredLeases(now = Date.now()): number {
     let reaped = 0;
     for (const c of this.cards.listExpiredRunning(now)) {
-      if (this.recovering.has(c.id)) continue;
+      if (this.recovering.has(c.id) || this.failedRenewals.has(c.id)) continue;
       reaped++; void this.activeWorkerAborts.get(c.id)?.();
       this.reapWorker(c);
     }
@@ -2622,6 +2629,8 @@ export class FleetRuntime {
   private async tick(): Promise<void> {
     this.cleanOldAttachments();
     if (this.stopped) return;
+    if (Date.now() >= this.nextDiskSample) this.sampleDisk();
+    for (const [id, leaseMs] of this.failedRenewals) this.workerLeaseRenewers.get(id)?.(leaseMs, true);
     this.cards.presence.checkIdle();
     for (const [id, abort] of this.activeWorkerAborts) if (this.cards.get(id)?.state !== "running") void abort();
     this.reapExpiredLeases();
@@ -2676,10 +2685,67 @@ export class FleetRuntime {
     this.scheduleWorkers();
   }
 
+  private nextDiskSample = 0;
+  private nextReclaim = 0;
+  private diskLevel: ReturnType<CardStore["diskState"]> = "normal";
+  private diskBytes = 0;
+  private fullUntil = 0;
+  private readonly failedRenewals = new Map<string, number>();
+  availableDiskBytes = () => availableBytes(this.configStore.fleetHome);
+
+  private sampleDisk() {
+    const home = this.configStore.fleetHome, now = Date.now(), bytes = this.diskBytes = this.availableDiskBytes();
+    this.nextDiskSample = now + 30_000;
+    const level = now < this.fullUntil || bytes < pauseBytes || (this.diskLevel === "paused" && bytes < warnBytes) ? "paused" : bytes < warnBytes ? "warning" : "normal";
+    this.slots.lowSpace = level !== "normal";
+    if (level !== this.diskLevel) {
+      const action = now < this.fullUntil ? "Storage write failed. Paused local starts pending a fresh space check." : level === "paused" ? "Local worker starts paused until 20 GiB is available. Eligible remote workers can still run." : level === "warning" ? "Below 20 GiB. Reclaiming disposable Fleet data." : "Local work can resume.";
+      const note = `${this.hostId}: ${(bytes / GiB).toFixed(1)} GiB free. ${action}`;
+      console.warn(new Date().toISOString(), note);
+      try { this.cards.recordDiskState(level, bytes, note); }
+      catch (error) {
+        if (!storageFull(error)) throw error;
+        this.schedulerError(error);
+        this.cards.recordDiskState(level, bytes, note);
+      }
+      this.diskLevel = level;
+    }
+    if (level !== "normal" && now >= this.nextReclaim) {
+      this.nextReclaim = now + 15 * 60_000;
+      const job = this.reclaimDisk(bytes).catch(error => this.schedulerError(error)).finally(() => this.backgroundTicks.delete(job));
+      this.backgroundTicks.add(job);
+    }
+    if (level === "normal") {
+      try { ensureReserve(home); } catch (error) { this.schedulerError(error); return true; }
+    }
+    return level === "paused";
+  }
+
+  private async reclaimDisk(before: number) {
+    await this.slots.reclaim();
+    const cutoff = Date.now() - 7 * 86400_000, host = this.configStore.getLocalHost();
+    let removed = 0;
+    for (const card of this.cards.list()) {
+      if (this.stopped || !this.slots.lowSpace) break;
+      if ((card.state !== "done" && card.state !== "canceled") || card.updatedAt >= cutoff || card.host !== host.id || !card.project || !card.worktreePath || card.forkMeta) continue;
+      const repo = this.configStore.getRepo(card.project);
+      if (!repo || !this.configStore.isManagedRepo(repo)) continue;
+      const checkout = this.configStore.executionRepo(repo, host.id).path;
+      const unused = () => !this.stopped && this.slots.lowSpace && !this.activeWorkers.has(card.id) && !this.recovering.has(card.id) && this.configStore.getRepo(repo.id) === repo && this.cards.get(card.id)?.updatedAt === card.updatedAt && !this.cards.listForks().some(f => f.worktreePath === card.worktreePath) && !this.cards.list().some(c => c.id !== card.id && c.worktreePath === card.worktreePath);
+      if (await reclaimCleanWorktree(host, checkout, this.configStore.workspacesDir, card, unused).catch(() => false)) removed++;
+    }
+    console.warn(new Date().toISOString(), "Fleet storage sweep", { before, after: this.availableDiskBytes(), worktreesRemoved: removed });
+  }
+
   private lastTick = 0;
   private lastDrain = 0;
   private lastDrainError?: string;
   private schedulerError(error: unknown) {
+    if (storageFull(error)) {
+      this.fullUntil = Date.now() + 30_000;
+      this.nextDiskSample = 0;
+      if (releaseReserve(this.configStore.fleetHome)) console.error(new Date().toISOString(), "Storage full: released Fleet emergency reserve");
+    }
     this.lastDrainError = this.scrub(String(error)).slice(0, 300);
     this.bus.publish("worker.error", { reason: this.lastDrainError });
   }
@@ -2687,7 +2753,7 @@ export class FleetRuntime {
   readiness() {
     const cutoff = Date.now() - Math.max(15_000, 3 * this.pollIntervalMs);
     const phase = this.stopped || this.draining ? "draining" : !this.pollTimer ? "starting" : !this.automaticClaims ? "manual" : this.lastTick < cutoff || this.lastDrain < cutoff ? "stalled" : "ready";
-    return { ok: phase === "ready", phase, pid: process.pid, lastTick: this.lastTick, lastDrain: this.lastDrain, recovering: [...this.recovering.keys()], lastError: this.lastDrainError };
+    return { ok: phase === "ready", phase, pid: process.pid, lastTick: this.lastTick, lastDrain: this.lastDrain, recovering: [...this.recovering.keys()], lastError: this.lastDrainError, storage: { level: this.diskLevel, availableBytes: this.diskBytes, failedRenewals: this.failedRenewals.size } };
   }
 
   private automaticClaims = false;
@@ -2704,7 +2770,7 @@ export class FleetRuntime {
         this.cards.wakeStuckQueue(card => {
           const repo = card.project && this.configStore.getRepo(card.project), host = card.host ?? (repo && repo.pinMachine ? repo.hostId : null);
           const { remaining, slots } = this.workerCapacity();
-          const reason = this.recovering.has(card.id) ? "worker recovery pending" : this.placementRetries.has(card.id) ? "placement retry pending" : remaining <= 0 || (host && slots.get(host) === 0) ? "no free capacity" : "no eligible machine accepted the card";
+          const reason = this.diskLevel === "paused" && (!host || host === this.hostId) ? "local starts paused for low disk space" : this.recovering.has(card.id) ? "worker recovery pending" : this.placementRetries.has(card.id) ? "placement retry pending" : remaining <= 0 || (host && slots.get(host) === 0) ? "no free capacity" : "no eligible machine accepted the card";
           return `Host: ${host ?? "unassigned"}; ${reason}.${this.lastDrainError ? ` Last scheduler error: ${this.lastDrainError}` : ""}`;
         });
       } catch (error) { this.schedulerError(error); }
@@ -2726,7 +2792,7 @@ export class FleetRuntime {
   }
 
   private workerCapacity() {
-    const slots = new Map(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => [h.id, h.maxConcurrentWorkers]));
+    const slots = new Map(this.configStore.get().hosts.filter((h) => h.enabled).map((h) => [h.id, !h.sshTarget && this.diskLevel === "paused" ? 0 : h.maxConcurrentWorkers]));
     let unplaced = 0;
     for (const { host } of this.occupiedSlots().values()) {
       if (!host) unplaced++;
@@ -2736,8 +2802,13 @@ export class FleetRuntime {
   }
 
   private drainWorkers() {
+    if (this.failedRenewals.size) return;
     const { slots, remaining } = this.workerCapacity();
     const now = Date.now(), skip = [...this.activeWorkers.keys(), ...this.recovering.keys()];
+    if (this.diskLevel === "paused") for (const card of this.cards.list({ state: "queued" })) {
+      const repo = card.project && this.configStore.getRepo(card.project);
+      if (repo && repo.pinMachine && repo.hostId === this.hostId) skip.push(card.id);
+    }
     for (const [id, until] of this.placementRetries) {
       if (until > now) skip.push(id);
       else this.placementRetries.delete(id);
@@ -3010,7 +3081,7 @@ export class FleetRuntime {
   runWorkerCard = (card: Card, resumeMessage?: string, pendingId?: SubmissionId, restored = false): Promise<void> => {
     const active = this.activeWorkers.get(card.id);
     if (active) return active;
-    const promise = this.driveWorker(card, resumeMessage, pendingId, restored).finally(async () => {
+    const promise = this.driveWorker(card, resumeMessage, pendingId, restored).catch(error => this.schedulerError(error)).finally(async () => {
       try {
         if (this.deferredCleanup.has(card.id)) {
           const latest = this.cards.get(card.id);
@@ -3117,7 +3188,7 @@ export class FleetRuntime {
   }
 
   private async readyHosts(repo: RepoConfig) {
-    const checks = await Promise.all(this.configStore.get().hosts.filter(h => h.enabled && allowsWorker(repo, h.id)).map(async host => {
+    const checks = await Promise.all(this.configStore.get().hosts.filter(h => h.enabled && (h.sshTarget || this.diskLevel !== "paused") && allowsWorker(repo, h.id)).map(async host => {
       const key = this.reviewKey(repo, host);
       const ready = await prepareHostForProject(this.configStore, repo, host, () => this.liveReviewKey(repo.id, host.id) === key).then(() => true, () => false);
       return ready ? [host.id, { key, probe: await probeHost(host) }] as const : null;
@@ -3135,7 +3206,7 @@ export class FleetRuntime {
       return !this.stopped && current?.state === card.state && current.epoch === card.epoch && current.host === initial.host && current.worktreePath === initial.worktreePath && host?.enabled && (restored || hasSlot(host)) ? { card: current, target: bound } : null;
     }
     const ready = await this.readyHosts(repo);
-    const stillReady = (h: HostConfig) => h.enabled && ready.get(h.id)?.key === this.liveReviewKey(repo.id, h.id);
+    const stillReady = (h: HostConfig) => h.enabled && (h.sshTarget || this.diskLevel !== "paused") && ready.get(h.id)?.key === this.liveReviewKey(repo.id, h.id);
     const expired: HostConfig[] = [];
     const place = (refresh: boolean) => {
       const run = this.placementLock.then(async () => {
@@ -3180,7 +3251,20 @@ export class FleetRuntime {
   private async driveWorker(card: Card, resumeMessage: string | undefined, pendingId: SubmissionId | undefined, restored: boolean): Promise<void> {
     let workspace: Card | null = null, checkpointTarget: ExecutionTarget | null = null, invalidate: (() => void) | undefined;
     let lastRenewAt = 0, watch: Awaited<ReturnType<Conversation["watch"]>> | undefined, workerConvKey: string | undefined, stopMonitor: (() => void) | undefined;
-    const renew = (leaseMs: number, immediate = false) => { const now = Date.now(); if (this.stopped || (!immediate && now - lastRenewAt < Math.min(5_000, Math.floor(leaseMs / 3)))) return; lastRenewAt = now; this.cards.renewLease(card.id, leaseMs); };
+    const renew = (leaseMs: number, immediate = false) => {
+      const now = Date.now();
+      if (this.stopped || (!immediate && now - lastRenewAt < Math.min(5_000, Math.floor(leaseMs / 3)))) return;
+      lastRenewAt = now;
+      try {
+        try { this.cards.renewLease(card.id, leaseMs, card.epoch); }
+        catch (error) {
+          if (!storageFull(error)) throw error;
+          this.schedulerError(error);
+          this.cards.renewLease(card.id, leaseMs, card.epoch);
+        }
+        this.failedRenewals.delete(card.id);
+      } catch (error) { this.failedRenewals.set(card.id, leaseMs); this.schedulerError(error); }
+    };
     this.workerLeaseRenewers.set(card.id, renew); renew(WORKER_ACTIVE_LEASE_MS, true);
     this.workerCheckpoints.set(card.id, () => {
       const view = watch?.value, last = view && (generationSnapshot(view).partialText || [...view.entries].reverse().map((e) => (AssistantEntry.is(e) ? extractBlocks(e.model?.[0]?.content, "text") : "")).find(Boolean));
@@ -3193,7 +3277,8 @@ export class FleetRuntime {
         this.cards.hold(card.id, card.mate, { reason: `Worktree is on ${card.host}, but ${canonical.id} is pinned to ${canonical.hostId}. Restore the original placement or start a new card.`, by: "system:runner" });
         return;
       }
-      const placement = await this.placeWorker(card, canonical, restored);
+      const paused = this.sampleDisk();
+      const placement = paused && !restored && card.worktreePath && card.host === this.hostId ? null : await this.placeWorker(card, canonical, restored);
       if (!placement) {
         const live = this.cards.get(card.id);
         if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) {
@@ -3213,6 +3298,7 @@ export class FleetRuntime {
       checkpointTarget = target; this.activeTargets.set(card.id, target);
       const requeue = () => { const live = this.cards.get(card.id); if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) { this.placementRetries.set(card.id, Date.now() + 15_000); this.cards.queue(card.id, { placementRetry: true }); } };
       if (this.targetStale(checkpointTarget)) { requeue(); return; }
+      if (!restored && !host.sshTarget && this.sampleDisk()) { requeue(); return; }
       const managed = this.configStore.isManagedRepo(canonical);
       if (home.sshTarget && managed) await protectManagedCheckout(home, canonical.path);
       if (host.id !== home.id) await initializeReplica({ host, path: repo.path }, { host: home, path: canonical.path });
@@ -3502,6 +3588,7 @@ export class FleetRuntime {
       }
     } catch (err) {
       if (this.stopped) return;
+      if (storageFull(err)) this.schedulerError(err);
       const liveCard = this.cards.get(card.id);
       if (liveCard?.state === "running" && liveCard.epoch === card.epoch) {
         const reason = `Worker error: ${this.scrub(err instanceof Error ? err.message : String(err))} (attempt ${card.attempts}/${MAX_WORKER_ATTEMPTS})`;
@@ -3517,6 +3604,7 @@ export class FleetRuntime {
       if (workerConvKey) { await this.shellJobs.killConversation(workerConvKey).catch(() => {}); this.activeTurnTools.delete(workerConvKey); this.revokeConvAxiToken(workerConvKey); this.cardSessions.delete(workerConvKey); this.conversationMeta.delete(workerConvKey); this.terminateConvs.delete(workerConvKey); }
       await watch?.stop().catch(() => {});
       this.inFlightWorkerTools.delete(card.id);
+      this.failedRenewals.delete(card.id);
       this.workerLeaseRenewers.delete(card.id); this.activeWorkerAborts.delete(card.id); this.workerCheckpoints.delete(card.id);
     }
   }

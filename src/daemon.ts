@@ -1,5 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
+import { releaseReserve, storageFull } from "./system/storage.ts";
 import { dirname, join, resolve } from "node:path";
 
 const DAEMON_LABEL = "dev.fleet.v4", SYSTEMD_SERVICE = "fleet-v4.service";
@@ -30,9 +31,12 @@ export function acquireInstanceLock(fh: string, info: { readonly host: string; r
   for (let i = 0; i < 3; i++) {
     try {
       const fd = openSync(p, "wx", 0o600);
-      try { writeSync(fd, `${JSON.stringify({ pid: process.pid, ...info, startedAt: Date.now() })}\n`); } finally { closeSync(fd); }
+      try { writeSync(fd, `${JSON.stringify({ pid: process.pid, ...info, startedAt: Date.now() })}\n`); }
+      catch (error) { unlinkSync(p); throw error; }
+      finally { closeSync(fd); }
       return () => { if (readInstanceLock(fh)?.pid === process.pid) try { unlinkSync(p); } catch {} };
     } catch (err) {
+      if (storageFull(err) && releaseReserve(fh)) continue;
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       const ex = readInstanceLock(fh);
       if (ex && isPidAlive(ex.pid)) throw new Error(`Fleet is already running for ${fh} (pid ${ex.pid}, http://${ex.host}:${ex.port}). Stop it first or run 'fleet daemon restart'.`);

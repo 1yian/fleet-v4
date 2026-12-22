@@ -244,6 +244,15 @@ export class CardStore {
     this.emit(type, cardId, payload, { mate, note, coalesceKind: coalesce && !cardId ? type : undefined, terminal: opts?.terminal ?? false });
   }
 
+  diskState() {
+    const row = this.db.query("SELECT payload_json FROM events WHERE type = 'storage.pressure' ORDER BY seq DESC LIMIT 1").get() as { payload_json: string } | null;
+    return row ? JSON.parse(row.payload_json).level as "normal" | "warning" | "paused" : "normal";
+  }
+
+  recordDiskState(level: "normal" | "warning" | "paused", bytes: number, note: string) {
+    this.db.transaction(() => this.enqueueSystemWake("firstmate", "storage.pressure", note, { level, bytes }, { terminal: true }))();
+  }
+
   pendingWake(coalesceMs = 0) {
     const row = this.db.query(`SELECT MIN(e.created_at + MAX(?, m.afk_delay * ?)) AS due, MAX(m.batch IS NOT NULL) AS claimed
       FROM mate_inbox m JOIN events e ON e.seq = m.seq WHERE (m.quiet = 0 AND m.retry_at <= ?) OR m.batch IS NOT NULL`)
@@ -786,7 +795,7 @@ export class CardStore {
     return new Map(rows.map(slot => [slot.id, slot]));
   }
 
-  renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'running'").run(Date.now() + leaseMs, Date.now(), id).changes > 0;
+  renewLease = (id: string, leaseMs = WORKER_ACTIVE_LEASE_MS, epoch?: number) => this.db.query("UPDATE cards SET lease_until = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? AND state = 'running' AND epoch = COALESCE(?, epoch)").run(Date.now() + leaseMs, Date.now(), id, epoch ?? null).changes > 0;
   listExpiredRunning = (now = Date.now()): Card[] => (this.db.query(`${CARD_SELECT} WHERE c.state = 'running' AND c.lease_until IS NOT NULL AND c.lease_until <= ?`).all(now) as Row[]).map((r) => this.mapCard(r));
 
   suspendWorker(id: string, epoch: number, summary?: string) {

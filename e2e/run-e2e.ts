@@ -246,7 +246,13 @@ async function verifyFluidPlacement() {
     assert(runtime.cards.listEntries(strict.id).some(e => e.text === "Remote path checks passed"), "SSH worktree must support nested writes and edits but not writes through symlinks into skills");
     runtime.cards.cancelCard(strict.id, "done", "captain");
     await pin(local.id, false);
-    console.log("PASS: Strict machine placement waits for an offline target and runs only on the pinned SSH peer.");
+    const readDisk = runtime.availableDiskBytes;
+    runtime.availableDiskBytes = () => 9 * 1024 ** 3;
+    const overflow = await runPlaced("Avoid a full local machine");
+    assert(overflow.host === "peer" && overflow.state === "held", "Disk pressure must route unpinned work away from local");
+    runtime.cards.cancelCard(overflow.id, "done", "captain");
+    runtime.availableDiskBytes = readDisk;
+    console.log("PASS: Strict machine placement waits for an offline target, uses its pinned SSH peer and routes around a full local machine.");
     const blocker = runtime.cards.create({ mate: "firstmate", project: repo.id, title: "Busy local", body: "Busy local", host: local.id, state: "running" });
     nextPlacement = "peer";
     const child = await runPlaced("Child work", { branchFrom: parent.id });
@@ -254,7 +260,7 @@ async function verifyFluidPlacement() {
     const gatePath = fixture.git(child.worktreePath!, "remote", "get-url", "--push", "no-mistakes");
     const childHead = fixture.git(child.worktreePath!, "rev-parse", "HEAD");
     assert(gatePath.startsWith(join(remote, "review-fixture") + "/") && childHead !== parentHead && fixture.git(gatePath, "rev-parse", child.branchName!) === childHead && fixture.git(gatePath, "show", `${childHead}:done.txt`) === child.branchName, "Remote worker did not send its committed implementation to review on its own machine");
-    assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === `${strict.worktreePath}\n${child.worktreePath}`, "Review did not run in both SSH worktrees");
+    assert(readFileSync(join(gatePath, "runs"), "utf8").trim() === `${strict.worktreePath}\n${overflow.worktreePath}\n${child.worktreePath}`, "Review did not run in all three SSH worktrees");
     fixture.git(child.worktreePath!, "update-ref", "refs/remotes/no-mistakes/keep", childHead); fixture.git(child.worktreePath!, "config", "remote.no-mistakes.tagOpt", "--no-tags");
     fixture.git(child.worktreePath!, "remote", "set-url", "no-mistakes", "ssh://other.invalid/old-gate");
     renameSync(join(gatePath, "registered"), join(gatePath, "lost-registration"));

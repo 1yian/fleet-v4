@@ -1,6 +1,6 @@
 import { lstatSync, renameSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { clone } from "./dependencies.ts";
 
 async function inputs(root: string) {
@@ -41,6 +41,7 @@ type Slot = { readonly path: string; root?: string; ready?: { version: string };
 
 export class DependencySlots {
   private readonly slots: Slot[];
+  lowSpace = false;
 
   constructor(home: string) {
     this.slots = [0, 1].map(i => ({ path: join(home, "dependency-slots", String(i)) }));
@@ -66,7 +67,7 @@ export class DependencySlots {
 
   private refill(root: string, version: string) {
     const slot = this.slots.find(s => s.root === root) ?? this.slots.find(s => !s.filling);
-    if (!slot || slot.filling || (slot.root === root && slot.ready)) return;
+    if (this.lowSpace || !slot || slot.filling || (slot.root === root && slot.ready)) return;
     this.slots.splice(this.slots.indexOf(slot), 1);
     this.slots.push(slot);
     slot.root = root;
@@ -83,6 +84,20 @@ export class DependencySlots {
     await writeFile(stamp, "");
     if (!await clone(join(root, "node_modules"), join(path, "node_modules"))) return false;
     return (await sourceKey(root))?.version === version && await unchanged(root, stamp);
+  }
+
+  async reclaim() {
+    for (const slot of this.slots) {
+      if (slot.filling || !this.lowSpace) continue;
+      slot.ready = undefined;
+      slot.filling = (async () => {
+        if (!(await lstat(dirname(slot.path))).isDirectory() || !(await lstat(slot.path)).isDirectory()) return;
+        if ((await readdir(slot.path)).sort().join("\n") !== "node_modules\nstamp") return;
+        if (!(await lstat(join(slot.path, "stamp"))).isFile() || !(await lstat(join(slot.path, "node_modules"))).isDirectory()) return;
+        await rm(slot.path, { recursive: true });
+      })().catch(() => {}).finally(() => { slot.filling = undefined; });
+      await slot.filling;
+    }
   }
 
   async drain() { await Promise.all(this.slots.map(s => s.filling)); }
