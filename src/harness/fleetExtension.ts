@@ -110,6 +110,7 @@ export interface ConversationMeta {
 export interface FleetHarnessCallbacks {
   readonly getMeta: (id: string) => ConversationMeta | undefined;
   readonly worktreeHost: (meta: ConversationMeta) => HostConfig;
+  readonly waitForBinding: (id: string, signal?: AbortSignal) => Promise<void>;
   readonly getEcosystemSnapshot: () => string;
   readonly getMateSnapshot?: (mateId: string) => string;
   readonly consumeRefreshSection?: (id: string, key: "ecosystem" | "history") => boolean;
@@ -217,12 +218,13 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
     sections: [
       preserveSection("openui", (i) => metaOf(i)?.role === "mate" ? mateOpenUiPrompt : undefined, { tag: false }),
       preserveSection("preamble", () => PI_PREAMBLE, { tag: false }),
-      preserveSection("tools", (i) => ROLE_TOOLS[metaOf(i)?.role ?? "mate"]),
+      preserveSection("tools", (i) => { const m = metaOf(i); return m && ROLE_TOOLS[m.role]; }),
       preserveSection("rules", (i) => (metaOf(i)?.role === "dreamer" ? READONLY_RULES : FULL_RULES)),
       preserveSection("cwd", (i) => (metaOf(i)?.worktreePath ?? homedir()).replaceAll("\\", "/")),
       preserveSection("role", (i) => {
         const m = metaOf(i);
-        if (!m || m.role === "mate") return opts.matePrompt;
+        if (!m) return undefined;
+        if (m.role === "mate") return opts.matePrompt;
         if (m.role === "dreamer") return opts.dreamerPrompt;
         if (m.role === "fork") return opts.forkPrompt.replaceAll("$FLEET_WORKTREE", m.worktreePath ?? "").replaceAll("$FLEET_BRANCH", m.branchName ?? "");
         return workerInstructions(opts.workerPrompt, m);
@@ -267,8 +269,11 @@ export function createPiBaseExtension(opts: { readonly router?: ModelRouter; rea
       ),
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {
-          const k = String(api.conversationId), meta = callbacks.getMeta(k);
-          if (meta?.role === "worker" && callbacks.isDraining?.()) return { block: "Fleet is restarting cleanly; deferred until restart completes." };
+          const k = String(api.conversationId);
+          await callbacks.waitForBinding(k, context.abortSignal);
+          const meta = callbacks.getMeta(k);
+          if (!meta) return { block: "Blocked: conversation is not bound." };
+          if (meta.role === "worker" && callbacks.isDraining?.()) return { block: "Fleet is restarting cleanly; deferred until restart completes." };
           if (meta?.role === "dreamer" && (call.name === "write" || call.name === "edit")) return { block: "Blocked: read-only session cannot edit or write files." };
           if (meta?.fork && call.name === "yield") return { block: "Blocked: yield() is only for First Mate background wakes. Respond directly to the captain or call fleet-worker report." };
           if (meta?.fork && !ALLOWED_FORK_TOOLS.has(call.name)) {

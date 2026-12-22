@@ -364,7 +364,11 @@ async function verifyFluidPlacement() {
       },
     });
     gateHits = 0;
+    const queued = Promise.withResolvers<void>();
+    const unsubscribe = restarted.bus.subscribe(e => { if (e.type === "card.queued" && e.data.cardId === child.id) queued.resolve(); });
     await restarted.start(undefined, "manual");
+    await queued.promise;
+    unsubscribe();
     assert(restarted.getChatHistory("firstmate")[0]?.text === oldMessage.text, "A leftover legacy path must not displace the durable transcript");
     await Bun.sleep(150);
     const offlineRestarted = restarted.cards.get(child.id)!;
