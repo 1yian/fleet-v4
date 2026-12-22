@@ -1050,18 +1050,19 @@ export class CardStore {
     })();
   }
 
-  handBackBrowser(id: string, visibleTab: string) {
+  handBackBrowser(id: string, visibleTab: string, by: "captain" | "firstmate" = "captain") {
     this.db.transaction(() => {
       const task = this.get(id);
       if (!task?.cardUi?.browserHandoff || task.state !== "held" || task.holder !== "captain") throw Error("Browser handoff is no longer pending.");
-      const wake = `The captain handed back the browser (${cardLabel(id)}: ${task.body}). Use switch_tab(${JSON.stringify(visibleTab)}, activate=True) to resume on the tab the captain left visible. Check the page and resume the task.`;
+      const action = by === "captain" ? "The captain handed back" : "First Mate reclaimed";
+      const wake = `${action} the browser (${cardLabel(id)}: ${task.body}). Use switch_tab(${JSON.stringify(visibleTab)}, activate=True) to resume on the tab the captain left visible. Check the page and resume the task.`;
       const worker = this.browserHandoffOwner(task);
       if ((task.cardUi.browserWorkerId && !worker) || (worker && (worker.state !== "waiting" || !worker.needs.includes(id)))) throw Error("Worker is no longer waiting for the browser.");
       const result = worker ? `Browser handed back to card ${cardLabel(worker.id)}.` : "Browser handed back to First Mate.";
       this.patchCard(id, { card_ui_json: JSON.stringify({ ...task.cardUi, browserHandoff: "returned" }) });
-      this.completeCard(id, result, "captain");
+      this.completeCard(id, result, by);
       if (worker) this.addEntry(worker.id, { by: "system:browser", kind: "status", text: wake, meta: { epoch: worker.epoch + 1 } });
-      else this.enqueueSystemWake("firstmate", "browser.done", wake, { handoffId: id }, { terminal: true, coalesce: false });
+      else if (by === "captain") this.enqueueSystemWake("firstmate", "browser.done", wake, { handoffId: id }, { terminal: true, coalesce: false });
     })();
   }
 

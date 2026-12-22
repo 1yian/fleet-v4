@@ -19,4 +19,6 @@ curl -fsS "$FLEET_API_URL/api/browser/handoff" -H "Authorization: Bearer $FLEET_
 
 The request does not transfer control. You can keep driving until the captain chooses **Take over browser**. If the captain helps in chat instead, finish the step and run `fleet card close <cardId> --result "Resolved in chat"` on the Browser card. For a worker's request, close the Browser card to let that worker continue, not the worker's own card.
 
-While the captain has control, stop driving. Do not close the card, poll or bypass the lock. On the **Done (hand back)** wake, use `switch_tab` with the returned visible target. The captain may have switched tabs. Check the page before resuming the original task.
+While the captain has control, stop driving. If the captain asks you in chat to take Chrome back or the takeover is clearly stale, run `fleet browser reclaim` instead of asking them to click **Done (hand back)**. It ends the takeover, completes its Browser card and resumes the requesting worker, if any. Cancel a Browser card only to abandon the request: this releases control but holds the worker for review. Otherwise wait for handback. Do not poll or bypass the lock.
+
+On handback or reclaim of your own request, use `switch_tab` with the returned visible target. The captain may have switched tabs. Check the page before resuming the original task.
