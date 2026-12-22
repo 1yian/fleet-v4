@@ -17,6 +17,14 @@ Passing `project` to `POST /api/accounts/login` binds a new OAuth account to tha
 
 Only browser-facing prompts (a verification URL and, for device flows, the provider's **user** code) are projected. The device grant, pasted code, exchanged credentials, upstream error bodies and raw auth events are not returned. A new sign-in cancels the previous in-memory prompt; leaving the panel cancels it, and unfinished prompts time out after 15 minutes. Fleet never proxies OAuth tokens to the browser.
 
+## DriveCentric Grok Build
+
+Grok Build uses the Cursor Agents SDK, separate from xAI Grok. Pin the `drivecentric` project to the enabled `drivecentric-vm` SSH machine. The VM needs Bun, access to the npm registry for the pinned SDK on first use, and connectivity to Cursor and Fleet. The Fleet server needs Cursor connectivity for sign-in and the model catalog.
+
+In **Settings → Models → DriveCentric**, connect Grok Build and open the Cursor sign-in link with the DriveCentric account. Keep Settings open until connected. Choose a team model and variant independently for Quick, Standard, Deep or Visual. **Use global route** restores the usual chain for that tier. Disconnect removes the private key and all overrides. Reconnect refreshes an expiring key and keeps selections; models no longer offered by the team must be changed or reset.
+
+Fleet stores the expiring key in its DriveCentric account only, not in Pi or the SDK login store. It checks the active card, machine and team selection before sending the key over SSH stdin to the local SDK process. The SDK runs tools in the card worktree with the VM user's permissions and stores its own local conversation checkpoints there on the VM. Stopping a worker cancels its run. Resuming under the same account, conversation and worktree reopens that agent. Chat, reviews, background tasks, other projects and the global retry pool cannot select this account.
+
 ## Proof and live checklist
 
 Earlier Chrome verification used a temporary loopback Fleet server and a scripted OAuth upstream. It recorded HTTP statuses for account edits and login start/poll/cancel, and confirmed from a second origin that the list was readable without the device code while login POST and poll returned 403 without a CORS grant. See the captured [account list](../e2e/screenshots/accounts.png) and [device step](../e2e/screenshots/accounts-device.png).

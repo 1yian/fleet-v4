@@ -7,6 +7,7 @@ import { DiscordSettings } from "./DiscordSettings.tsx";
 import { SourcesView } from "./SourcesView.tsx";
 import { VoiceSettings } from "./VoiceSettings.tsx";
 import { RoutingView } from "./RoutingView.tsx";
+import { DriveCentricModels } from "./DriveCentricModels.tsx";
 import { InstructionsSection } from "./WorkspaceViews.tsx";
 import { Badge, Button, Input, PageFrame, SegmentedControl, Select, SettingRow, SettingSection, StatusDot, Textarea, errorMessage } from "./ui";
 
@@ -212,6 +213,15 @@ function MemorySection({ charterRevision }: Props) {
 }
 
 function ModelsSafetySection({ data }: { data: BootstrapPayload }) {
+  const [scope, setScope] = useState<"global" | "drivecentric">("global");
+  if (!data.config.repos.some(repo => repo.id === "drivecentric")) return <GlobalModels data={data} />;
+  return <div className="space-y-6">
+    <SegmentedControl ariaLabel="Model scope" value={scope} onChange={setScope} options={[{ value: "global", label: "Global" }, { value: "drivecentric", label: "DriveCentric" }]} />
+    {scope === "drivecentric" ? <DriveCentricModels /> : <GlobalModels data={data} />}
+  </div>;
+}
+
+function GlobalModels({ data }: { data: BootstrapPayload }) {
   const [accounts, setAccounts] = useState<AccountStatus[] | null>();
   useEffect(() => {
     let active = true;
