@@ -1154,15 +1154,16 @@ async function run(webBuilt: boolean) {
       await page.clickText(`${quickCard} button`, "Reset to default");
       await page.waitFor(`!document.querySelector('${quickCard}')?.textContent?.includes('fleet.yaml')`, "Quick reset to default");
 
+      const longLabel = "Overnight-batch-crew-work-with-a-very-long-account-label".padEnd(64, "-");
+      const codexName = (await runtime.router.getAccountStatuses()).find((acc) => acc.id === "openai-codex")?.name ?? "openai-codex";
+      runtime.router.accounts.patch("openai-codex", { name: longLabel });
+      runtime.bus.publish("account.renamed", { id: "openai-codex" });
+
       await page.clickText(`${backgroundCard} button`, "Edit");
       await page.clickSelector(`${backgroundCard} button[aria-label="Move step 2 earlier"]`);
       await page.clickText(`${backgroundCard} button`, "Save chain");
       await page.waitFor(`document.querySelector('${backgroundCard}')?.textContent?.includes('fleet.yaml')`, "Background reorder saved");
 
-      const longLabel = "Overnight-batch-crew-work-with-a-very-long-account-label".padEnd(64, "-");
-      const codexName = (await runtime.router.getAccountStatuses()).find((acc) => acc.id === "openai-codex")?.name ?? "openai-codex";
-      runtime.router.accounts.patch("openai-codex", { name: longLabel });
-      runtime.bus.publish("account.renamed", { id: "openai-codex" });
       await page.setViewport(390, 844, SHOTS ? 2 : 1);
       await page.clickText(`${quickCard} button`, "Edit");
       await page.selectOption(`${quickCard} [role="combobox"][aria-label="Account 1"]`, `${longLabel} (openai-codex)`);
