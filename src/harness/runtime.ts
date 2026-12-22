@@ -32,7 +32,7 @@ import type { ConfigStore } from "../config/store.ts";
 import type { DecisionLayer } from "../decisions/decide.ts";
 import { DREAM_EVERY_N_CARDS, DREAM_EVERY_N_TURNS, InitiativeGrouping, type DreamingService } from "../memory/dreaming.ts";
 import { workerTierCriteria, type WorkerTierId, type ModelRouter } from "../router/modelRouter.ts";
-import { DRIVE, driveHost, GROK_BUILD, grokCatalog, grokDestination, grokModelId, grokRoute } from "../router/grokBuild.ts";
+import { GROK_BUILD, grokCatalog, grokModelId, grokRoute } from "../router/grokBuild.ts";
 import { withGrokBuild, type GrokBinding } from "./grokBuild.ts";
 import {
   bootstrapRemoteHost, createLocalWorkerExecutionEnv, createRemoteWorkerExecutionEnv, discoverGitReposOnHost,
@@ -2943,27 +2943,27 @@ export class FleetRuntime {
   }
 
   private bindGrok(session: string, model: string): GrokBinding {
-    const matched = [...this.cardSessions].find(([, binding]) => binding.session === session && binding.project === DRIVE);
+    const matched = [...this.cardSessions].find(([, binding]) => binding.session === session);
     const tier = model.split("/")[0] as WorkerTierId;
-    if (!matched || !Object.hasOwn(workerTierCriteria, tier)) throw Error("Not a DriveCentric worker session");
-    const [conv, { cardId }] = matched, meta = this.conversationMeta.get(conv), token = this.convAxiToken.get(conv);
+    if (!matched || !Object.hasOwn(workerTierCriteria, tier)) throw Error("Not a project worker session");
+    const [conv, { cardId, project }] = matched, meta = this.conversationMeta.get(conv), token = this.convAxiToken.get(conv);
     const principal = token && this.axiTokens.get(token);
-    if (meta?.role !== "worker" || meta.repoId !== DRIVE || meta.cardId !== cardId || !token || !principal || principal.role !== "worker" || principal.cardId !== cardId) throw Error("Not a bound DriveCentric worker");
-    const host = this.workerHost(meta);
+    if (meta?.role !== "worker" || meta.repoId !== project || meta.cardId !== cardId || !token || !principal || principal.role !== "worker" || principal.cardId !== cardId || principal.convId !== conv) throw Error("Not a bound project worker");
+    const host = this.workerHost(meta), placement = this.liveReviewKey(project, host.id);
     const current = () => {
-      const card = this.cards.get(cardId), pinned = driveHost(this.configStore);
-      if (this.stopped || this.convAxiToken.get(conv) !== token || this.cardSessions.get(conv)?.session !== session ||
-        card?.project !== DRIVE || card.state !== "running" || card.epoch !== principal.epoch || card.conversationId !== conv ||
-        !card.worktreePath || card.worktreePath !== meta.worktreePath || !pinned || pinned.id !== card.host ||
-        grokDestination(pinned) !== grokDestination(host) || this.workerHost(meta).id !== pinned.id) throw Error("DriveCentric worker or pinned machine changed");
-      const account = this.router.accounts.grokBuild(), choice = account?.routes[tier];
-      if (!account?.key || !(account.expires > Date.now()) || account.destination !== grokDestination(host) || !choice || grokModelId(tier, choice) !== model) throw Error("Reconnect or select a team model in Settings > Models > DriveCentric");
+      const card = this.cards.get(cardId), repo = this.configStore.getRepo(project);
+      if (this.stopped || this.convAxiToken.get(conv) !== token || this.cardSessions.get(conv) !== matched[1] ||
+        card?.project !== project || card.state !== "running" || card.epoch !== principal.epoch || card.conversationId !== conv ||
+        !card.worktreePath || card.worktreePath !== meta.worktreePath || host.id !== card.host || !repo ||
+        !placement || this.liveReviewKey(project, host.id) !== placement) throw Error("Project worker or machine changed");
+      const account = this.router.accounts.grokBuild(repo), choice = account?.routes[tier];
+      if (!account?.key || !(account.expires > Date.now()) || !choice || grokModelId(tier, choice) !== model) throw Error("Reconnect or select a team model in Settings > Models for this project");
       return { account, choice, cwd: card.worktreePath };
     };
     const { account, choice, cwd } = current();
-    const prior = this.cards.listEntries(cardId).findLast(e => e.by === "system:grok-build" && e.meta?.conv === conv && e.meta.account === account.id && e.meta.cwd === cwd)?.meta?.agentId;
+    const prior = this.cards.listEntries(cardId).findLast(e => e.by === "system:grok-build" && e.meta?.conv === conv && e.meta.account === account.id && e.meta.host === host.id && e.meta.cwd === cwd)?.meta?.agentId;
     return {
-      host, scrub: this.scrub, env: this.workerEnv(meta, host, token, this.workerSecrets(meta)),
+      host, scrub: this.scrub, env: this.resolveConversationBashContext(conv).env,
       authorize: async () => {
         if (current().account.id !== account.id) throw Error("Grok Build account changed");
         const allowed = (await grokCatalog(account)).find(item => item.key === choice.key);
@@ -2976,7 +2976,7 @@ export class FleetRuntime {
       },
       remember: agentId => {
         current();
-        if (prior !== agentId) this.cards.addEntry(cardId, { by: "system:grok-build", kind: "status", internal: true, text: "Started local Grok Build agent", meta: { conv, account: account.id, cwd, agentId } });
+        if (prior !== agentId) this.cards.addEntry(cardId, { by: "system:grok-build", kind: "status", internal: true, text: "Started local Grok Build agent", meta: { conv, account: account.id, host: host.id, cwd, agentId } });
       },
       progress: tool => {
         if (tool?.status === "completed" || tool?.status === "error") {
@@ -3340,10 +3340,6 @@ export class FleetRuntime {
     try {
       const canonical = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!canonical) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
-      if (canonical.id === DRIVE && !driveHost(this.configStore) && this.router.accounts.grokBuild()) {
-        this.cards.hold(card.id, card.mate, { reason: "Grok Build requires DriveCentric to be pinned to the enabled drivecentric-vm.", by: "system:runner" });
-        return;
-      }
       if (card.worktreePath && !allowsWorker(canonical, card.host)) {
         this.cards.hold(card.id, card.mate, { reason: `Worktree is on ${card.host}, but ${canonical.id} is pinned to ${canonical.hostId}. Restore the original placement or start a new card.`, by: "system:runner" });
         return;
@@ -3468,7 +3464,7 @@ export class FleetRuntime {
       const provision = await provisionWorker(host, worktreePath, skillsFor("worker"), this.localBrowserError), tierDec = await this.decisions.classifyTaskTier(`${title}\n${brief}`);
       const forkMeta = card.forkMeta ?? null;
       const routing = { project: repo.id, stickyKey: `card:${card.id}` };
-      const sel = grokRoute(this.router.accounts, repo.id, tierDec.value) ?? await this.router.resolve(tierDec.value, routing);
+      const sel = grokRoute(this.router.accounts, canonical, tierDec.value) ?? await this.router.resolve(tierDec.value, routing);
       if (this.stopped) return;
       if (!sel) { this.cards.hold(card.id, card.mate, { reason: "No authenticated model available for worker.", by: "system:runner" }); return; }
       let route = sel, modelLabel = `${sel.provider}/${sel.modelId}`;

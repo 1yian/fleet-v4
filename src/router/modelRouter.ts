@@ -16,6 +16,7 @@ import { z } from "zod";
 import type { FleetConfig } from "../config/schema.ts";
 import { expandHome } from "../config/store.ts";
 import { AccountStore, accountBase } from "./accountStore.ts";
+import { isGrokProvider } from "./grokBuild.ts";
 import { fromPiTierProvider, parseTierSpec, piTiersSignature, readPiTiers, writePiReviewerChain } from "./piTiers.ts";
 
 export type ModelFamily = "anthropic" | "openai" | "xai" | "other";
@@ -253,6 +254,7 @@ export class ModelRouter {
   harnessModels(projectForSession: (id: string) => string | undefined): Models {
     const catalog = (provider: string) => this.scoped.get(this.accounts.meta(provider).project ?? "");
     const authorized = (provider: string, session?: string) => {
+      if (isGrokProvider(provider)) throw new Error("Account unavailable outside a bound project worker");
       const owner = this.accounts.meta(provider);
       if (!owner.project) return this.models;
       if (!session || projectForSession(session) !== owner.project || owner.paused) throw new Error("Account unavailable for this conversation");

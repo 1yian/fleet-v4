@@ -18,6 +18,15 @@ process.env.PATH = `${bin}:${process.env.PATH}`;
 process.env.HOME = root;
 delete process.env.FLEET_AXI_TOKEN;
 delete process.env.FLEET_API_URL;
+writeFileSync(join(bin, "bun"), `#!/usr/bin/env python3
+import os,sys
+if sys.argv[-1].endswith('/src/runner/grokAgent.ts'):
+  os.environ['CURSOR_BACKEND_URL']='http://127.0.0.1:1'
+  os.environ['LOCAL_FIXTURE']='1'
+  source=open(sys.argv[-1]).read().replace('"@cursor/sdk"','"${resolve("e2e/fixtures/grok-sdk.ts")}"')
+  os.execv('${process.execPath}', ['bun','--no-env-file','-e',source])
+os.execv('${process.execPath}', ['bun',*sys.argv[1:]])
+`, { mode: 0o755 });
 writeFileSync(join(bin, "ssh"), `#!/usr/bin/env python3
 import os,sys
 assert sys.argv[-2]=='vm.fixture'
@@ -31,14 +40,18 @@ os.execl('/bin/sh','sh','-c',command)
 mkdirSync(source); fixture.init(source); fixture.git(source, "commit", "--allow-empty", "-m", "Initial");
 const config = new ConfigStore(fleetHome);
 config.update({ piAuthPath: join(root, "auth.json"), piTiersPath: join(root, "tiers.json") });
-const vm = config.upsertHost({ ...config.getLocalHost(), id: "drivecentric-vm", label: "drivecentric-vm", sshTarget: "vm.fixture", fleetHome: join(root, "vm") });
-const repo = config.upsertRepo({ id: "drivecentric", name: "DriveCentric", hostId: vm.id, cloneHostId: vm.id, path: source, source, pinMachine: true, baseBranch: "main", cowPaths: [], startupScript: "" });
+const local = config.getLocalHost();
+const vm = config.upsertHost({ ...local, id: "build-node", label: "Build node", sshTarget: "vm.fixture", fleetHome: join(root, "vm") });
+const repo = config.upsertRepo({ id: "atlas-app", name: "Atlas", hostId: vm.id, cloneHostId: vm.id, path: source, source, pinMachine: true, baseBranch: "main", cowPaths: [], startupScript: "" });
+const secondSource = join(root, "portal");
+mkdirSync(secondSource); fixture.init(secondSource); fixture.git(secondSource, "commit", "--allow-empty", "-m", "Initial");
+const second = config.upsertRepo({ ...repo, id: "portal", name: "Portal", hostId: local.id, cloneHostId: local.id, pinMachine: false, path: secondSource, source: secondSource });
 const runtime = await createFleetInstance({ fleetHome, startScheduler: false, pollIntervalMs: 600000, peerDiscovery: () => [], beforeStart: inst => installFauxE2eProviders(inst.router.models) });
 const shots = process.env.FLEET_SHOTS_DIR, baseline = process.env.FLEET_BASELINE_WEB_DIST;
 const server = startFleetHttpServer(runtime, { host: "127.0.0.1", port: 0, webDistDir: baseline });
 const origin = server.url.origin;
 const api = (path: string, method = "GET", data?: unknown) => fetch(`${origin}/api/${path}`, { method, headers: { origin, "content-type": "application/json" }, body: data ? JSON.stringify(data) : undefined });
-const route = "models/drivecentric";
+const route = `models/projects/${repo.id}`, secondRoute = `models/projects/${second.id}`;
 const login = (project?: string) => api("accounts/login", "POST", { provider: "grok-build", project });
 try {
   await runtime.start(undefined, "manual");
@@ -46,7 +59,8 @@ try {
   const { router, cards } = runtime;
   const original = await api("models").then(r => r.json());
   assert.equal((await login()).status, 400);
-  assert.equal((await login("cleo")).status, 404);
+  assert.equal((await login("missing")).status, 404);
+  assert.equal((await api("models/projects/missing")).status, 404);
   const challenge = await login(repo.id).then(r => r.json());
   const real = await api(`accounts/login/${challenge.id}`).then(r => r.json());
   assert.equal(new URL(real.url).origin, "https://cursor.com");
@@ -57,9 +71,11 @@ try {
     assert.equal(options?.openBrowser, false);
     options?.onLoginUrl?.("https://cursor.com/loginDeepControl?challenge=fixture");
     if (approval) await approval.promise;
-    return { apiKey: "fixture-scoped-key", apiKeyExpiresAtMs: Date.now() + 3600000 };
+    const apiKey = options.apiKeyName === "Fleet - portal" ? "fixture-portal-key" : "fixture-scoped-key";
+    return { apiKey, apiKeyExpiresAtMs: Date.now() + 3600000 };
   };
   Cursor.models.list = async options => {
+    if (options?.apiKey === "fixture-portal-key") return [{ id: "portal-model", displayName: "Portal Model" }];
     assert.equal(options?.apiKey, "fixture-scoped-key");
     return [{ id: "team-code", displayName: "Team Code", variants: [
       { displayName: "Low", params: [{ id: "effort", value: "low" }] }, { displayName: "High", params: [{ id: "effort", value: "high" }], isMaxMode: true },
@@ -90,7 +106,11 @@ try {
         };
         await capture("global");
         if (!baseline) {
-          const project = page.getByRole("tab", { name: "DriveCentric" });
+          const scope = page.getByRole("combobox", { name: "Model scope" });
+          const project = page.getByRole("option", { name: repo.name, exact: true });
+          await scope.click();
+          await project.waitFor();
+          await capture("scope");
           await project.click();
           const connect = page.getByRole("button", { name: "Connect Grok Build" });
           await connect.waitFor();
@@ -107,10 +127,14 @@ try {
           await capture("picker");
           await page.getByRole("option", { name: "Team Code · High · Max" }).click();
           await picker.getByText("Team Code · High · Max").waitFor();
-          await page.getByRole("tab", { name: "Global", exact: true }).click();
+          await scope.click();
+          await page.getByRole("option", { name: second.name, exact: true }).click();
+          await connect.waitFor();
+          assert.equal(await picker.count(), 0);
+          await scope.click();
           await project.click();
           await picker.getByText("Team Code · High · Max").waitFor();
-          assert.equal(await page.getByRole("combobox").count(), 4);
+          assert.equal(await page.getByRole("combobox", { name: /worker model/ }).count(), 4);
           assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
           await capture("saved");
           await api(route, "DELETE");
@@ -121,15 +145,19 @@ try {
     } finally { await browser.close(); }
   }
   console.log("PASS: Models browser flow");
-  for (const id of ["cleo", "fleet-v4"]) {
-    runtime.configStore.upsertRepo({ ...repo, id, name: id, hostId: config.getLocalHost().id, cloneHostId: config.getLocalHost().id });
-    assert.equal((await login(id)).status, 400);
+  for (const id of [repo.id, second.id]) {
+    const signed = await login(id).then(r => r.json());
+    assert.equal((await api(`accounts/login/${signed.id}`).then(r => r.json())).state, "done");
   }
-  const signed = await login(repo.id).then(r => r.json());
-  assert.equal((await api(`accounts/login/${signed.id}`).then(r => r.json())).state, "done");
   const settings = await api(route).then(r => r.json());
   assert.deepEqual(settings.choices.map((c: { label: string }) => c.label), ["Team Code · Low", "Team Code · High · Max", "Team Fast"]);
   const key = settings.choices[1].key;
+  const other = await api(secondRoute).then(r => r.json());
+  assert.deepEqual(other.choices.map((c: { label: string }) => c.label), ["Portal Model"]);
+  const otherKey = other.choices[0].key;
+  assert.equal((await api(`${secondRoute}/default`, "PUT", { key })).status, 400);
+  assert.equal((await api(`${route}/default`, "PUT", { key: otherKey })).status, 400);
+  assert.equal((await api(`${secondRoute}/default`, "PUT", { key: otherKey })).status, 200);
   assert.equal((await api(`${route}/default`, "PUT", { key: "unauthorized" })).status, 400);
   for (const tier of ["orchestrator", "background", "reviewer", "nm-fixer"]) assert.equal((await api(`${route}/${tier}`, "PUT", { key })).status, 404);
   assert.equal((await api(`${route}/default`, "PUT", { key })).status, 200);
@@ -141,8 +169,10 @@ try {
   assert.equal(existsSync(join(root, ".cursor/sdk/auth.json")), false);
   assert.equal(existsSync(join(root, "auth.json")), false);
   assert.deepEqual((await api("models").then(r => r.json())).tiers, original.tiers);
-  for (const project of [undefined, "drivecentric", "cleo", "fleet-v4"]) {
-    assert.equal(await (project ? router.accounts.forProject(project) : router.accounts).read("grok-build"), undefined);
+  for (const project of [undefined, repo.id, second.id, "unrelated"]) {
+    for (const id of ["grok-build", `grok-build:${repo.id}`, `grok-build:${second.id}`]) {
+      assert.equal(await (project ? router.accounts.forProject(project) : router.accounts).read(id), undefined);
+    }
     const view = router.harnessModels(() => project);
     assert.equal(view.getModel("grok-build", key), undefined);
     if (project !== repo.id) {
@@ -185,5 +215,15 @@ try {
   assert.deepEqual((await api(route).then(r => r.json())).routes, {});
   await api(route, "DELETE");
   assert.equal((await api(route).then(r => r.json())).connected, false);
-  console.log("PASS: Local SDK fixture ran real worktree shell and Fleet reports, cancel, pin rejection, agent resume, reset and disconnect");
+  assert.equal((await api(secondRoute).then(r => r.json())).routes.default.key, otherKey);
+  runtime.configStore.upsertHost({ ...vm, enabled: false });
+  const localCard = cards.create({ title: "Build scoped feature", project: second.id, mate: "firstmate", state: "queued", body: "Create a local proof file" });
+  await runtime.runWorkerCard(cards.claimCard(localCard.id)!);
+  assert.equal(cards.get(localCard.id)!.host, local.id);
+  assert.equal(cards.listEntries(localCard.id).findLast(e => e.kind === "report")?.text, "Local project completed", JSON.stringify(cards.listEntries(localCard.id).map(e => e.text)));
+  assert.ok(existsSync(join(cards.get(localCard.id)!.worktreePath!, "proof")));
+  assert.equal(JSON.stringify([other, runtime.getWorkerLogs(localCard.id), cards.listEntries(localCard.id)]).includes("fixture-portal-key"), false);
+  runtime.configStore.upsertRepo({ ...second, source: "replacement" });
+  assert.equal((await api(secondRoute).then(r => r.json())).connected, false);
+  console.log("PASS: Pinned SSH and unpinned local SDK workers, real worktree shell and Fleet reports, cancel, pin rejection, agent resume, isolated reset and disconnect");
 } finally { await runtime.stop(); server.stop(true); runtime.cards.close(); fixture.close(); }

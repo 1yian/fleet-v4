@@ -3,12 +3,14 @@ import { appendFileSync } from "node:fs";
 import { Agent as SDK, type AgentOptions, type SendOptions } from "@cursor/sdk";
 
 async function agent(options: AgentOptions, prior?: string) {
-  assert.equal(options.apiKey, "fixture-scoped-key");
-  assert.deepEqual(options.model, { id: "team-code", params: [{ id: "effort", value: "high" }], maxMode: true });
+  const local = process.env.LOCAL_FIXTURE === "1";
+  const key = local ? "fixture-portal-key" : "fixture-scoped-key";
+  assert.equal(options.apiKey, key);
+  assert.deepEqual(options.model, local ? { id: "portal-model" } : { id: "team-code", params: [{ id: "effort", value: "high" }], maxMode: true });
   assert.match(process.env.FLEET_API_URL ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(options.local?.cwd, process.env.FLEET_WORKTREE);
   assert.equal(process.cwd(), process.env.FLEET_WORKTREE);
-  assert.equal(JSON.stringify([process.env, process.argv]).includes("fixture-scoped-key"), false);
+  assert.doesNotMatch(JSON.stringify([process.env, process.argv]), /fixture-(portal|scoped)-key/);
   const handle = prior ? await SDK.resume(prior, options) : await SDK.create(options);
   const resumed = !!prior, agentId = `agent-${process.env.FLEET_CARD}`;
   if (prior) assert.equal(handle.agentId, prior);
@@ -25,14 +27,14 @@ async function agent(options: AgentOptions, prior?: string) {
         async *stream() {
           const call = { type: "tool_call", call_id: "action", name: "shell" };
           yield { ...call, status: "running" };
-          const command = resumed ? 'test -e proof && fleet-worker report --status done --summary "Resumed from SDK checkpoint"' : 'touch proof && fleet-worker report --status working --summary "Created proof in worktree"';
+          const command = local ? 'touch proof && fleet-worker report --status done --summary "Local project completed"' : resumed ? 'test -e proof && fleet-worker report --status done --summary "Resumed from SDK checkpoint"' : 'touch proof && fleet-worker report --status working --summary "Created proof in worktree"';
           const child = Bun.spawn(["sh", "-c", command], { stdout: "ignore", stderr: "ignore" });
           assert.equal(await child.exited, 0);
           yield { ...call, status: "completed" };
-          yield { type: "assistant", message: { content: [{ type: "text", text: "Finished fixture-scoped-key" }] } };
-          if (!resumed) await canceled.promise;
+          yield { type: "assistant", message: { content: [{ type: "text", text: `Finished ${key}` }] } };
+          if (!resumed && !local) await canceled.promise;
         },
-        async wait() { return { status: resumed ? "finished" : "cancelled" }; },
+        async wait() { return { status: resumed || local ? "finished" : "cancelled" }; },
       };
     },
   };

@@ -10,7 +10,7 @@ import { HostConfigSchema, RepoConfigSchema, SourceConfigSchema } from "../confi
 import { InvalidCardAction, type FleetRuntime } from "../harness/runtime.ts";
 import { AccountSignIn } from "../router/accountStore.ts";
 import { TIERS, workerTierCriteria, type TierId, type WorkerTierId } from "../router/modelRouter.ts";
-import { driveHost, GROK_BUILD, grokCatalog, grokDestination, grokSettings } from "../router/grokBuild.ts";
+import { GROK_BUILD, grokAccountId, grokCatalog, grokSettings } from "../router/grokBuild.ts";
 import { PiTiersError } from "../router/piTiers.ts";
 import { refreshTailscaleStatus } from "../runner/hosts.ts";
 import { getWorktreeDiff, runStartupScript } from "../runner/worktree.ts";
@@ -131,35 +131,43 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     }],
     ["POST", /^\/api\/discord\/reconnect$/u, async () => json(await runtime.discord.reconnect())],
     ["GET", /^\/api\/models$/u, async () => json(await runtime.routingStatus())],
-    ["GET", /^\/api\/models\/drivecentric$/u, async () => json(await grokSettings(runtime.configStore, runtime.router.accounts))],
-    ["PUT", /^\/api\/models\/drivecentric\/(\w+)$/u, async ({ req, m }) => {
-      const tier = dec(m) as WorkerTierId;
-      if (!Object.hasOwn(workerTierCriteria, tier)) return notFound();
+    ["GET", /^\/api\/models\/projects\/([^/]+)$/u, async ({ m }) => {
+      const repo = runtime.configStore.getRepo(dec(m));
+      return repo ? json(await grokSettings(repo, runtime.router.accounts)) : notFound("Unknown project");
+    }],
+    ["PUT", /^\/api\/models\/projects\/([^/]+)\/(\w+)$/u, async ({ req, m }) => {
+      const repo = runtime.configStore.getRepo(dec(m)), tier = dec(m, 2) as WorkerTierId;
+      if (!repo || !Object.hasOwn(workerTierCriteria, tier)) return notFound();
       const { key } = z.object({ key: z.string().nullable() }).strict().parse(await req.json());
-      const store = runtime.router.accounts, host = driveHost(runtime.configStore), account = store.grokBuild();
+      const store = runtime.router.accounts, account = store.grokBuild(repo);
       if (!account) return notFound();
       if (key === null) delete account.routes[tier];
       else {
-        if (!host || account.destination !== grokDestination(host) || !(account.expires > Date.now())) return json({ error: "Reconnect Grok Build." }, 409);
+        if (!(account.expires > Date.now())) return json({ error: "Reconnect Grok Build." }, 409);
         const choices = await grokCatalog(account).catch(() => null);
         if (!choices) return json({ error: "Could not load team models." }, 502);
         const choice = choices.find(c => c.key === key);
         if (!choice) return json({ error: "Choose an available team model." }, 400);
-        const current = store.grokBuild();
+        const current = store.grokBuild(repo);
         if (account.id !== current?.id) return json({ error: "Account changed. Reload models." }, 409);
         account.routes = { ...current.routes, [tier]: choice };
       }
-      store.saveGrokBuild(account);
+      store.saveGrokBuild(repo, account);
       return json({ ok: true });
     }],
-    ["DELETE", /^\/api\/models\/drivecentric$/u, async () => { await runtime.router.accounts.delete(GROK_BUILD); return json({ ok: true }); }],
+    ["DELETE", /^\/api\/models\/projects\/([^/]+)$/u, async ({ m }) => {
+      const repo = runtime.configStore.getRepo(dec(m));
+      if (!repo) return notFound("Unknown project");
+      await runtime.router.accounts.delete(grokAccountId(repo.id));
+      return json({ ok: true });
+    }],
     ["PUT", /^\/api\/models\/(\w+)$/u, async ({ req, m }) => {
       const tier = dec(m); if (!Object.hasOwn(TIERS, tier)) return notFound();
       const tierId = tier as TierId;
       const parsed = z.object({ chain: z.array(z.string().max(256).regex(/^[\w.-]+(?:@[\w.-]+)?\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/u)).min(1).nullable().optional(), useTypeSafe: z.boolean().optional() }).strict().safeParse(await req.json());
       if (!parsed.success || (parsed.data.chain === undefined && parsed.data.useTypeSafe === undefined) || (parsed.data.useTypeSafe !== undefined && tierId !== "background")) return json({ error: "Invalid routing chain" }, 400);
       const { chain, useTypeSafe } = parsed.data;
-      if (chain?.some(spec => spec.split("/")[0]!.split("@").includes(GROK_BUILD))) return json({ error: "Grok Build is only available to DriveCentric workers." }, 400);
+      if (chain?.some(spec => spec.split("/")[0]!.split("@").includes(GROK_BUILD))) return json({ error: "Grok Build is only available to project workers." }, 400);
       if (TIERS[tierId].storage === "pi") runtime.router.reloadPiTiers();
       if (chain && chain.length > Math.max(64, runtime.router.getTierChain(tierId).length)) return json({ error: "Invalid routing chain" }, 400);
       if (TIERS[tierId].storage === "pi") {
@@ -180,9 +188,10 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
     ["POST", /^\/api\/accounts\/login$/u, async ({ req }) => {
       try {
         const { provider, account, project } = z.object({ provider: z.enum(["openai-codex", "anthropic", "xai", GROK_BUILD]), account: z.string().min(1).optional(), project: z.string().min(1).optional() }).strict().parse(await req.json());
-        if (project && !runtime.configStore.getRepo(project)) return notFound("Unknown project");
+        const repo = project ? runtime.configStore.getRepo(project) : undefined;
+        if (project && !repo) return notFound("Unknown project");
         if (account && !(await runtime.router.getAccountStatuses("all")).some((a) => a.id === account)) return notFound();
-        const flow = signIn.start(provider, account, project, provider === GROK_BUILD ? driveHost(runtime.configStore) : undefined);
+        const flow = signIn.start(provider, account, repo);
         return flow ? json(flow, 201) : json({ error: "Another sign-in is in progress. Finish or cancel it before starting a new one." }, 409);
       } catch { return json({ error: "Cannot start provider sign-in" }, 400); }
     }],
@@ -521,7 +530,7 @@ export function startFleetHttpServer(runtime: FleetRuntime, opts?: { readonly ho
         if (!(await isFleetPageOrigin(origin, url, listener.port, "private"))) return Response.json({ error: "Fleet page origin required" }, { status: 403 });
       }
       const discordRoute = /^\/api\/discord(?:\/|$)/u.test(url.pathname) && req.method !== "GET";
-      const accountRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/") || url.pathname === "/api/models/drivecentric");
+      const accountRoute = /^\/api\/(?:accounts|models)(?:\/|$)/u.test(url.pathname) && (req.method !== "GET" || url.pathname.startsWith("/api/accounts/login/") || url.pathname.startsWith("/api/models/projects/"));
       const cardReview = url.searchParams.get("review") === "1" && cardDetailPath.exec(url.pathname)?.[2] === "summary";
       const privateRoute = accountRoute || cardReview || discordRoute;
       const routeMethod = req.method === "HEAD" && url.pathname.startsWith("/api/attachments/") ? "GET" : req.method;

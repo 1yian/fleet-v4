@@ -35,13 +35,18 @@ const grokModel = (id: string): Model<string> => ({
   contextWindow: Number.MAX_SAFE_INTEGER, maxTokens: Number.MAX_SAFE_INTEGER, cost,
 });
 
-async function runLocalAgent(binding: GrokBinding, prompt: string, signal: AbortSignal, write: (text: string) => void) {
-  const { host } = binding;
-  const source = readFileSync(new URL("../runner/grokAgent.ts", import.meta.url), "utf8").replace('"@cursor/sdk"', `"@cursor/sdk@${dependencies["@cursor/sdk"]}"`);
+function agentInvocation({ host, env }: GrokBinding) {
+  const runner = new URL("../runner/grokAgent.ts", import.meta.url);
+  if (!host.sshTarget) return { argv: [Bun.which("bun", { PATH: process.env.PATH }) ?? process.execPath, "--no-env-file", Bun.fileURLToPath(runner)], env, stdin: undefined };
+  const source = readFileSync(runner, "utf8").replace('"@cursor/sdk"', `"@cursor/sdk@${dependencies["@cursor/sdk"]}"`);
   const command = `cd "$HOME" && export PATH=${resolveRemotePathExpr(host.fleetHome)}/shims/worker:"$HOME/.bun/bin:$HOME/.local/bin:$PATH" && exec bun --no-env-file -e ${shellQuote(source)}`;
-  const { argv, stdin } = buildHostShellInvocation(host, command, { env: binding.env });
+  return buildHostShellInvocation(host, command, { env });
+}
+
+async function runLocalAgent(binding: GrokBinding, prompt: string, signal: AbortSignal, write: (text: string) => void) {
+  const { argv, stdin, env } = agentInvocation(binding);
   signal.throwIfAborted();
-  const proc = spawn(argv[0]!, argv.slice(1), { stdio: ["pipe", "pipe", "ignore"] });
+  const proc = spawn(argv[0]!, argv.slice(1), { env, stdio: ["pipe", "pipe", "ignore"] });
   const exited = new Promise<number | null>(resolve => {
     proc.once("error", () => resolve(null));
     proc.once("close", resolve);
@@ -129,7 +134,7 @@ function stream(binding: GrokBinding, model: string, context: Context, signal: A
     events.push({ type: "done", reason: "stop", message: partial });
   }, () => {
     partial.stopReason = signal.aborted ? "aborted" : "error";
-    partial.errorMessage = signal.aborted ? "Grok Build stopped" : "Grok Build failed. Check the pinned VM, sign-in and team model in Settings > Models > DriveCentric.";
+    partial.errorMessage = signal.aborted ? "Grok Build stopped" : "Grok Build failed. Check the worker machine and the project's sign-in and team model in Settings > Models.";
     events.push({ type: "error", reason: partial.stopReason, error: partial });
   });
   return events;
