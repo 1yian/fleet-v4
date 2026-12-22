@@ -2421,7 +2421,7 @@ export class FleetRuntime {
         surfaceOnCard: true,
       })?.card ?? card;
     }
-    if (existing.holder !== "captain") this.postInlineCard(card.id);
+    this.postInlineCard(card.id);
     await this.attachRowIcon(card);
     return {
       status: "surfaced",

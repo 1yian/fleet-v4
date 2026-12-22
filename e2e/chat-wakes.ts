@@ -17,6 +17,7 @@ const delivered = "Release checks ready for review", skipped = "Routine noise: c
 const quiet = "Routine housekeeping: refreshed project index", published = "The captain handed back the browser. Verify the published release artifacts.";
 const review = "Quiet release review", models = "Quiet model check", followup = "Follow-up release published", late = "Quiet late check", lateCommand = "printf 'Late check'";
 const askQuietly = "Request launch signoff silently", askWithReply = "Request rollback signoff with context";
+const reask = "Can I review the launch checks again?", reaskReply = "Yes, all launch checks passed.";
 const followupReply = "The follow-up release is ready.";
 const draft = "I will verify the build before reporting back.";
 const reply = "Release checks passed and the build is ready for review.";
@@ -35,6 +36,10 @@ const start = async () => {
       scenario(text, round) {
         if (text.startsWith("Fleet inbox") && text.includes(delivered)) inst.cards.addEntry(cardId, { by: "firstmate", kind: "status", text: "Reviewed release checks." });
         if (text.includes("Routine housekeeping") && !round) return fauxAssistantMessage([fauxThinking(quietThinking), fauxToolCall("bash", { command: quietCommand })], { stopReason: "toolUse" });
+        if (text.includes(reask)) {
+          if (!round) return fauxAssistantMessage([fauxToolCall("bash", { command: `fleet card ask ${cardId} --summary "Launch checks complete"` })], { stopReason: "toolUse" });
+          return fauxAssistantMessage(reaskReply);
+        }
         if (text.includes(askQuietly) || text.includes(askWithReply)) {
           const silent = text.includes(askQuietly);
           if (!round) return fauxAssistantMessage([fauxToolCall("bash", { command: silent ? `fleet card ask ${cardId} && fleet card update ${cardId} --summary "Ready for launch"` : 'fleet card create --ask --title "Rollback signoff" --body "Review the rollback."' })], { stopReason: "toolUse" });
@@ -235,6 +240,22 @@ try {
   await page.reload();
   await page.waitForText("Please check the rollback.");
   await checkPreviews();
+  await page.fill('textarea[placeholder*="Message First Mate"]', reask);
+  await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
+  const checkReask = async () => {
+    await page!.waitForText(reaskReply);
+    await page!.waitFor(`${previews}.some(text => text.includes('Launch checks complete'))`, "Updated launch preview");
+    const chat = await page!.eval<string>("document.querySelector('main').innerText");
+    assert.ok(chat.slice(chat.indexOf(reask), chat.indexOf(reaskReply)).includes("Launch checks complete"), "Re-ask appears between captain question and plain reply");
+    const rows = await page!.eval<string[]>(previews);
+    assert.equal(rows.filter(text => text.includes("Launch checks complete")).length, 2);
+    assert.equal(fixture!.runtime.cards.listInbox("active").filter(card => card.id === cardId).length, 1);
+  };
+  await page.waitForText(reaskReply);
+  if (shots) await page.screenshot(join(shots, "reask.png"));
+  await checkReask();
+  await page.reload();
+  await checkReask();
   assert.deepEqual(page.errors, []);
   console.log("PASS: Live wake Thinking and tool output collapse on reply. Replies and quiet groups remain inspectable after restart and on phones.");
 } finally {
