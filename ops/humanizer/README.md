@@ -1,6 +1,6 @@
 # Humanizer on p620
 
-First Mate and workers submit a draft through Fleet's existing authenticated CLI. The Fleet daemon finds `p620` via `tailscale status --json` and sends just the rewrite prompt to llama.cpp on its Tailscale IPv4 address, port 8193. No public listener or cloud fallback. The CPU-only build leaves the GPU free for other models. The single slot has 8,192 tokens for the prompt and output combined.
+First Mate, interactive session forks and workers submit a draft through Fleet's existing authenticated CLI. The Fleet daemon finds `p620` via `tailscale status --json` and sends just the rewrite prompt to llama.cpp on its Tailscale IPv4 address, port 8193. No public listener or cloud fallback. The CPU-only build leaves the GPU free for other models. The single slot has 8,192 tokens for the prompt and output combined.
 
 ## First install
 
