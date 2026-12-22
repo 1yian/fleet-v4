@@ -21,6 +21,10 @@ if (import.meta.main) {
     restartGraceMs: Number(process.env.PROOF_GRACE),
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       scenario(text, round, ctx) {
+        if (text.includes("Restart Fleet cleanly now")) {
+          if (round === 0) return fauxAssistantMessage([fauxToolCall("bash", { command: 'out1=$(fleet daemon restart) && echo "$out1" | grep -q "status: scheduled" && out2=$(fleet daemon restart) && echo "$out2" | grep -q "status: already_restarting"' })], { stopReason: "toolUse" });
+          return fauxAssistantMessage("Restart scheduled cleanly.");
+        }
         if (text.includes("Use the captain's correction")) return fauxAssistantMessage("Verification resumed with the captain's correction.");
         if (text.includes("Check the host")) return round || text.includes("Continuing:") ? fauxAssistantMessage("Host verification finished.") : fauxAssistantMessage([fauxToolCall("bash", { command: `curl -fsS ${process.env.PROOF_GATE}` })], { stopReason: "toolUse" });
         if (text.includes("Drain worker tool across restart")) {
@@ -67,6 +71,12 @@ export async function verifyMateRestart(root: string) {
   workerFixture.git(workerRepo, "branch", "feat/existing");
   const sequence = async () => {
     chat = await ready();
+    const selfRestart = send("Restart Fleet cleanly now").then((r) => r.json()).catch(() => undefined);
+    assert.equal(await child.exited, 0);
+    assert.equal((await selfRestart)?.message.text, 'root = Col([Markdown("Restart scheduled cleanly.")])');
+    child = start();
+    chat = await ready();
+    assert.equal(chatCopyText((await history()).at(-1)!), "Restart scheduled cleanly.");
     const quiet = send("Check the host before deploy").then((r) => r.json()).catch(() => undefined);
     await entered.promise;
     child.kill("SIGTERM");
