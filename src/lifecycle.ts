@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { join } from "node:path";
+import { availableBytes, GiB, releaseReserve, storageFull } from "./system/storage.ts";
 import { CardStore } from "./board/store.ts";
 import { EventBus } from "./board/types.ts";
 import { ConfigStore, resolveFleetHome } from "./config/store.ts";
@@ -37,20 +39,30 @@ export async function createFleetInstance(opts?: {
 
 export async function serveFleet(fleetHome: string, host: string, port: number, options: { beforeStart?: (runtime: FleetRuntime) => void; restartGraceMs?: number } = {}) {
   const releaseLock = acquireInstanceLock(fleetHome, { host, port });
-  let runtime: FleetRuntime | null = null;
+  let runtime: FleetRuntime | null = null, monitor: Bun.Subprocess | undefined;
   try {
+    if (availableBytes(fleetHome) < GiB) releaseReserve(fleetHome);
+    if (port) {
+      monitor = Bun.spawn([process.execPath, join(import.meta.dir, "system", "watchdog.ts"), fleetHome], { stdout: "ignore", stderr: "inherit", stdin: "ignore" });
+      monitor.unref();
+    }
     runtime = await createFleetInstance({ fleetHome, startScheduler: false, beforeStart: options.beforeStart });
     let server: ReturnType<typeof startFleetHttpServer> | undefined, closing = false;
     const shutdown = async (waitForMate: boolean) => {
       if (closing) return;
       closing = true;
+      monitor?.kill();
       if (waitForMate) await runtime?.stopAtQuietPoint(options.restartGraceMs); else await runtime?.stop();
       server?.stop(); runtime?.cards.close(); releaseLock(); process.exit(0);
     };
     process.on("SIGINT", () => void shutdown(false)); process.on("SIGTERM", () => void shutdown(true)); process.on("exit", () => releaseLock());
     const instance = runtime;
     await instance.start(() => { server = startFleetHttpServer(instance, { host, port }); console.log(`Fleet running at http://${server.hostname}:${server.port} (home: ${fleetHome})`); });
-  } catch (err) { await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err; }
+  } catch (err) {
+    monitor?.kill();
+    if (storageFull(err)) releaseReserve(fleetHome);
+    await runtime?.stop().catch(() => {}); runtime?.cards.close(); releaseLock(); throw err;
+  }
 }
 
 const ServiceCheck = z.object({ pid: z.number(), hostId: z.string(), error: z.string().nullable() });

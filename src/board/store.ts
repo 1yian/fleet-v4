@@ -244,6 +244,14 @@ export class CardStore {
     this.emit(type, cardId, payload, { mate, note, coalesceKind: coalesce && !cardId ? type : undefined, terminal: opts?.terminal ?? false });
   }
 
+  wakeAfterRestart(at: number, note: string) {
+    this.db.transaction(() => {
+      if (!this.db.query("SELECT 1 FROM events WHERE type = 'scheduler.recovered' AND json_extract(payload_json, '$.at') = ?").get(at)) {
+        this.enqueueSystemWake("firstmate", "scheduler.recovered", note, { at }, { terminal: true, coalesce: false });
+      }
+    })();
+  }
+
   diskState() {
     const row = this.db.query("SELECT payload_json FROM events WHERE type = 'storage.pressure' ORDER BY seq DESC LIMIT 1").get() as { payload_json: string } | null;
     return row ? JSON.parse(row.payload_json).level as "normal" | "warning" | "paused" : "normal";

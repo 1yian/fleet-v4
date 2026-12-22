@@ -40,6 +40,7 @@ import {
 import { applyRename, branchInventory, branchRule, checkRename, conflicts, RenameRefused, suggestBranch } from "../runner/branches.ts";
 import { assertWorktreeRepo, prepareHostForProject, prepareProjectReview, probeReview } from "../runner/review.ts";
 import { DependencySlots } from "../runner/slots.ts";
+import { notifyRecovery } from "../system/watchdog.ts";
 import { availableBytes, ensureReserve, GiB, pauseBytes, releaseReserve, storageFull, warnBytes } from "../system/storage.ts";
 import { choosePlacement, cleanupWorktree, ensureManagedClone, fetchOriginBase, initializeReplica, protectManagedCheckout, provisionWorktree, reclaimCleanWorktree, transferBranch } from "../runner/worktree.ts";
 import type { SecretScrubber } from "../security/secretScrubber.ts";
@@ -2764,8 +2765,12 @@ export class FleetRuntime {
     queueMicrotask(() => {
       this.workerDrainPending = false;
       if (this.stopped || this.draining) return;
-      try { this.drainWorkers(); this.lastDrain = Date.now(); }
-      catch (error) { this.schedulerError(error); }
+      try {
+        this.drainWorkers();
+        const first = !this.lastDrain;
+        this.lastDrain = Date.now();
+        if (first) notifyRecovery(this.configStore.fleetHome, this.cards);
+      } catch (error) { this.schedulerError(error); }
       try {
         this.cards.wakeStuckQueue(card => {
           const repo = card.project && this.configStore.getRepo(card.project), host = card.host ?? (repo && repo.pinMachine ? repo.hostId : null);
