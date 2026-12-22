@@ -175,7 +175,8 @@ export class BrowserSession {
         await cdp.send("Target.detachFromTarget", { sessionId: id }).catch(() => {});
       }
       const tab = currentTab();
-      if (tab && !this.session) {
+      if (!tab || this.session) return;
+      try {
         const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId: tab, flatten: true });
         if (tab !== currentTab()) {
           void cdp.send("Target.detachFromTarget", { sessionId }).catch(() => {});
@@ -183,8 +184,10 @@ export class BrowserSession {
         }
         this.session = { id: sessionId, tab };
         await cdp.send("Page.startScreencast", { format: "jpeg", quality: 82 }, sessionId);
+      } catch (err) {
+        if (tab === currentTab()) this.disconnect(err);
       }
-    }).catch((err) => { if (this.state.status === "ready" && this.state.controller === "agent") this.disconnect(err); });
+    });
   }
 
   private disconnect(error?: unknown) {
@@ -253,8 +256,8 @@ export class BrowserSession {
       const { targetId } = request;
       const focused = targetId && await this.ensure().then(async cdp => {
         await cdp.send("Target.activateTarget", { targetId });
-        const visible = await Promise.race([cdp.visibleTab(true), Bun.sleep(1500).then(() => undefined)]);
-        return visible === targetId && cdp === this.connection && this.state.tabs.some(tab => tab.id === targetId);
+        const visibility = await Promise.race([cdp.tabVisibility(targetId), Bun.sleep(1500)]);
+        return visibility === "focused" && cdp === this.connection && this.state.tabs.some(tab => tab.id === targetId);
       }).catch(() => false);
       this.update({ handoffFocusUnverified: !focused });
     }
@@ -269,7 +272,7 @@ export class BrowserSession {
       await this.syncDisplay();
       await this.host.restoreDisplay();
       const visible = await Promise.race([
-        cdp.visibleTab().catch(() => undefined), Bun.sleep(1500).then(() => undefined),
+        cdp.visibleTab(canReturn).catch(() => undefined), Bun.sleep(1500).then(() => undefined),
       ]);
       if (!visible || cdp !== this.connection || !this.state.tabs.some(tab => tab.id === visible)) {
         throw Error("Could not verify the visible Chrome tab. Close any open dialog and try again.");

@@ -2,6 +2,7 @@ import { ChromeReplyError, type ChromeConnection, type TargetInfo } from "./cdp.
 import { TargetFilter, type TargetScope } from "./targets.ts";
 
 const lockedMessage = "Captain is currently controlling the browser";
+export const settlingMessage = "Previous browser commands are still settling";
 const windowParams = (url: string) => ({ url, newWindow: true, background: true });
 type Transport = { cdp: ChromeConnection; begin: () => (confirmed: boolean) => void };
 type Bridge = { upstream: WebSocket; transport: Transport; filter?: TargetFilter; pending: string[]; requests: Map<string, { method: string; finish: (confirmed: boolean) => void }>; client?: Bun.ServerWebSocket<Bridge> };
@@ -11,7 +12,10 @@ export function startProxy(ensure: () => Promise<Transport>, busy: () => string 
   const connections = new Set<Bridge>();
   let http = 0, paused = false, stopped = false;
   let drain: ReturnType<typeof Promise.withResolvers<void>> | undefined;
-  const denied = () => stopped ? "Browser lease ended" : busy() || (paused || drain ? lockedMessage : undefined);
+  const denied = () => {
+    if (stopped) return "Browser lease ended";
+    return busy() || (paused ? lockedMessage : drain ? settlingMessage : undefined);
+  };
   const active = () => http > 0 || [...connections].some(c => c.requests.size > 0);
   function settled(bridge?: Bridge) {
     if (bridge && !bridge.client) bridge.pending.length = 0;
@@ -165,6 +169,7 @@ export function startProxy(ensure: () => Promise<Transport>, busy: () => string 
     port: server.port!,
     env: { BU_CDP_URL: `http://127.0.0.1:${server.port}${prefix}`, BU_NAME: `fleet-${server.port}` },
     active, pause,
+    get draining() { return drain?.promise; },
     reveal(id: string) {
       for (const bridge of connections) {
         const event = bridge.filter?.reveal(id);

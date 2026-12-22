@@ -53,25 +53,32 @@ export class ChromeConnection {
     });
   }
 
-  async visibleTab(requireFocus = false) {
+  async tabVisibility(targetId: string) {
+    const { sessionId } = await this.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+    try {
+      const { frameTree } = await this.send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree", {}, sessionId);
+      const { executionContextId } = await this.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id }, sessionId);
+      const { result } = await this.send<{ result: { value?: string } }>("Runtime.evaluate", { expression: "document.hidden ? 'hidden' : document.hasFocus() ? 'focused' : 'visible'", contextId: executionContextId }, sessionId);
+      if (result.value === "hidden" || result.value === "visible" || result.value === "focused") return result.value;
+    } finally {
+      void this.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    }
+  }
+
+  async visibleTab(canReturn: (id: string) => boolean) {
     const { targetInfos } = await this.send<{ targetInfos: TargetInfo[] }>("Target.getTargets");
-    const pages = targetInfos.filter(t => t.type === "page" && !t.subtype);
-    const probes = await Promise.all(pages.map(async ({ targetId }) => {
-      const { sessionId } = await this.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
-      try {
-        const { frameTree } = await this.send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree", {}, sessionId);
-        const { executionContextId } = await this.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id }, sessionId);
-        const { result } = await this.send<{ result: { value?: number } }>("Runtime.evaluate", { expression: "document.hidden ? 0 : document.hasFocus() ? 2 : 1", contextId: executionContextId }, sessionId);
-        if (result.value === 0 || result.value === 1 || result.value === 2) return { targetId, rank: result.value };
-      } finally {
-        void this.send("Target.detachFromTarget", { sessionId }).catch(() => {});
-      }
-    }).map(p => p.catch(() => undefined)));
-    if (probes.some(t => !t)) return;
-    const focused = probes.filter(t => t?.rank === 2);
-    if (requireFocus || focused.length) return focused.length === 1 ? focused[0]?.targetId : undefined;
-    const visible = probes.filter(t => t?.rank === 1);
-    if (visible.length === 1) return visible[0]?.targetId;
+    const candidates: string[] = [], others: string[] = [], visible: string[] = [];
+    for (const { targetId, type, subtype } of targetInfos) {
+      if (type === "page" && !subtype) (canReturn(targetId) ? candidates : others).push(targetId);
+    }
+    for (const group of [candidates, others]) {
+      const tabs = await Promise.all(group.map(async id => ({ id, visibility: await this.tabVisibility(id) })));
+      if (tabs.some(t => !t.visibility)) return;
+      const focused = tabs.filter(t => t.visibility === "focused");
+      if (focused.length) return focused.length === 1 ? focused[0]?.id : undefined;
+      for (const tab of tabs) if (tab.visibility === "visible") visible.push(tab.id);
+    }
+    if (visible.length === 1) return visible[0];
   }
 
   close() { this.ws.close(); }
