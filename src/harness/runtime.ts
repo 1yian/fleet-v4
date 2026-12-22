@@ -3623,6 +3623,7 @@ export class FleetRuntime {
         }
         if (!stillRunning()) return;
         const decision = workerSettlement(settled, nudges, transientRetries);
+        if (decision.action === "continue" && decision.fallback) this.router.coolForFallback(route.provider, decision.fallback.cooldownMs);
         if (card.sharedBrowser && decision.action !== "fail" && (
           (settled.status === "done" && this.cards.pendingBrowserHandoff(this.cards.get(card.id)!)) ||
           this.cards.listEntries(card.id).some(e => e.by === "system:browser" && e.meta?.epoch === card.epoch + 1)
@@ -3647,7 +3648,7 @@ export class FleetRuntime {
             await conv.configure({ maxTurns: null, ...agent, extensions: this.forkExtensionsFor("worker", livePreservePrefix), model: { provider: next.provider, modelId: next.modelId }, thinkingLevel: next.thinkingLevel }, BACKGROUND_CONTEXT);
             const from = modelLabel;
             route = next; modelLabel = `${next.provider}/${next.modelId}`;
-            this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel} (usage limit reached on ${from})`, meta: { tier: next.tier, provider: next.provider, model: modelLabel } });
+            this.cards.addEntry(card.id, { by: "system:runner", kind: "status", internal: true, text: `Builder model ${modelLabel} (${decision.fallback.reason} on ${from})`, meta: { tier: next.tier, provider: next.provider, model: modelLabel } });
           }
           step++; transientRetries = decision.delayMs || decision.fallback ? transientRetries + 1 : 0; if (settled.status === "done") nudges++;
           this.cards.addEntry(card.id, { by: "system:runner", kind: "status", text: `${message}; continuing on the same attempt (continuation ${step}).`, meta: { workerRun: baseId, continuation: step, transientRetries, nudges } });
