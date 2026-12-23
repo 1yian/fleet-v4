@@ -19,6 +19,7 @@ import { runAxi, type ActionReply, type AskCardAxiArgs, type AttachCardAxiArgs, 
 import { ensureRoleShims, roleShimsDir } from "../axi/shims.ts";
 import { skillPrompt, skillsFor } from "../axi/skills.ts";
 import { cardLabel, displayCardRefs, referencedCards } from "../board/cardIds.ts";
+import { cardPreview } from "../board/snapshot.ts";
 import { browserDoneRequired, MAX_WORKER_ATTEMPTS, WORKER_ACTIVE_LEASE_MS, WORKER_TOOL_LEASE_MS, type CardStore } from "../board/store.ts";
 import {
   VisualAnnotationSchema, latestWorkerReport, readReport, REPORT_EFFECTS, reportAdvice,
@@ -93,6 +94,7 @@ export interface ChatMessage {
   readonly id: string; readonly mateId: string; readonly role: "user" | "assistant" | "system"; readonly text: string;
   readonly ts: number; readonly startedAt?: number; readonly model?: string; readonly thinking?: string; readonly durationMs?: number;
   readonly activity?: ChatActivityBlock[]; readonly tools?: ChatToolTrace[]; readonly cardId?: string; readonly turnContent?: ChatTurnBlock[];
+  readonly afterPartId?: string; readonly previousCard?: { title: string; preview?: string };
   readonly ui?: { readonly openui?: string; readonly uiState?: Record<string, unknown> };
 }
 export interface LiveStreamState {
@@ -1472,14 +1474,17 @@ export class FleetRuntime {
     }
   }
   surfaceBrowserHandoff(cardId: string) {
-    this.postInlineCard(cardId, browserHandoffMessageId(cardId));
+    this.postInlineCard(cardId, { id: browserHandoffMessageId(cardId) });
   }
 
-  private postInlineCard(cardId: string, id = `inbox-${crypto.randomUUID()}`) {
+  private postInlineCard(cardId: string, { id = `inbox-${crypto.randomUUID()}`, previous }: { id?: string; previous?: Card } = {}) {
     const mateId = "firstmate";
     if (this.getChatHistory(mateId).some(message => message.id === id)) return;
     const text = `root = Col([CardEmbed("${cardLabel(cardId)}")])`;
-    this.appendChatMessage(mateId, { id, mateId, role: "assistant", text, cardId, ts: this.nextChatTs(mateId) });
+    const last = this.getLiveStream(mateId).turnContent?.at(-1);
+    const afterPartId = last?.type === "text" ? last.partId : undefined;
+    const previousCard = previous && { title: this.scrub(previous.title), preview: this.scrub(cardPreview(previous) ?? "") || undefined };
+    this.appendChatMessage(mateId, { id, mateId, role: "assistant", text, cardId, afterPartId, previousCard, ts: this.nextChatTs(mateId) });
   }
 
   private nextChatTs(mateId: string) {
@@ -2421,7 +2426,7 @@ export class FleetRuntime {
         surfaceOnCard: true,
       })?.card ?? card;
     }
-    this.postInlineCard(card.id);
+    this.postInlineCard(card.id, { previous: existing });
     await this.attachRowIcon(card);
     return {
       status: "surfaced",
