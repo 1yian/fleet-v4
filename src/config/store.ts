@@ -8,6 +8,8 @@ import { expandHome } from "./home.ts";
 
 export { expandHome, resolveFleetHome } from "./home.ts";
 const upsertById = <T extends { readonly id: string }>(items: readonly T[], item: T) => items.some((x) => x.id === item.id) ? items.map((x) => (x.id === item.id ? item : x)) : [...items, item];
+const withProjectDefaults = (host: HostConfig): HostConfig =>
+  host.id === "drivecentric-vm" && !host.allowedProjects ? { ...host, allowedProjects: ["drivecentric"] } : host;
 const LEGACY_BACKGROUND_TIERS = ["compact", "dreaming", "decisions", "initiatives", "titles"] as const;
 
 export interface TierMigrationNotice { readonly from: readonly string[] }
@@ -85,6 +87,8 @@ export class ConfigStore {
     const parsed = this.schema.parse(raw), cfg = { ...parsed, dataDir: parsed.dataDir || this.fleetHome };
     const hasLanes = startup && raw.lanes;
     if (hasLanes) this.migrateCharters(raw.lanes, cfg.repos);
+    cfg.hosts = parsed.hosts.map(withProjectDefaults);
+    const upgradeHosts = cfg.hosts.some((host, index) => host !== parsed.hosts[index]);
     const upgradeRepos = cfg.repos.some(r => r.cloneHostId === undefined);
     if (upgradeRepos) cfg.repos = cfg.repos.map(r => r.cloneHostId !== undefined ? r : { ...r, cloneHostId: r.hostId, hostId: ["fleet-v4", "cleo"].includes(r.id) ? "" : r.hostId });
     const folded = startup ? foldLegacyBackgroundTiers(cfg.tiers) : null;
@@ -93,7 +97,7 @@ export class ConfigStore {
       this.migratedTiers = { from: folded.legacy };
       console.info(`Fleet moved model tier overrides ${folded.legacy.join(", ")} into the Background tier`);
     }
-    if (hasLanes || upgradeRepos || folded) this.writeConfig(cfg);
+    if (hasLanes || upgradeHosts || upgradeRepos || folded) this.writeConfig(cfg);
     return cfg;
   }
 
@@ -120,7 +124,13 @@ export class ConfigStore {
   update(patch: Partial<FleetConfig>): FleetConfig { const next = this.schema.parse({ ...this.current, ...patch }); this.writeConfig(next); this.current = next; return next; }
   getLocalHost = (): HostConfig => this.current.hosts.find((h) => !h.sshTarget) ?? this.defaultLocalHost();
   getHost = (hostId?: string | null): HostConfig => (hostId && this.current.hosts.find((h) => h.id === hostId)) || this.getLocalHost();
-  upsertHost(host: HostConfig): HostConfig { this.update({ hosts: upsertById(this.current.hosts, host) }); return host; }
+  upsertHost(host: HostConfig): HostConfig {
+    const hosts = this.get().hosts;
+    const allowedProjects = host.allowedProjects ?? hosts.find(h => h.id === host.id)?.allowedProjects;
+    const updated = withProjectDefaults({ ...host, allowedProjects });
+    this.update({ hosts: upsertById(hosts, updated) });
+    return updated;
+  }
   deleteHost(hostId: string): boolean { if (!this.current.hosts.find((h) => h.id === hostId)?.sshTarget) return false; this.update({ hosts: this.current.hosts.filter((h) => h.id !== hostId) }); return true; }
   managedRepoPath(repoId: string, hostId?: string): string { const host = this.getHost(hostId); return host.sshTarget ? `${(host.fleetHome || "~/.fleet-v4").replace(/\/+$/u, "")}/repos/${repoId}` : join(this.reposDir, repoId); }
   executionRepo = (repo: RepoConfig, hostId?: string | null): RepoConfig => !hostId || this.getHost(repo.cloneHostId ?? repo.hostId).id === hostId ? repo : { ...repo, path: this.managedRepoPath(repo.id, hostId) };

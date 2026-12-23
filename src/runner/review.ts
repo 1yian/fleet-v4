@@ -183,7 +183,7 @@ export async function machineReview(store: ConfigStore, host: HostConfig, repair
   await reviewService(host, repair);
   const errors: string[] = [];
   for (const repo of repos) {
-    if (!allowsWorker(repo, host.id)) continue;
+    if (!allowsWorker(repo, host)) continue;
     if (repair && !current()) throw Error(SUPERSEDED);
     await projectReview(store, repo, host, repair).catch((error: Error) => { errors.push(error.message); });
   }

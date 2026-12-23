@@ -18,7 +18,6 @@ export const RepoConfigSchema = z.object({
   lastSync: z.object({ at: z.number(), state: z.string() }).optional(),
 });
 export type RepoConfig = z.infer<typeof RepoConfigSchema>;
-export const allowsWorker = (repo: RepoConfig, hostId: string | null) => !repo.pinMachine || repo.hostId === hostId;
 
 export const SourceConfigSchema = z.object({
   id: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
@@ -30,9 +29,12 @@ export type SourceConfig = z.infer<typeof SourceConfigSchema>;
 export const HostConfigSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/iu), label: z.string().min(1), sshTarget: z.string().nullable().default(null),
   fleetHome: z.string().default("~/.fleet-v4"), enabled: z.boolean().default(true), tags: z.array(z.string()).default([]),
+  allowedProjects: z.array(z.string().trim().min(1)).optional(),
   maxConcurrentWorkers: z.number().int().positive().default(8), heavyCommandSlots: z.number().int().positive().default(2),
 });
 export type HostConfig = z.infer<typeof HostConfigSchema>;
+export const allowsWorker = (repo: RepoConfig, host: HostConfig) =>
+  (!repo.pinMachine || repo.hostId === host.id) && (!host.allowedProjects || host.allowedProjects.includes(repo.id));
 
 export const voiceHome = (host: HostConfig) => (host.fleetHome.trim() || "~/.fleet-v4").replace(/\/+$/u, "") || "/";
 export const voiceDestination = (host: HostConfig) => JSON.stringify([host.id, host.sshTarget || null, voiceHome(host)]);

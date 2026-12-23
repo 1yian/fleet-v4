@@ -239,7 +239,18 @@ async function verifyFluidPlacement() {
     const waiting = await runPlaced("Only run on the offline machine");
     assert(waiting.state === "queued" && !waiting.worktreePath && runtime.cards.listEntries(waiting.id).some(e => e.text.includes("Waiting for pinned machine offline")), "Offline pin must wait without spilling to local or peer");
     runtime.cards.cancelCard(waiting.id, "done", "captain");
+    const peer = runtime.configStore.getHost("peer");
+    runtime.configStore.upsertHost({ ...peer, allowedProjects: ["drivecentric"] });
+    await pin("peer", false);
+    nextPlacement = "peer";
+    const excluded = await runPlaced("Preferred peer reserved for another project");
+    assert(excluded.host === local.id && excluded.state === "held", "An unpinned project must skip a restricted peer");
+    runtime.cards.cancelCard(excluded.id, "done", "captain");
     await pin("peer");
+    const conflict = await runPlaced("Pin cannot override the machine restriction");
+    assert(conflict.state === "queued" && !conflict.worktreePath, "A conflicting pin must not run on either machine");
+    runtime.cards.cancelCard(conflict.id, "done", "captain");
+    runtime.configStore.upsertHost({ ...peer, allowedProjects: [repo.id] });
     nextPlacement = local.id;
     const strict = await runPlaced("Only run on the peer");
     assert(strict.host === "peer" && strict.state === "held" && strict.worktreePath?.startsWith(remote + "/"), "Pinned work must use the specified peer despite local availability");
