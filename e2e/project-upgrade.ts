@@ -39,6 +39,7 @@ try {
   const projectRoutine = cards.triggers.add({ when: "event:card.closed project=cleo", repeat: true, note: "Closed cleo work" });
   cards.enqueueSystemWake("firstmate", "deployment.check", "Deployment health changed", {}, { terminal: true });
   const config = { ...configStore.get(), repos: ["fleet-v4", "cleo", "site", "docs"].map(id => ({ id, name: id, path: join(home, id) })), lanes: [{ id: "fleet-lane", allowedRepos: ["fleet-v4"] }, { id: "cleo-lane", allowedRepos: ["cleo"] }, { id: "site-lane", allowedRepos: ["site"] }, { id: "ops-lane", allowedRepos: ["fleet-v4", "cleo"] }, { id: "worker", allowedRepos: [] }, { id: "docs-a", allowedRepos: ["docs"] }, { id: "docs-b", allowedRepos: ["docs"] }, { id: "ops-prod", allowedRepos: [] }, { id: "ops", allowedRepos: [] }] };
+  config.hosts = [...config.hosts, { ...configStore.getLocalHost(), id: "drivecentric-vm", sshTarget: "drive.test", enabled: false }];
   const dbPath = cards.dbPath;
   await seed.stop(); cards.close();
   const db = new Database(dbPath);
@@ -70,6 +71,7 @@ try {
   writeFileSync(log, history);
   writeFileSync(configStore.configPath, JSON.stringify(config));
   const upgraded = await boot();
+  assert.deepEqual(upgraded.configStore.getHost("drivecentric-vm").allowedProjects, ["drivecentric"]);
   try {
     assert.equal(upgraded.configStore.getProjectCharter("fleet-v4"), fleet);
     assert.equal(upgraded.configStore.getProjectCharter("cleo"), cleo);

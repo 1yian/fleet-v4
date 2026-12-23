@@ -45,6 +45,8 @@ Put `no-mistakes` and a supported review agent on the worker PATH on each machin
 
 For the Fleet repository only, the optional [Fleet ACP pilot](docs/model-routing.md#fleet-acp-pilot) runs the reviewer and fixer through the running Fleet daemon's model router without copying credentials into Pi.
 
+In `fleet.yaml`, set `allowedProjects` on a host to limit worker placement by project ID. An omitted list allows all projects except on `drivecentric-vm`, which defaults to `allowedProjects: [drivecentric]`. An empty list allows none. A project pin cannot override a host restriction, and allowing a project does not pin it.
+
 Use `fleet host probe <id>` to diagnose a machine, then `fleet host bootstrap <id>` to retry setup. A successful check verifies registration, the local gate and Git URLs, and AXI access without submitting a review. Workers still follow the review requirements in the task brief. On SSH workers, `python3` on the remote PATH enables the fast path for file reads and host probes but is not required.
 
 ## CLI Commands

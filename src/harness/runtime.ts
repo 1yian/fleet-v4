@@ -295,10 +295,10 @@ export class FleetRuntime {
     return { pid: process.pid, hostId: host.id, error: probe.error ?? (probe.reachable ? null : "this machine is unreachable") };
   }
 
-  async addAndBootstrapHost(input: { readonly id?: string; readonly label?: string; readonly sshTarget: string; readonly fleetHome?: string; readonly maxConcurrentWorkers?: number; readonly heavyCommandSlots?: number; readonly tags?: readonly string[] }): Promise<{ readonly host: HostConfig; readonly probe: HostProbeResult }> {
+  async addAndBootstrapHost(input: { readonly id?: string; readonly label?: string; readonly sshTarget: string; readonly fleetHome?: string; readonly maxConcurrentWorkers?: number; readonly heavyCommandSlots?: number; readonly tags?: readonly string[]; readonly allowedProjects?: readonly string[] }): Promise<{ readonly host: HostConfig; readonly probe: HostProbeResult }> {
     const clean = input.sshTarget.trim(), id = (input.id?.trim() || clean.replace(/^[^@]+@/u, "").split(".")[0] || "remote").toLowerCase().replaceAll(/[^a-z0-9_.-]/gu, "-");
-    const host = HostConfigSchema.parse({ id, label: input.label?.trim() || id, sshTarget: clean, fleetHome: input.fleetHome?.trim() || "~/.fleet-v4", enabled: true, tags: input.tags ? [...input.tags] : ["ssh"], maxConcurrentWorkers: input.maxConcurrentWorkers ?? 8, heavyCommandSlots: input.heavyCommandSlots ?? 2 });
-    this.configStore.upsertHost(host); const probe = await this.bootstrapHostById(host.id); this.bus.publish("config.updated", { kind: "host", id: host.id }); return { host, probe };
+    const draft = HostConfigSchema.parse({ id, allowedProjects: input.allowedProjects, label: input.label?.trim() || id, sshTarget: clean, fleetHome: input.fleetHome?.trim() || "~/.fleet-v4", enabled: true, tags: input.tags ? [...input.tags] : ["ssh"], maxConcurrentWorkers: input.maxConcurrentWorkers ?? 8, heavyCommandSlots: input.heavyCommandSlots ?? 2 });
+    const host = this.configStore.upsertHost(draft), probe = await this.bootstrapHostById(host.id); this.bus.publish("config.updated", { kind: "host", id: host.id }); return { host, probe };
   }
 
   async addOrCloneRepo(input: Partial<Omit<RepoConfig, "path" | "lastSync" | "cowPaths">> & { readonly source: string; readonly cowPaths?: readonly string[]; readonly useDirectPath?: boolean }): Promise<{ readonly repo: RepoConfig; readonly freshlyCloned: boolean; readonly cloneOrigin: string }> {
@@ -381,7 +381,8 @@ export class FleetRuntime {
   private forkHost(m: ConversationMeta): HostConfig {
     const fork = m.fork?.forkId ? this.cards.getFork(m.fork.forkId) : null;
     const host = this.configStore.get().hosts.find((h) => h.id === fork?.host && h.enabled);
-    if (!host) throw new InvalidCardAction("The machine for this fork is unavailable.");
+    const repo = fork?.project && this.configStore.getRepo(fork.project);
+    if (!host || (repo && !allowsWorker(repo, host))) throw new InvalidCardAction("The machine for this fork is unavailable.");
     return host;
   }
 
@@ -1065,10 +1066,11 @@ export class FleetRuntime {
 
   private async provisionForkWorktree(fork: Pick<SessionFork, "id" | "title">, canonical: RepoConfig) {
     const home = this.homeHost(canonical);
-    const preferred = canonical.hostId ? this.configStore.get().hosts.find((h) => h.id === canonical.hostId && h.enabled) : undefined;
+    const eligible = this.configStore.get().hosts.filter(h => h.enabled && allowsWorker(canonical, h));
+    if (!eligible.length) throw Error(`No machine available for ${canonical.id}.`);
     const paused = this.sampleDisk();
-    const chosen = preferred ?? (home.enabled ? home : this.configStore.getLocalHost());
-    const host = paused && !chosen.sshTarget ? this.configStore.get().hosts.find(h => h.enabled && h.sshTarget && allowsWorker(canonical, h.id)) : chosen;
+    const hosts = eligible.filter(h => !paused || h.sshTarget);
+    const host = hosts.find(h => h.id === canonical.hostId) ?? hosts.find(h => h.id === home.id) ?? hosts.find(h => !h.sshTarget) ?? hosts[0];
     if (!host) throw Error("Low disk space: local fork worktrees are paused until 20 GiB is free.");
     const repo = this.configStore.executionRepo(canonical, host.id);
     const managed = this.configStore.isManagedRepo(canonical);
@@ -3252,16 +3254,16 @@ export class FleetRuntime {
 
   private liveReviewKey(repoId: string, hostId: string): string | null {
     const repo = this.configStore.getRepo(repoId), host = this.configStore.get().hosts.find((h) => h.id === hostId);
-    return repo && host && allowsWorker(repo, host.id) ? this.reviewKey(repo, host) : null;
+    return repo && host && allowsWorker(repo, host) ? this.reviewKey(repo, host) : null;
   }
 
   private executionTarget(card: Card): ExecutionTarget | null {
     const repo = card.project ? this.configStore.getRepo(card.project) : undefined, host = this.configStore.get().hosts.find((h) => h.id === card.host);
-    return repo && host && allowsWorker(repo, host.id) ? { host, home: this.homeHost(repo), repoId: repo.id, key: this.reviewKey(repo, host) } : null;
+    return repo && host && allowsWorker(repo, host) ? { host, home: this.homeHost(repo), repoId: repo.id, key: this.reviewKey(repo, host) } : null;
   }
 
   private async readyHosts(repo: RepoConfig) {
-    const checks = await Promise.all(this.configStore.get().hosts.filter(h => h.enabled && (h.sshTarget || this.diskLevel !== "paused") && allowsWorker(repo, h.id)).map(async host => {
+    const checks = await Promise.all(this.configStore.get().hosts.filter(h => h.enabled && (h.sshTarget || this.diskLevel !== "paused") && allowsWorker(repo, h)).map(async host => {
       const key = this.reviewKey(repo, host);
       const ready = await prepareHostForProject(this.configStore, repo, host, () => this.liveReviewKey(repo.id, host.id) === key).then(() => true, () => false);
       return ready ? [host.id, { key, probe: await probeHost(host) }] as const : null;
@@ -3346,8 +3348,10 @@ export class FleetRuntime {
     try {
       const canonical = card.project ? this.configStore.getRepo(card.project) : undefined;
       if (!canonical) { this.cards.hold(card.id, card.mate, { reason: `Unknown project '${card.project}'`, by: "system:runner" }); return; }
-      if (card.worktreePath && !allowsWorker(canonical, card.host)) {
-        this.cards.hold(card.id, card.mate, { reason: `Worktree is on ${card.host}, but ${canonical.id} is pinned to ${canonical.hostId}. Restore the original placement or start a new card.`, by: "system:runner" });
+      const bound = card.worktreePath && this.configStore.get().hosts.find(h => h.id === card.host);
+      if (bound && !allowsWorker(canonical, bound)) {
+        const conflict = canonical.pinMachine && canonical.hostId !== bound.id ? `${canonical.id} is pinned to ${canonical.hostId}` : `${bound.id} does not allow ${canonical.id}`;
+        this.cards.hold(card.id, card.mate, { reason: `Worktree is on ${card.host}, but ${conflict}. Restore the original placement or start a new card.`, by: "system:runner" });
         return;
       }
       const paused = this.sampleDisk();
@@ -3356,7 +3360,8 @@ export class FleetRuntime {
         const live = this.cards.get(card.id);
         if (!this.stopped && live?.state === "running" && live.epoch === card.epoch) {
           if (canonical.pinMachine) {
-            const text = `Waiting for pinned machine ${canonical.hostId} to be online, ready and have a free slot. No other machine will be used.`;
+            const pinned = this.configStore.get().hosts.find(h => h.id === canonical.hostId);
+            const text = pinned && !allowsWorker(canonical, pinned) ? `Pinned machine ${pinned.id} does not allow ${canonical.id}. Change the project pin or the machine's allowedProjects.` : `Waiting for pinned machine ${canonical.hostId} to be online, ready and have a free slot. No other machine will be used.`;
             if (this.cards.listEntries(card.id).at(-1)?.text !== text) this.cards.addEntry(card.id, { by: "system:placement", kind: "status", text });
           }
           this.placementRetries.set(card.id, Date.now() + 15_000);

@@ -45,7 +45,7 @@ export class DiagnosticsEngine {
   getRemoteApiUrl() { const { host, port } = this.addr(), ts = getLocalTailscaleInfo(); return (host === "0.0.0.0" || host === ts.ip) && ts.ip ? `http://${ts.ip}:${port}` : host !== "127.0.0.1" && host !== "localhost" && host !== "0.0.0.0" ? `http://${host}:${port}` : `http://127.0.0.1:${port}`; }
   private signatureIn = (cfg: ReturnType<ConfigStore["get"]>, hostId: string): string => {
     const host = cfg.hosts.find((h) => h.id === hostId);
-    return host ? JSON.stringify([host.id, host.enabled, host.sshTarget, host.fleetHome, cfg.repos.map((r) => [r.id, r.hostId, r.pinMachine, r.cloneHostId, r.path])]) : "";
+    return host ? JSON.stringify([host.id, host.enabled, host.sshTarget, host.fleetHome, host.allowedProjects, cfg.repos.map((r) => [r.id, r.hostId, r.pinMachine, r.cloneHostId, r.path])]) : "";
   };
   signatureOf = (hostId: string): string => this.signatureIn(this.deps.configStore.get(), hostId);
   private cached = (hostId: string) => { const probe = this.hostProbes.get(hostId); return probe && this.probeSignature.get(hostId) === this.signatureOf(hostId) ? probe : undefined; };
