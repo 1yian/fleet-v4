@@ -45,7 +45,7 @@ export function OpenUiSurface({ response, isStreaming, inert, reviewStatus, uiSt
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => observer.disconnect();
   }, []);
-  const { stateDeclarations: declared } = useMemo(() => parseOpenUi(response), [response]);
+  const { stateDeclarations: declared, meta } = useMemo(() => parseOpenUi(response), [response]);
   const frozen = isStreaming || inert;
   const [edits, setEdits] = useState<UiState>(noState);
   const state = { ...uiState, ...edits };
@@ -93,8 +93,9 @@ export function OpenUiSurface({ response, isStreaming, inert, reviewStatus, uiSt
   const parentHost = useContext(FleetOpenUiHost);
   const hostValue = useMemo(() => ({
     ...parentHost,
+    card: isStreaming && meta.incomplete ? undefined : parentHost.card,
     markdown: (text: string) => <MarkdownProse text={text} streaming={isStreaming} provisional={frozen} />,
-  }), [parentHost, isStreaming, frozen]);
+  }), [parentHost, isStreaming, meta.incomplete, frozen]);
   const toggle = canAnnotate && <AnnotateToggle enabled={annotateMode} onChange={(next) => { if (!next) cancelPin(); setAnnotateMode(next); }} />;
   const StatusIcon = reviewStatus === "Already answered" ? CheckCircle2 : Lock;
   const content = <>

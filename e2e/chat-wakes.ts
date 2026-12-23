@@ -17,10 +17,20 @@ const delivered = "Release checks ready for review", skipped = "Routine noise: c
 const quiet = "Routine housekeeping: refreshed project index", published = "The captain handed back the browser. Verify the published release artifacts.";
 const review = "Quiet release review", models = "Quiet model check", followup = "Follow-up release published", late = "Quiet late check", lateCommand = "printf 'Late check'";
 const askQuietly = "Request launch signoff silently", askWithReply = "Request rollback signoff with context";
-const reask = "Can I review the launch checks again?", reaskReply = "Yes, all launch checks passed.";
+const reask = "Can I review the launch checks again?", intro = "Here are the latest checks.", reaskReply = "Yes, all launch checks passed.";
+const reaskGate = Promise.withResolvers<void>(), embedGate = Promise.withResolvers<void>();
+const showLaunch = "Show me the launch card", partial = 'root = Col([Markdown("Launch details:"), CardEmbed("#4';
 const followupReply = "The follow-up release is ready.";
 const draft = "I will verify the build before reporting back.";
 const reply = "Release checks passed and the build is ready for review.";
+const inOrder = (chat: string, items: string[]) => {
+  let last = -1;
+  for (const item of items) {
+    const next = chat.indexOf(item, last + 1);
+    assert(next > last, `Expected ${item} in chronological order: ${chat}`);
+    last = next;
+  }
+};
 const releaseReply = Promise.withResolvers<void>();
 const home = mkdtempSync(join(tmpdir(), "fleet-chat-wakes-"));
 new ConfigStore(home).update({ piTiersPath: join(home, "tiers.json") });
@@ -30,14 +40,21 @@ const start = async () => {
     fleetHome: home, peerDiscovery: () => [], pollIntervalMs: 30, wakeCoalesceMs: 10, minWakeGapMs: 10,
     beforeStart: (inst) => installFauxE2eProviders(inst.router.models, {
       async *textChunks(text) {
-        yield text;
+        if (text.startsWith(partial)) {
+          yield partial;
+          await embedGate.promise;
+          yield text.slice(partial.length);
+        } else yield text;
         if (text === reply) await releaseReply.promise;
+        if (text === reaskReply) await reaskGate.promise;
       },
-      scenario(text, round) {
+      scenario(text, round, { systemText }) {
+        if (systemText.startsWith("Summarize the supplied conversation prefix") || systemText.startsWith("You write OptChat's memory")) return fauxAssistantMessage("Reviewed launch and rollback checks.");
         if (text.startsWith("Fleet inbox") && text.includes(delivered)) inst.cards.addEntry(cardId, { by: "firstmate", kind: "status", text: "Reviewed release checks." });
         if (text.includes("Routine housekeeping") && !round) return fauxAssistantMessage([fauxThinking(quietThinking), fauxToolCall("bash", { command: quietCommand })], { stopReason: "toolUse" });
+        if (text === showLaunch) return fauxAssistantMessage(`${partial}14")])`);
         if (text.includes(reask)) {
-          if (!round) return fauxAssistantMessage([fauxToolCall("bash", { command: `fleet card ask ${cardId} --summary "Launch checks complete"` })], { stopReason: "toolUse" });
+          if (!round) return fauxAssistantMessage([fauxText(intro), fauxToolCall("bash", { command: `fleet card ask ${cardId} --summary "Launch checks complete"` })], { stopReason: "toolUse" });
           return fauxAssistantMessage(reaskReply);
         }
         if (text.includes(askQuietly) || text.includes(askWithReply)) {
@@ -89,7 +106,8 @@ try {
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
   await page.waitForText(captain);
   await page.waitFor(`document.querySelector('main').innerText.includes('OK') && !document.querySelector('button[aria-label="Stop"]')`, "captain turn settled");
-  const card = cards.create({ mate: "firstmate", title: delivered, body: "Verify the release checks", state: "running", holder: "worker" });
+  cards.create({ id: "c-4", mate: "firstmate", title: "Unrelated archived card", body: "Archive receipts", state: "done" });
+  const card = cards.create({ id: "c-414", mate: "firstmate", title: delivered, body: "Verify the release checks", state: "running", holder: "worker" });
   cardId = card.id;
   cards.hold(card.id, "firstmate", { by: "worker:release", reason: "All checks passed. Ready for First Mate review." });
   await page.waitForText(firstReply);
@@ -165,12 +183,7 @@ try {
     assert.equal(drawers[3], "Thinking");
     assert.match(drawers[4]!, /^Thinking · 1 step\s*\d{1,2}:\d{2}/u);
     const lines = await page!.eval<string>("document.querySelector('main').innerText");
-    let last = -1;
-    for (const line of ["The release is queued.", captain, firstReply, reply, "Thinking · 3 steps", followupReply, "Thinking · 1 step"]) {
-      const next = lines.indexOf(line, last + 1);
-      assert(next > last, `Expected ${line} in chronological order`);
-      last = next;
-    }
+    inOrder(lines, ["The release is queued.", captain, firstReply, reply, "Thinking · 3 steps", followupReply, "Thinking · 1 step"]);
     for (const hidden of ["Fleet wake", delivered, skipped, quiet, published, followup, late, "Confirming the follow-up.", "$ fleet card", "$ fleet models", "$ printf", skipReason]) assert(!lines.includes(hidden), hidden);
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded}, main [aria-label="Fleet command details"]').length`), 0);
   };
@@ -179,11 +192,7 @@ try {
     const notes = await page!.eval<string[][]>(`Array.from(document.querySelectorAll('${expanded} [data-fleet-wake] summary'), el => [el.querySelector('span:nth-of-type(2)').innerText, el.querySelector('span:last-child').innerText])`);
     assert.deepEqual(notes, [["Skipped", skipped], ["Delivered to First Mate", quiet], ["Delivered to First Mate", review], ["Delivered to First Mate", models]]);
     const lines = await page!.eval<string>(`document.querySelector('${expanded}').innerText`);
-    let last = -1;
-    for (const item of [skipped, quiet, quietThinking, `$ ${quietCommand}`, review, "Reviewing the release card.", `$ fleet card ${cardId}`, models, "$ fleet models"]) {
-      assert(lines.indexOf(item) > last, `Expected ${item} in chronological order: ${lines}`);
-      last = lines.indexOf(item);
-    }
+    inOrder(lines, [skipped, quiet, quietThinking, `$ ${quietCommand}`, review, "Reviewing the release card.", `$ fleet card ${cardId}`, models, "$ fleet models"]);
     assert.doesNotMatch(lines, /Inspected|Checked models/u);
     assert.equal(await page!.eval(`document.querySelectorAll('${expanded} [data-activity-drawer]').length`), 0);
   };
@@ -242,23 +251,58 @@ try {
   await checkPreviews();
   await page.fill('textarea[placeholder*="Message First Mate"]', reask);
   await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
+  const order = ["Ready for launch", "Rollback signoff", reask, intro, "Launch checks complete", reaskReply];
   const checkReask = async () => {
     await page!.waitForText(reaskReply);
-    await page!.waitFor(`${previews}.some(text => text.includes('Launch checks complete'))`, "Updated launch preview");
-    const chat = await page!.eval<string>("document.querySelector('main').innerText");
-    assert.ok(chat.slice(chat.indexOf(reask), chat.indexOf(reaskReply)).includes("Launch checks complete"), "Re-ask appears between captain question and plain reply");
-    const rows = await page!.eval<string[]>(previews);
-    assert.equal(rows.filter(text => text.includes("Launch checks complete")).length, 2);
+    inOrder(await page!.eval<string>("document.querySelector('main').innerText"), order);
+    assert.equal((await page!.eval<string[]>(previews)).filter(text => text.includes(delivered)).length, 2);
     assert.equal(fixture!.runtime.cards.listInbox("active").filter(card => card.id === cardId).length, 1);
   };
   await page.waitForText(reaskReply);
+  await page.waitForSelector('[data-activity-drawer="live"]');
   if (shots) await page.screenshot(join(shots, "reask.png"));
   await checkReask();
+  await page.eval('document.body.dataset.beforeReload = "true"');
   await page.reload();
+  await page.waitFor('document.body && !document.body.dataset.beforeReload && document.querySelector(\'[data-activity-drawer="live"]\') !== null', "live re-ask restored");
   await checkReask();
+  reaskGate.resolve();
+  await page.waitFor(`!document.querySelector('[data-activity-drawer="live"]')`, "re-ask settled");
+  await checkReask();
+  const compacted = await fixture.runtime.sendChatMessage("firstmate", "/compact");
+  await page.reload();
+  await page.waitForText(compacted.text);
+  await checkReask();
+  const handoff = "Please sign in for launch.";
+  const request = () => fetch(`${fixture!.url}/api/browser/handoff`, {
+    method: "POST", headers: { Authorization: `Bearer ${fixture!.runtime.getOperatorToken()}`, "Content-Type": "application/json" }, body: JSON.stringify({ note: handoff }),
+  });
+  assert.equal((await request()).status, 201);
+  await page.waitForText(handoff);
+  await page.fill('textarea[placeholder*="Message First Mate"]', showLaunch);
+  await page.clickSelector('button[aria-label="Send message"]:not(:disabled)');
+  await page.waitForText("Launch details:");
+  assert.equal((await page.eval<string[]>(previews)).some(text => text.includes("Unrelated archived card")), false, "Partial card ID must not resolve to another card");
+  assert.equal((await request()).status, 200);
+  embedGate.resolve();
+  const checkEmbed = async () => {
+    await page!.waitFor(`${previews}.filter(text => text.includes('Launch checks complete')).length === 2`, "Complete ID embeds the launch card in a later turn");
+    inOrder(await page!.eval<string>("document.querySelector('main').innerText"), [...order, handoff, showLaunch, "Launch details:", "Launch checks complete"]);
+    assert.equal(await page!.eval(`document.querySelectorAll('main article[aria-label="Browser"]').length`), 1);
+  };
+  await checkEmbed();
+  await page.waitFor(`!document.querySelector('button[aria-label="Stop"]')`, "complete ID settled");
+  await fixture.close();
+  fixture = await start();
+  await page.goto(fixture.url);
+  await page.waitFor(`location.origin === ${JSON.stringify(fixture.url)}`, "restarted chat");
+  await checkEmbed();
   assert.deepEqual(page.errors, []);
+  console.log("PASS: Ask, re-ask, browser handoff and streamed CardEmbed stay in order across live reload, compaction and restart.");
   console.log("PASS: Live wake Thinking and tool output collapse on reply. Replies and quiet groups remain inspectable after restart and on phones.");
 } finally {
+  reaskGate.resolve();
+  embedGate.resolve();
   await page?.close();
   await fixture?.close();
   rmSync(home, { recursive: true, force: true });

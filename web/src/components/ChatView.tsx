@@ -45,12 +45,12 @@ function ChatCardDialog({ snapshot, onDismiss, ...actions }: { snapshot: CardSna
   </CardDialog>;
 }
 
-export function ChatCard({ card, onOpen, pendingPins = 0 }: { card: CardSnapshot; onOpen: (id: string) => void; pendingPins?: number }) {
-  const heading = useId(), summary = useMemo(() => "body" in card ? cardPreview(card) : card.preview, [card]);
+export function ChatCard({ card, onOpen, pendingPins = 0, previous }: { card: CardSnapshot; onOpen: (id: string) => void; pendingPins?: number; previous?: ChatMessage["previousCard"] }) {
+  const heading = useId(), summary = useMemo(() => previous ? previous.preview : "body" in card ? cardPreview(card) : card.preview, [card, previous]);
   if ("body" in card ? card.cardUi?.browserHandoff : card.browserHandoff) return <BrowserCard card={card} />;
   const open = () => onOpen(card.id);
   return <ChatCardPreview heading={heading} onOpen={open}>
-    <CardHeading card={card} headingId={heading} preview />
+    <CardHeading card={previous ? { ...card, title: previous.title } : card} headingId={heading} preview />
     {summary && <p className="mt-1 line-clamp-2 text-[13.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">{summary}</p>}
     {pendingPins > 0 && <Button variant="plain" aria-haspopup="dialog" onClick={open} className="fleet-press mt-2 rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{pendingPins} pending pin{pendingPins === 1 ? "" : "s"}</Button>}
   </ChatCardPreview>;
@@ -183,8 +183,10 @@ const sendOpenUiReply = (send?: SubmitChat) => send && (({ message, context, uiS
 ].filter(Boolean).join("\n")));
 
 const deferImages = (raw: string) => raw.replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1");
+const CardsAfterPart = createContext<ReadonlyMap<string, ReactElement[]>>(new Map());
 
 function TurnContent({ blocks = [], text, live, state, patch, onSend, worker }: { state?: Record<string, unknown>; patch?: (p: Record<string, unknown>) => void; blocks?: ChatTurnBlock[]; text?: string; live?: boolean; onSend?: SubmitChat; worker?: boolean }) {
+  const cardsAfterPart = useContext(CardsAfterPart);
   const render = (raw: string, key: string | number, streaming = false, visual = false) => {
     const code = worker ? undefined : streaming ? (looksLikeOpenUi(raw) ? raw : undefined) : chatOpenUi(raw) ?? (visual ? raw : undefined);
     if (!code) return <MarkdownProse key={key} text={raw} streaming={streaming} provisional={live} />;
@@ -194,7 +196,7 @@ function TurnContent({ blocks = [], text, live, state, patch, onSend, worker }: 
   };
   return <div className="space-y-3">
     {blocks.map((b, i) => b.type === "visual" ? b.payload.openui ? render(b.payload.openui, b.partId, false, true) : <MarkdownProse key={b.partId} text={b.fallbackText} provisional={live} />
-      : b.type === "text" ? render(b.text, b.partId ?? i) : null)}
+      : b.type === "text" ? <Fragment key={b.partId ?? i}>{render(b.text, b.partId ?? i)}{b.partId && cardsAfterPart.get(b.partId)}</Fragment> : null)}
     {text ? render(text, "tail", live) : null}
   </div>;
 }
@@ -374,6 +376,7 @@ export function ChatView(p: ChatProps) {
     for (const { message } of optimistic) {
       if (!confirmed.has(message.clientId)) pending.push(message);
     }
+    delivered.sort((a, b) => a.ts - b.ts);
     return { delivered, pending, confirmed, replied };
   }, [messages, streamStartedAt, optimistic]);
   const active = live && (p.worker || !messages.some((msg) => msg.role !== "user" && (live.input ? msg.replyTo === live.input : live.startedAt !== undefined && msg.startedAt === live.startedAt)));
@@ -391,14 +394,18 @@ export function ChatView(p: ChatProps) {
   const decisions = inlineItems ?? noDecisions;
   const worker = p.worker === true;
   const embedCard = useMemo(() => {
-    const chatIds = new Set(delivered.map(messageKey));
-    const inlineByReply = new Map<string, Set<string>>();
+    const chat = new Map(delivered.map(msg => [messageKey(msg), msg]));
+    const inlineByReply = new Map<string, Set<string>>(), asks = new Map<string, ChatMessage[]>();
     let surfaced = new Set<string>();
     for (const msg of delivered) {
       if (msg.role === "user" || msg.fleetWake) surfaced = new Set();
       if (msg.role !== "assistant") continue;
-      if (msg.cardId && msg.id.startsWith("inbox-")) surfaced.add(msg.cardId);
-      else if (surfaced.size && !msg.id.startsWith("browser-")) {
+      if (msg.cardId && msg.id.startsWith("inbox-")) {
+        surfaced.add(msg.cardId);
+        const rows = asks.get(msg.cardId) ?? [];
+        rows.push(msg);
+        asks.set(msg.cardId, rows);
+      } else if (surfaced.size && !msg.id.startsWith("browser-")) {
         inlineByReply.set(messageKey(msg), surfaced);
         surfaced = new Set();
       }
@@ -408,8 +415,11 @@ export function ChatView(p: ChatProps) {
       const card = cards?.find((candidate) => candidate.id === id);
       if (!card || inlineByReply.get(rowId)?.has(id)) return null;
       const canonical = browserHandoffMessageId(id);
-      if (pendingBrowserHandoff(card) && rowId !== canonical && chatIds.has(canonical)) return null;
-      return <ChatCard key={id} card={card} onOpen={setOpenId} />;
+      if (pendingBrowserHandoff(card) && rowId !== canonical && chat.has(canonical)) return null;
+      const ts = chat.get(rowId)?.ts ?? Infinity;
+      const next = asks.get(id)?.find(msg => msg.ts > ts);
+      const previous = next && (next.previousCard ?? { title: card.title });
+      return <ChatCard key={`${rowId}:${id}`} card={card} previous={previous} onOpen={setOpenId} />;
     };
   }, [cards, delivered]);
   const isEmpty = delivered.length === 0 && pending.length === 0 && !active && thinkingSince === undefined && !p.hasEarlier && decisions.length === 0;
@@ -540,13 +550,34 @@ export function ChatView(p: ChatProps) {
   const animateAfterId = initialTail.current;
   const timeline = useMemo(() => {
     const anchor = delivered.findIndex((msg) => msg.id === animateAfterId);
+    const rows = delivered.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg, background: isBackgroundMessage(msg) }));
     return {
-      rows: [...delivered.filter((msg) => !isHiddenMessage(msg)).map((msg) => ({ ts: msg.ts, msg, background: isBackgroundMessage(msg) })), ...decisions].sort((a, b) => a.ts - b.ts),
+      rows: decisions.length ? [...rows, ...decisions].sort((a, b) => a.ts - b.ts) : rows,
       entering: new Set(anchor < 0 ? [] : delivered.slice(anchor + 1).map((msg) => msg.id)),
       lastAssistant: delivered.findLast((msg) => msg.role === "assistant"),
     };
   }, [delivered, decisions, animateAfterId]);
-  const rows = transcriptRows({ ...timeline, pending, thinkingSince, sendId, sentFiles: sentFiles.current, live: active ? live : undefined, worker, mateName: p.mateName, onOpenCard: p.onOpenCard, onChatUiState: p.onChatUiState, onSend: onSend ? submit : undefined });
+  const liveBlocks = active ? live.turnContent : undefined;
+  const { ordered, cardsAfterPart } = useMemo(() => {
+    const cardsAfterPart = new Map<string, ReactElement[]>(), ordered: TimelineRow[] = [];
+    let blocks = liveBlocks;
+    for (let i = timeline.rows.length - 1; i >= 0; i--) {
+      const row = timeline.rows[i]!, msg = "msg" in row ? row.msg : undefined;
+      if (msg?.afterPartId && msg.cardId && blocks?.some(b => b.type === "text" && b.partId === msg.afterPartId)) {
+        const card = embedCard(msg.cardId, messageKey(msg));
+        if (card) {
+          const group = cardsAfterPart.get(msg.afterPartId) ?? [];
+          group.unshift(card);
+          cardsAfterPart.set(msg.afterPartId, group);
+          continue;
+        }
+      }
+      ordered.push(row);
+      blocks = msg?.turnContent;
+    }
+    return { ordered: ordered.reverse(), cardsAfterPart };
+  }, [timeline.rows, liveBlocks, embedCard]);
+  const rows = transcriptRows({ ...timeline, rows: ordered, pending, thinkingSince, sendId, sentFiles: sentFiles.current, live: active ? live : undefined, worker, mateName: p.mateName, onOpenCard: p.onOpenCard, onChatUiState: p.onChatUiState, onSend: onSend ? submit : undefined });
   const rowById = new Map(rows.map((row) => [row.id, row]));
   const dispatch = (message: AppendMessage) => submitDraft(message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(""));
   const queueItems = (mode: "steer" | "followUp"): QueueItemState[] => pending.filter((msg) => msg.delivery === mode).map((msg) => ({ id: msg.id, prompt: msg.text, parts: [{ type: "text", text: msg.text }] }));
@@ -596,9 +627,11 @@ export function ChatView(p: ChatProps) {
         <div ref={contentRef} className="fleet-transcript mx-auto w-full max-w-[var(--chat-max-w)] pt-5 pb-14 space-y-7">
           {earlierFailed && <p role="alert" className="text-center text-[13px] text-[var(--text-muted)]">Could not load earlier messages. <Button variant="link" onClick={() => loadEarlier(true)} className="underline-offset-4">Retry</Button></p>}
           <ActivityTranscript key={streamKey}>
-            <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">
-              <FleetOpenUiHost.Provider value={worker ? {} : { card: (id) => embedCard(id, message.id) }}>{rowById.get(message.id)?.element}</FleetOpenUiHost.Provider>
-            </MessagePrimitive.Root>}</ThreadPrimitive.Messages>
+            <CardsAfterPart.Provider value={cardsAfterPart}>
+              <ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root data-transcript-row className="empty:hidden">
+                <FleetOpenUiHost.Provider value={worker ? {} : { card: (id) => embedCard(id, message.id) }}>{rowById.get(message.id)?.element}</FleetOpenUiHost.Provider>
+              </MessagePrimitive.Root>}</ThreadPrimitive.Messages>
+            </CardsAfterPart.Provider>
           </ActivityTranscript>
           <div className="h-1" />
         </div>
